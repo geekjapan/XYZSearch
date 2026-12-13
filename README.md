@@ -51,7 +51,7 @@ rustxng-index search --index index-docs-v4 "Python tutorial"
 |[LLM による構造化抽出](docs/extraction.md)|extract_llm|設定済みのモデルと検証ワーカー|
 |[定期監視と変更通知](docs/monitor.md)|monitor_create、monitor_check、monitor_history、monitor_list、monitor_stop|自動実行には serve、通知には Webhook|
 |[画像 PDF と Office 文書の解析](docs/documents.md)|parse_document|Linux、Python 3、PDF には Poppler、OCR には Tesseract|
-|[出典付きブラウザ調査](docs/web-agent.md)|browser_agent|ブラウザ操作の権限と設定済みのモデル|
+|[出典付きブラウザ調査](docs/web-agent.md)|browser_agent|ブラウザ操作の権限。単純な項目取得はモデル不要|
 
 Compose の 3002 番は同梱の Firecrawl です。8080 番では XYZSearch の権限制御、ジョブ、索引を使います。v2 の対応パラメーターと同期応答の違いは[互換範囲](docs/v2.md)を確認してください。
 
