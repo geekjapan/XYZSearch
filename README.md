@@ -39,10 +39,23 @@ rustxng-index search --index index-docs-v4 "Python tutorial"
 
 件数と日英の結果を確認後、サーバー設定の `[search]` に `local_index_path = "index-docs-v4"` を指定して再起動します。旧ディレクトリを残すと設定を戻して復旧できます。上限や深さは従来の収集範囲に合わせます。
 
+## AIエージェントから利用できる機能
+
+同じツールを MCP と認証付き `POST /api/v1/tools/{name}` から呼び出せます。利用する機能に合わせて追加のワーカーを起動してください。
+
+|目的|入口|追加の設定|
+|---|---|---|
+|[ブラウザの継続操作と取得前の操作](docs/browser.md)|browser_create、interact、browser_close、scrape_page の actions|capture と直接取得権限|
+|[Firecrawl v2 互換 API](docs/v2.md)|8080 番の /v2/search、/v2/scrape、/v2/crawl など|Bearer トークン、対応するツールの権限|
+|[サイト内の URL 探索](docs/map.md)|map_site|検索補完の既定はローカル索引|
+|[LLM による構造化抽出](docs/extraction.md)|extract_llm|設定済みのモデルと検証ワーカー|
+|[定期監視と変更通知](docs/monitor.md)|monitor_create、monitor_check、monitor_history、monitor_list、monitor_stop|自動実行には serve、通知には Webhook|
+|[画像 PDF と Office 文書の解析](docs/documents.md)|parse_document|Linux、Python 3、PDF には Poppler、OCR には Tesseract|
+|[出典付きブラウザ調査](docs/web-agent.md)|browser_agent|ブラウザ操作の権限と設定済みのモデル|
+
+Compose の 3002 番は同梱の Firecrawl です。8080 番では XYZSearch の権限制御、ジョブ、索引を使います。v2 の対応パラメーターと同期応答の違いは[互換範囲](docs/v2.md)を確認してください。
+
 ## MCP
-
-[ブラウザセッション、Interact、Scrape Actions の設定と使用例](docs/browser.md)
-
 
 stdio 対応クライアントの設定例です。作業ディレクトリで索引とジョブの保存先が変わるため、複数のクライアントから使う場合は絶対パスを指定してください。
 

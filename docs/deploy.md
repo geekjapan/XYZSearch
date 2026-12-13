@@ -49,7 +49,7 @@ FIRECRAWL_URL=https://firecrawl.example.org docker compose up -d --build xyzsear
 
 ## エージェントから Firecrawl の検索を指定する
 
-`search_firecrawl` は full または search プロファイルで使える。設定済みの `FIRECRAWL_URL` の `/v2/search` に検索語を送る。必要なら `FIRECRAWL_API_KEY` を設定する。明示的にこのツールを選んだときだけ使うため、通常の `search` の自前検索や外部フォールバックには影響しない。Compose 付属の Firecrawl からの検索先は引き続き `local_index` に限定する。
+`search_firecrawl` は full または search プロファイルで使える。設定済みの `FIRECRAWL_URL` の `/v2/search` に検索語を送る。必要なら `FIRECRAWL_API_KEY` を設定する。明示的にこのツールを選んだときだけ使うため、通常の `search` の自前検索や外部フォールバックには影響しない。Compose 付属の Firecrawl は XYZSearch の `local_index` に問い合わせ、結果が空か問い合わせに失敗すると DuckDuckGo を試す。外部に検索語を送らない運用では、XYZSearch の search または 8080 番の /v2/search で mode=local を指定する。
 
 ```sh
 xyzsearch call search_firecrawl '{"query":"Python チュートリアル","limit":5}'
