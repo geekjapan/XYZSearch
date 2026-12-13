@@ -36,20 +36,43 @@ pub const PATH: &str = "/mcp";
 /// endpoint hands a remote agent the same fetch capability as `read_page`,
 /// so a public deployment must not answer anonymously.
 pub fn router(state: AppState) -> Router {
+    let mut routes = endpoint(state.clone(), None);
+    for agent in &state.settings().mcp.agents {
+        routes = routes.nest(
+            &format!("/agents/{}", agent.name),
+            endpoint(state.clone(), Some(agent.clone())),
+        );
+    }
+    routes
+}
+fn endpoint(state: AppState, agent: Option<crate::settings::AgentAccess>) -> Router {
     let settings = &state.searcher.settings;
+    let token = agent
+        .as_ref()
+        .map(|a| a.token.clone())
+        .unwrap_or_else(|| settings.mcp.auth_token.clone());
     let mut config = StreamableHttpServerConfig::default();
     if !settings.mcp.allowed_hosts.is_empty() {
         config = config.with_allowed_hosts(settings.mcp.allowed_hosts.clone());
     }
     let searcher = state.searcher.clone();
     let service = StreamableHttpService::new(
-        move || McpServer::new(searcher.clone()).map_err(std::io::Error::other),
+        move || {
+            match agent.as_ref() {
+                Some(access) => McpServer::restricted(searcher.clone(), access),
+                None => McpServer::new(searcher.clone()),
+            }
+            .map_err(std::io::Error::other)
+        },
         std::sync::Arc::new(LocalSessionManager::default()),
         config,
     );
     Router::new()
         .nest_service(PATH, service)
-        .layer(axum::middleware::from_fn_with_state(state, protect))
+        .layer(axum::middleware::from_fn_with_state(
+            (state, token),
+            protect,
+        ))
 }
 
 /// Constant-time check so a wrong key's length or prefix leaks nothing through
@@ -65,7 +88,7 @@ pub(crate) fn token_matches(header: &str, expected: &str) -> bool {
 }
 
 async fn protect(
-    State(state): State<AppState>,
+    State((state, token)): State<(AppState, String)>,
     peer: ClientAddr,
     request: Request,
     next: Next,
@@ -77,13 +100,12 @@ async fn protect(
     ) {
         response
     } else {
-        let token = &state.settings().mcp.auth_token;
         let authorised = token.is_empty()
             || request
                 .headers()
                 .get(axum::http::header::AUTHORIZATION)
                 .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| token_matches(value, token));
+                .is_some_and(|value| token_matches(value, &token));
         if authorised {
             next.run(request).await
         } else {

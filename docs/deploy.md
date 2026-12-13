@@ -44,7 +44,7 @@ FIRECRAWL_URL=https://firecrawl.example.org docker compose up -d --build xyzsear
 docker compose --profile ai up -d ollama qdrant
 docker compose exec ollama ollama pull qwen3:4b
 docker compose exec ollama ollama pull bge-m3
-XYZ_LLM_MODEL=qwen3:4b XYZ_EMBED_MODEL=bge-m3 docker compose --profile ai up -d
+XYZ_LLM_MODEL=qwen3:4b XYZ_EMBED_MODEL=bge-m3 XYZ_QDRANT_URL=http://qdrant:6333 docker compose --profile ai up -d
 ```
 
-`XYZ_LLM_MODEL` は調査レポート生成、`XYZ_EMBED_MODEL` は埋め込みを使う再ランキングを有効にする。既定の接続先は `http://ollama:11434/v1`。外部に変更する場合は `XYZ_LLM_URL` と `XYZ_LLM_KEY` を設定する。埋め込み側は認証不要のエンドポイント用。Qdrant は起動のみで、自動的なベクトル登録や検索には未接続。
+`XYZ_LLM_MODEL` は調査レポート生成、`XYZ_EMBED_MODEL` は埋め込みを使う再ランキングを有効にする。既定の接続先は `http://ollama:11434/v1`。外部に変更する場合は `XYZ_LLM_URL` と `XYZ_LLM_KEY` を設定する。埋め込み側は認証不要のエンドポイント用。XYZ_QDRANT_URL を設定すると、新規のMCP索引登録時にベクトルを同期し、semantic_search で検索できます。

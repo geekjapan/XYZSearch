@@ -159,7 +159,8 @@ impl McpServer {
             + Self::theme_router()
             + Self::media_router()
             + Self::extraction_router()
-            + Self::recent_router();
+            + Self::recent_router()
+            + Self::vector_router();
         for tool in router.list_all() {
             let name = tool.name.as_ref();
             let include = match profile {
@@ -175,7 +176,8 @@ impl McpServer {
                         | "get_job_results"
                 ),
                 "search" => {
-                    name.starts_with("search")
+                    name == "semantic_search"
+                        || name.starts_with("search")
                         || matches!(
                             name,
                             "read_page" | "multi_search" | "find_similar" | "search_suggest"
@@ -204,6 +206,7 @@ impl McpServer {
                             name,
                             "compare_sources" | "get_timeline" | "get_trends" | "verify_claim"
                         )
+                        || name == "semantic_search"
                         || name.starts_with("search")
                         || matches!(
                             name,
@@ -408,7 +411,7 @@ impl McpServer {
                 .into_iter()
                 .map(|t| t.name.to_string())
                 .collect(),
-            direct_fetch: direct_fetch(),
+            direct_fetch: self.direct,
             modes: ["auto", "local", "external", "hybrid"]
                 .map(String::from)
                 .to_vec(),

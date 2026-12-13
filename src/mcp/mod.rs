@@ -32,6 +32,7 @@ mod extraction;
 pub mod jobs;
 mod media;
 mod recent;
+mod vectors;
 use budget::TokenBudget;
 pub use budget::{PayloadTokenizer, TokenBudgetInfo};
 
@@ -286,6 +287,9 @@ pub struct McpServer {
     seen: Arc<Mutex<VecDeque<String>>>,
     pages: crate::fetch::PageReader,
     tool_router: ToolRouter<Self>,
+    owner: String,
+    direct: bool,
+    allow_index: bool,
 }
 
 #[tool_router]
@@ -314,6 +318,9 @@ impl McpServer {
             searcher,
             seen: Arc::new(Mutex::new(VecDeque::new())),
             pages,
+            owner: String::new(),
+            direct: agent::direct_fetch(),
+            allow_index: std::env::var("XYZ_ALLOW_INDEX").as_deref() == Ok("1"),
             tool_router: Self::profile_router(
                 &crate::TOOLS
                     .get()
@@ -613,7 +620,7 @@ impl McpServer {
     }
 
     fn can_fetch(&self, url: &str) -> bool {
-        self.was_returned(url) || agent::direct_fetch()
+        self.was_returned(url) || self.direct
     }
 
     fn was_returned(&self, url: &str) -> bool {
@@ -1368,5 +1375,26 @@ mod tests {
                 "猫が三番目です".into(),
             ]
         );
+    }
+}
+
+impl McpServer {
+    pub(crate) fn restricted(
+        searcher: Arc<Searcher>,
+        access: &crate::settings::AgentAccess,
+    ) -> Result<Self, String> {
+        let mut server = Self::new(searcher)?;
+        server.owner = access.name.clone();
+        server.direct &= access.fetch;
+        server.allow_index &= access.index;
+        for tool in server.tool_router.list_all() {
+            let name = tool.name.as_ref();
+            if name != "get_capabilities"
+                && (!access.tools.iter().any(|t| t == name) || name == "crawl_theme")
+            {
+                server.tool_router.remove_route(name);
+            }
+        }
+        Ok(server)
     }
 }

@@ -180,6 +180,18 @@ pub struct McpSettings {
     /// public deployment: set this or front the endpoint with an
     /// authenticating proxy.
     pub auth_token: String,
+    /// Optional per-agent HTTP endpoints, each with a distinct session store.
+    pub agents: Vec<AgentAccess>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentAccess {
+    pub name: String,
+    pub token: String,
+    pub tools: Vec<String>,
+    pub fetch: bool,
+    pub index: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1188,6 +1200,23 @@ impl Settings {
 
     /// Validate the settings the way upstream does before starting.
     pub fn validate(&self) -> Result<(), SettingsError> {
+        let mut names = std::collections::HashSet::new();
+        let mut tokens = std::collections::HashSet::from([self.mcp.auth_token.as_str()]);
+        for agent in &self.mcp.agents {
+            if self.mcp.auth_token.trim().is_empty()
+                || agent.token.trim().is_empty()
+                || !tokens.insert(&agent.token)
+                || !names.insert(&agent.name)
+                || agent.name.is_empty()
+                || !agent
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                || agent.tools.is_empty()
+            {
+                return Err(SettingsError::Validation("MCP agents require a protected admin endpoint, distinct tokens and names (letters, numbers, -, _), and a nonempty tool list".into()));
+            }
+        }
         if let Some(engine) = self
             .engines
             .iter()

@@ -79,6 +79,7 @@ struct Fields {
 /// An opened local index.
 pub struct LocalIndex {
     index: Index,
+    graph: crate::ranking::Cache,
     reader: IndexReader,
     fields: Fields,
     /// Present only for the process that writes the index.
@@ -236,6 +237,7 @@ impl LocalIndex {
         };
         Ok(Self {
             index,
+            graph: crate::ranking::Cache::new(path),
             reader,
             fields,
             writer: writer.map(std::sync::Mutex::new),
@@ -478,11 +480,23 @@ impl LocalIndex {
         }
         let query = BooleanQuery::new(clauses);
         let searcher = self.reader.searcher();
+        // Always rerank the same prefix before slicing, including across page boundaries.
+        const CANDIDATES: usize = 128;
+        let graph = if range.start < CANDIDATES {
+            self.graph.load()
+        } else {
+            None
+        };
+        let (offset, count) = if graph.is_some() {
+            (0, range.end.max(CANDIDATES))
+        } else {
+            (range.start, limit)
+        };
         let top = searcher
             .search(
                 &query,
-                &TopDocs::with_limit(limit)
-                    .and_offset(range.start)
+                &TopDocs::with_limit(count)
+                    .and_offset(offset)
                     .order_by_score(),
             )
             .map_err(|error| format!("search: {error}"))?;
@@ -504,6 +518,12 @@ impl LocalIndex {
                 score,
                 semantic: None,
             });
+        }
+        if let Some(graph) = graph {
+            let end = hits.len().min(CANDIDATES);
+            graph.rerank(&mut hits[..end], &words);
+            hits.truncate(range.end);
+            hits.drain(..range.start.min(hits.len()));
         }
         Ok(hits)
     }

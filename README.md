@@ -76,3 +76,28 @@ AGPL-3.0-or-later. Based on [geekjapan/RustXNG at 86d190c](https://github.com/ge
 - [最近の話題と情報源の比較](docs/recent.md)
 
 テーマ画面の疎通確認は `python3 tools/test_themes.py target/debug/xyzsearch`、合成文書10万件に対するローカル検索の負荷試験は `cargo test --locked --test integration local_search_100k -- --ignored --nocapture` で実行します。
+
+## エージェントごとのアクセス制御
+
+HTTP MCP で個別の接続先を作るには、以下の形式で設定ファイルに記載し、`xyzsearch serve --config settings.private.toml` で起動します。トークンは別々のランダムな値に置き換え、設定ファイルは所有者だけが読めるようにしてください。
+
+```toml
+[mcp]
+http = true
+auth_token = "replace-with-admin-secret"
+
+[[mcp.agents]]
+name = "researcher"
+token = "replace-with-researcher-secret"
+tools = ["search", "read_page", "search_and_read", "deep_research"]
+fetch = false
+index = false
+```
+
+管理者は `/mcp`、この例の利用者は `/agents/researcher/mcp` に各自の Bearer トークンで接続します。全体のプロファイルで有効なツールから、指定したものと get_capabilities が使えます。fetch と index はサーバー側の許可も必要です。ジョブは名前ごとに分かれます。名前を再利用すると旧ジョブも読めるため、別人には別の名前を割り当ててください。list_jobs で直近50件を確認できます。テーマ巡回の開始は管理者専用です。
+
+この制御は MCP 用です。検索インデックスは共有です。Web の検索・取得 API や Firecrawl を含めて複数人で利用する場合は、リバースプロキシで公開パスを限定してください。
+
+- [ローカル検索結果の再順位付け](docs/ranking.md)
+- [Ollama と Qdrant による意味検索](docs/vectors.md)
+- エージェント分離のテストは `python3 tools/test_access.py target/debug/xyzsearch` です。

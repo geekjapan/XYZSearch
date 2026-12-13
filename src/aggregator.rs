@@ -2140,6 +2140,29 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
+    #[ignore = "exhausts all local search capacity; run in isolation"]
+    async fn auto_falls_back_on_timeout_and_unavailable_index() {
+        let remote = FakeEngine::build("remote", &["general"], 1, false);
+        let (_directory, mut searcher) = with_local_index(vec![remote.clone()]);
+        let occupied = Arc::clone(&INDEX_SEARCH_SLOTS)
+            .acquire_many_owned(4)
+            .await
+            .unwrap();
+        let mut request = SearchRequest::new(query("needle", &searcher.registry));
+        request.timeout_limit = Some(0.1);
+        let result = searcher.search(request).await;
+        assert!(result.fallback_used);
+        assert_eq!(result.engines, ["remote"]);
+        drop(occupied);
+        searcher.local_index = None;
+        let result = searcher
+            .search(SearchRequest::new(query("unavailable", &searcher.registry)))
+            .await;
+        assert!(result.fallback_used);
+        assert_eq!(remote.queries.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn mode_constrains_queries_even_with_bangs_and_named_sites() {
         let remote = FakeEngine::build("remote", &["general"], 1, false);
         let github = FakeEngine::build("github", &["it"], 1, false);

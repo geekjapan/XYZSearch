@@ -46,6 +46,7 @@ pub mod plugins;
 pub mod probe;
 pub mod quality;
 pub mod query;
+pub mod ranking;
 pub mod results;
 pub mod robots;
 pub mod settings;

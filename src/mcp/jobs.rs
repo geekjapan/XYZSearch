@@ -79,6 +79,8 @@ struct ResultPage {
 #[derive(Serialize, Deserialize)]
 struct Checkpoint {
     #[serde(default)]
+    owner: String,
+    #[serde(default)]
     theme: Option<themes::Theme>,
     progress: Progress,
     frontier: VecDeque<(String, usize)>,
@@ -185,6 +187,7 @@ impl Checkpoint {
         };
         Ok(Self {
             theme: None,
+            owner: String::new(),
             progress,
             frontier,
             seen,
@@ -196,6 +199,10 @@ impl Checkpoint {
     }
     fn start(mut self, server: &McpServer, guard: File) -> Result<Json<Progress>, String> {
         permission(self.index)?;
+        if !server.direct || (self.index && !server.allow_index) {
+            return Err("insufficient job permissions".into());
+        }
+        self.owner = server.owner.clone();
         let permit = WORKERS.try_acquire().map_err(|_| "all job slots busy")?;
         let folder = dir(&self.progress.job_id)?;
         let _ = fs::remove_file(folder.join("cancel"));
@@ -250,6 +257,8 @@ impl Checkpoint {
                 let _guard = WRITER.lock().await;
                 let path = index_path.clone();
                 let theme = self.theme.clone();
+                let for_vectors = page.clone();
+                let outgoing = links.clone();
                 let page = page.clone();
                 let added = tokio::task::spawn_blocking(move || -> Result<bool, String> {
                     let db = LocalIndex::open_for_write(Path::new(&path))?;
@@ -273,11 +282,24 @@ impl Checkpoint {
                         db.remove(&page.url)?
                     }
                     db.commit()?;
+                    crate::ranking::record(&path, &page, &outgoing)?;
                     Ok(allowed)
                 })
                 .await
                 .map_err(err)??;
+                drop(_guard);
                 self.progress.indexed += usize::from(added);
+                if (added
+                    || for_vectors.status != "ok"
+                    || for_vectors
+                        .robots
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("noindex"))
+                    && let Err(error) = super::vectors::sync(&for_vectors, added).await
+                {
+                    self.progress.message = format!("Vector update failed: {error}");
+                }
             }
             self.frontier.pop_front();
             self.progress.processed += 1;
@@ -323,10 +345,26 @@ impl Checkpoint {
     }
 }
 fn submit(server: &McpServer, urls: Vec<String>, walk: Walk) -> Result<Json<Progress>, String> {
+    if !server.direct || (walk.index && !server.allow_index) {
+        return Err("insufficient job permissions".into());
+    }
     let job = Checkpoint::create(urls, walk)?;
     let folder = dir(&job.progress.job_id)?;
     fs::create_dir_all(&folder).map_err(err)?;
     job.start(server, lock(&folder)?)
+}
+#[derive(Serialize, JsonSchema)]
+struct JobList {
+    jobs: Vec<Progress>,
+}
+impl McpServer {
+    fn owned_job(&self, id: &str) -> Result<Checkpoint, String> {
+        let job = load(&dir(id)?)?;
+        if job.owner != self.owner {
+            return Err("unknown job".into());
+        }
+        Ok(job)
+    }
 }
 #[tool_router(router=job_router,vis="pub(super)")]
 impl McpServer {
@@ -353,6 +391,39 @@ impl McpServer {
         submit(self, a.urls, walk)
     }
     #[tool(
+        description = "List your last 50 crawl and batch jobs.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_jobs(&self) -> Result<Json<JobList>, String> {
+        let root =
+            PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap_or_else(|| ".xyz-jobs".into()));
+        let owner = self.owner.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut entries = fs::read_dir(root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect::<Vec<_>>();
+            entries.sort_by_cached_key(|d| {
+                std::cmp::Reverse(d.metadata().and_then(|m| m.modified()).ok())
+            });
+            let jobs = entries
+                .into_iter()
+                .filter_map(|d| {
+                    let id = d.file_name().into_string().ok()?;
+                    if load(&dir(&id).ok()?).ok()?.owner != owner {
+                        return None;
+                    }
+                    status(&id).ok()
+                })
+                .take(50)
+                .collect();
+            Json(JobList { jobs })
+        })
+        .await
+        .map_err(err)
+    }
+    #[tool(
         description = "Check an asynchronous job by its private job_id.",
         annotations(read_only_hint = true)
     )]
@@ -360,6 +431,7 @@ impl McpServer {
         &self,
         Parameters(a): Parameters<Id>,
     ) -> Result<Json<Progress>, String> {
+        self.owned_job(&a.job_id)?;
         status(&a.job_id).map(Json)
     }
     #[tool(
@@ -370,6 +442,7 @@ impl McpServer {
         &self,
         Parameters(a): Parameters<Cursor>,
     ) -> Result<Json<ResultPage>, String> {
+        self.owned_job(&a.job_id)?;
         let progress = status(&a.job_id)?;
         if a.cursor >= progress.processed {
             return Err("cursor not available; check job status".into());
@@ -385,6 +458,7 @@ impl McpServer {
     #[tool(description = "Stop a crawl or batch after its current page.")]
     async fn cancel_job(&self, Parameters(a): Parameters<Id>) -> Result<Json<Progress>, String> {
         permission(false)?;
+        self.owned_job(&a.job_id)?;
         let p = status(&a.job_id)?;
         if matches!(p.status, Phase::Running | Phase::Queued) {
             File::create(dir(&a.job_id)?.join("cancel")).map_err(err)?;
@@ -395,7 +469,7 @@ impl McpServer {
     async fn resume_job(&self, Parameters(a): Parameters<Id>) -> Result<Json<Progress>, String> {
         let folder = dir(&a.job_id)?;
         let guard = lock(&folder)?;
-        let job = load(&folder)?;
+        let job = self.owned_job(&a.job_id)?;
         if job.frontier.is_empty() {
             return Err("job has no remaining pages".into());
         }

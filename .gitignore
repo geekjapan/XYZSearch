@@ -23,3 +23,4 @@ bench/content-ollama.json
 /bench/results/**/observations.jsonl
 /dist
 /.xyz-jobs/
+settings.private.toml
