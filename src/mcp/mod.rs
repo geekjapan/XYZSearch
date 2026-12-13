@@ -28,7 +28,10 @@ mod agent;
 #[cfg(test)]
 mod benchmark;
 mod budget;
-mod jobs;
+mod extraction;
+pub mod jobs;
+mod media;
+mod recent;
 use budget::TokenBudget;
 pub use budget::{PayloadTokenizer, TokenBudgetInfo};
 

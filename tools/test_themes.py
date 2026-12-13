@@ -1,0 +1,48 @@
+"""Smoke-test the admin endpoints with a disposable offline instance."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+binary = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory() as root:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    addr = f"http://127.0.0.1:{port}"
+    Path(root, "settings.toml").write_text('[mcp]\nhttp = true\nauth_token = "test-key"\n')
+    server = subprocess.Popen([binary,"--profile","clean","--config","settings.toml",
+                               "--port",str(port)], cwd=root, env=dict(os.environ, XYZ_JOB_DIR=root))
+    try:
+        for _ in range(80):
+            try:
+                assert "テーマ管理" in urlopen(addr+"/themes").read().decode()
+                break
+            except OSError:
+                time.sleep(.05)
+        def api(body=None, key="test-key"):
+            req=Request(addr+"/api/v1/themes", json.dumps(body).encode() if body else None,
+                        headers={"Content-Type":"application/json","Authorization":"Bearer "+key})
+            try:
+                return json.load(urlopen(req))
+            except HTTPError as e:
+                return e.code
+        assert api(key="wrong")==401
+        assert api()==[]
+        theme=dict(name="検索", keywords=["Search"], seeds=["https://example.org"],
+                   max_pages=10, max_depth=2, per_host=3)
+        assert api(dict(action="save", theme=theme))["keywords"]==["search"]
+        assert api(dict(action="save", theme=dict(theme,name="別テーマ")))["name"]=="別テーマ"
+        assert api(dict(action="save", theme=dict(theme,name="..")))==400
+        assert api(dict(action="save", theme=dict(theme,exclude=["example.org"])))==400
+        assert len(api())==2
+        print("themes OK")
+    finally:
+        server.terminate()
+        server.wait(timeout=10)

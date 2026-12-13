@@ -1989,3 +1989,76 @@ async fn mcp_over_http_is_off_by_default_and_answers_when_enabled() {
     let text = body_text(response).await;
     assert!(text.contains("xyzsearch"), "server info is missing: {text}");
 }
+
+/// Manual single-host workload, including Axum routing and JSON serialization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 5)]
+#[ignore = "100k document load test; run with --ignored --nocapture"]
+async fn local_search_100k() {
+    use rustxng::localindex::{LocalIndex, Page};
+    let dir = tempfile::tempdir().unwrap();
+    let index = LocalIndex::open_for_write(dir.path()).unwrap();
+    for n in 0..100000 {
+        let ja = n % 2 == 0;
+        let topic = n % 500;
+        index
+            .add(&Page {
+                url: &format!("https://d{}.test/article/{n}", n / 1000),
+                title: &format!(
+                    "{} topic{topic} {n}",
+                    if ja {
+                        "情報検索"
+                    } else {
+                        "Information retrieval"
+                    }
+                ),
+                body: if ja {
+                    "文書の索引と検索エンジンの評価"
+                } else {
+                    "Search engine and document index evaluation"
+                },
+                lang: if ja { "ja" } else { "en" },
+                snippet: "",
+            })
+            .unwrap();
+    }
+    index.commit().unwrap();
+    assert_eq!(index.document_count(), 100000);
+    drop(index);
+    let mut settings = Settings::defaults();
+    settings.search.local_index_path = dir.path().to_string_lossy().into_owned();
+    let app = app(settings);
+    let mut times = vec![];
+    for i in 0..20 {
+        let group = (0..5).map(|j| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let topic = i * 5 + j;
+                let term = if topic % 2 == 0 {
+                    "%E6%A4%9C%E7%B4%A2"
+                } else {
+                    "retrieval"
+                };
+                let start = std::time::Instant::now();
+                let (code, body, _) = get_uri(
+                    &app,
+                    &format!("/api/v1/search?mode=local&q={term}+topic{topic}"),
+                )
+                .await;
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(code, StatusCode::OK);
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert!(v["results"][0]["url"].is_string(), "{v}");
+                elapsed
+            })
+        });
+        for t in futures::future::join_all(group).await {
+            times.push(t.unwrap())
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "100k documents, 100 queries, 5 concurrent, p50 {:.2}ms p95 {:.2}ms",
+        times[49], times[94]
+    );
+    assert!(times[94] < 500.0);
+}

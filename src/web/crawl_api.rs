@@ -221,6 +221,7 @@ struct CrawlBounds {
     /// Also queue the URLs the site's sitemaps declare — a pure link walk
     /// cannot reach orphan pages nothing links to.
     include_sitemap: bool,
+    topic: Vec<String>,
 }
 
 /// One page's outcome: the serialisable entry plus the links the page
@@ -366,6 +367,7 @@ fn dissect(
     link_header: Option<&str>,
     max_chars: usize,
     include_records: bool,
+    topic: &[String],
 ) -> Dissected {
     let document = Html::parse_document(body);
     let records = if include_records {
@@ -447,7 +449,7 @@ fn dissect(
     // meaningful frontier is the target, which the walk re-checks for
     // origin and paths at admission like any discovered link.
     let refresh = crate::content::meta_refresh_target(&document, Some(&base));
-    let followable = if forbidden {
+    let mut followable: Vec<_> = if forbidden {
         Vec::new()
     } else if let Some(target) = refresh {
         // Normalise like the anchor candidates: `seen`/`frontier` dedupe on
@@ -468,6 +470,32 @@ fn dissect(
             .unwrap_or(false)
     })
     .collect();
+    // Only explicitly themed walks may discover other origins.
+    if !forbidden && !topic.is_empty() {
+        for a in document
+            .select(&scraper::Selector::parse("a[href]").unwrap())
+            .take(crate::crawl::MAX_PAGE_LINKS)
+        {
+            if a.value()
+                .attr("rel")
+                .is_some_and(crate::crawl::rel_forbids_following)
+            {
+                continue;
+            }
+            let Ok(target) = base.join(a.value().attr("href").unwrap_or("")) else {
+                continue;
+            };
+            if crate::crawl::same_origin(boundary, &target) {
+                continue;
+            }
+            let label = format!("{} {}", a.text().collect::<String>(), target).to_lowercase();
+            if topic.iter().any(|word| label.contains(word)) {
+                if let Some(url) = crate::crawl::normalize_url(target.as_str()) {
+                    followable.push(url)
+                }
+            }
+        }
+    }
     Dissected {
         markdown,
         truncated,
@@ -608,6 +636,7 @@ async fn fetch_page(
     };
     let digest = crate::crawl::body_digest(body.as_bytes());
     let include_records = bounds.include_records;
+    let topic = bounds.topic.clone();
     let parts = match tokio::task::spawn_blocking(move || {
         dissect(
             &body,
@@ -617,6 +646,7 @@ async fn fetch_page(
             link_header.as_deref(),
             max_chars,
             include_records,
+            &topic,
         )
     })
     .await
@@ -953,6 +983,7 @@ pub async fn crawl(
         include,
         exclude,
         language,
+        topic: vec![],
         include_sitemap: flag_enabled(&params.include_sitemap),
     };
     match crawl_site(&state.searcher.page_reader, &seed, &bounds).await {
@@ -1035,6 +1066,7 @@ mod tests {
             include: path_patterns(Some("^/docs"), "include_paths").unwrap(),
             exclude: path_patterns(Some("private"), "exclude_paths").unwrap(),
             language: crate::fetch::AcceptLanguage::default(),
+            topic: vec![],
             include_sitemap: false,
         };
         assert!(admitted("https://example.com/docs/a", &bounds));
@@ -1050,6 +1082,7 @@ mod tests {
             include: Vec::new(),
             exclude: Vec::new(),
             language: crate::fetch::AcceptLanguage::default(),
+            topic: vec![],
             include_sitemap: false,
         };
         assert!(admitted("https://example.com/anything", &open));
@@ -1145,6 +1178,8 @@ pub(crate) async fn job_page(
     reader: &PageReader,
     url: &str,
     depth: usize,
+    topic: Vec<String>,
+    prefixes: &[String],
 ) -> Result<(CrawledPage, Vec<String>), String> {
     let boundary = Url::parse(url).map_err(|e| e.to_string())?;
     let bounds = CrawlBounds {
@@ -1153,11 +1188,45 @@ pub(crate) async fn job_page(
         max_chars: DEFAULT_PAGE_CHARS,
         include_links: false,
         include_records: false,
-        include: vec![],
+        include: prefixes
+            .iter()
+            .map(|p| {
+                regex::Regex::new(&format!("^{}", regex::escape(p))).map_err(|e| e.to_string())
+            })
+            .collect::<Result<_, _>>()?,
         exclude: vec![],
         language: crate::fetch::AcceptLanguage::parse("")?,
+        topic,
         include_sitemap: false,
     };
     let result = fetch_page(reader, url, &boundary, depth, &bounds).await;
     Ok((result.page, result.followable))
+}
+
+#[cfg(test)]
+mod discovery {
+    use super::*;
+    #[test]
+    fn only_themed_walks_follow_relevant_external_anchors() {
+        let html = r#"<a href="https://other.test/python">Python</a>
+            <a href="https://other.test/guide">Rust入門</a>
+            <a href="https://other.test/rust" rel="nofollow">Rust</a>"#;
+        let url = "https://docs.test/";
+        let read = |topic: &[String], robots| {
+            dissect(
+                html,
+                url,
+                &Url::parse(url).unwrap(),
+                robots,
+                None,
+                100,
+                false,
+                topic,
+            )
+            .followable
+        };
+        assert!(read(&[], None).is_empty());
+        assert_eq!(read(&["rust".into()], None), ["https://other.test/guide"]);
+        assert!(read(&["rust".into()], Some("nofollow")).is_empty());
+    }
 }

@@ -54,7 +54,7 @@ pub fn router(state: AppState) -> Router {
 
 /// Constant-time check so a wrong key's length or prefix leaks nothing through
 /// response timing.
-fn token_matches(header: &str, expected: &str) -> bool {
+pub(crate) fn token_matches(header: &str, expected: &str) -> bool {
     let given = Sha256::digest(header.as_bytes());
     let want = Sha256::digest(format!("Bearer {expected}").as_bytes());
     given

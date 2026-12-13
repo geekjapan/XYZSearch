@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+use super::*;
+use crate::fetch::{AcceptLanguage, ConditionalHeaders, ServedBody};
+use scraper::{Html, Selector};
+use serde_json::{Value, json};
+use std::time::Duration;
+use url::Url;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    url: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Rows {
+    url: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Suggest {
+    query: String,
+    #[serde(default)]
+    locale: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Similar {
+    url: String,
+    #[serde(default = "default_mode")]
+    mode: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Items {
+    source: String,
+    data: Vec<Value>,
+    next_offset: Option<usize>,
+    truncated: bool,
+    note: String,
+}
+
+const ROW_CAP: usize = 1000;
+impl Rows {
+    fn page(
+        &self,
+        source: String,
+        rows: impl Iterator<Item = Value>,
+    ) -> Result<Json<Items>, String> {
+        if self.offset >= ROW_CAP || !(1..=50).contains(&self.limit) {
+            return Err("offset must be below 1000 and limit between 1 and 50".into());
+        }
+        let mut output = Items {
+            source,
+            data: Vec::new(),
+            next_offset: None,
+            truncated: false,
+            note: UNTRUSTED.into(),
+        };
+        let mut remaining =
+            DEFAULT_PAYLOAD_BYTES.saturating_sub(serde_json::to_vec(&output).unwrap().len() + 32);
+        for row in rows.skip(self.offset) {
+            let index = self.offset + output.data.len();
+            let size = serde_json::to_vec(&row).unwrap().len() + 1;
+            if output.data.len() == self.limit || index == ROW_CAP || size > remaining {
+                if output.data.is_empty() {
+                    return Err("single result exceeds response byte budget".into());
+                }
+                output.next_offset = (index < ROW_CAP).then_some(index);
+                output.truncated = true;
+                break;
+            }
+            remaining -= size;
+            output.data.push(row);
+        }
+        Ok(Json(output))
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Feed {
+    channel: Option<Channel>,
+    #[serde(rename = "entry")]
+    entries: Vec<Entry>,
+}
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Channel {
+    #[serde(rename = "item")]
+    items: Vec<Entry>,
+}
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Entry {
+    title: String,
+    #[serde(rename = "link")]
+    links: Vec<Link>,
+    #[serde(rename = "pubDate", alias = "published")]
+    published: String,
+    updated: String,
+}
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Link {
+    #[serde(rename = "@href", alias = "$text")]
+    href: String,
+    #[serde(rename = "@rel")]
+    rel: String,
+}
+
+fn feed_entries(xml: &str, base: &Url) -> Result<Vec<Value>, String> {
+    let feed: Feed = quick_xml::de::from_str(xml).map_err(|_| "invalid RSS or Atom XML")?;
+    let entries = feed.channel.map(|c| c.items).unwrap_or(feed.entries);
+    Ok(entries
+        .into_iter()
+        .take(ROW_CAP + 1)
+        .map(|entry| {
+            let url = entry
+                .links
+                .iter()
+                .find(|link| {
+                    matches!(link.rel.as_str(), "" | "alternate") && !link.href.trim().is_empty()
+                })
+                .and_then(|link| base.join(link.href.trim()).ok())
+                .filter(crate::fetch::is_fetchable);
+            json!({
+                "title":entry.title,
+                "url":url.as_ref().map(Url::as_str),
+                "published":entry.published,
+                "updated":entry.updated
+            })
+        })
+        .collect())
+}
+
+impl McpServer {
+    fn media_permission(&self, url: &str) -> Result<(), String> {
+        if !self.can_fetch(url) {
+            return Err("search for this URL first or enable direct fetch".into());
+        }
+        if url.len() > 4096
+            || !Url::parse(url).is_ok_and(|u| {
+                crate::fetch::is_fetchable(&u) && u.username().is_empty() && u.password().is_none()
+            })
+        {
+            return Err("expected a public HTTP(S) URL without credentials".into());
+        }
+        Ok(())
+    }
+    async fn media_body(&self, url: &str) -> Result<(String, Url), String> {
+        self.media_permission(url)?;
+        let (body, resolved) = self
+            .pages
+            .raw_resolved(url, &AcceptLanguage::default())
+            .await?;
+        Ok((
+            body,
+            Url::parse(&resolved).map_err(|_| "invalid final URL")?,
+        ))
+    }
+}
+
+#[tool_router(router=media_router,vis="pub(super)")]
+impl McpServer {
+    #[tool(
+        description = "Return ordered RSS or Atom entries from a feed URL.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_feed(&self, Parameters(a): Parameters<Rows>) -> Result<Json<Items>, String> {
+        let (xml, base) = self.media_body(&a.url).await?;
+        a.page(base.to_string(), feed_entries(&xml, &base)?.into_iter())
+    }
+
+    #[tool(
+        description = "Read locations and last modification dates from a sitemap XML URL or index.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_sitemap(&self, Parameters(a): Parameters<Rows>) -> Result<Json<Items>, String> {
+        let (xml, base) = self.media_body(&a.url).await?;
+        let (index, urls) = crate::crawl::sitemap_locations(xml.as_bytes(), ROW_CAP + 1)?;
+        a.page(
+            base.to_string(),
+            urls.into_iter()
+                .map(|u| json!({"url":u.url,"lastmod":u.lastmod,"is_sitemap":index})),
+        )
+    }
+
+    #[tool(
+        description = "Return one-hop same-origin links as directed edges from this page.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_site_graph(&self, Parameters(a): Parameters<Rows>) -> Result<Json<Items>, String> {
+        let (body, base) = self.media_body(&a.url).await?;
+        let links =
+            crate::crawl::page_links_limited(&Html::parse_document(&body), &base, ROW_CAP + 1);
+        a.page(
+            base.to_string(),
+            links
+                .into_iter()
+                .map(|url| json!({"from":base.as_str(),"to":url})),
+        )
+    }
+
+    #[tool(
+        description = "Read HTML table rows as arrays of header or data cells.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn extract_tables(&self, Parameters(a): Parameters<Rows>) -> Result<Json<Items>, String> {
+        let (body, base) = self.media_body(&a.url).await?;
+        let doc = Html::parse_document(&body);
+        let rows = Selector::parse("table tr").unwrap();
+        a.page(
+            base.to_string(),
+            doc.select(&rows).map(|row| {
+                let cells: Vec<_> = row
+                    .child_elements()
+                    .filter(|el| matches!(el.value().name(), "th" | "td"))
+                    .map(|el| crate::content::normalise(&el.text().collect::<String>()))
+                    .collect();
+                json!(cells)
+            }),
+        )
+    }
+
+    #[tool(
+        description = "Read HTML list items in document order.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn extract_lists(&self, Parameters(a): Parameters<Rows>) -> Result<Json<Items>, String> {
+        let (body, base) = self.media_body(&a.url).await?;
+        let doc = Html::parse_document(&body);
+        let items = Selector::parse("ul > li, ol > li").unwrap();
+        a.page(
+            base.to_string(),
+            doc.select(&items)
+                .map(|el| json!(crate::content::normalise(&el.text().collect::<String>()))),
+        )
+    }
+
+    #[tool(
+        description = "Return valid JSON-LD structured data blocks in document order.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn extract_schema(&self, Parameters(a): Parameters<Rows>) -> Result<Json<Items>, String> {
+        let (body, base) = self.media_body(&a.url).await?;
+        let doc = Html::parse_document(&body);
+        let blocks = Selector::parse("script[type='application/ld+json']").unwrap();
+        a.page(
+            base.to_string(),
+            doc.select(&blocks)
+                .filter_map(|el| serde_json::from_str(&el.inner_html()).ok()),
+        )
+    }
+
+    #[tool(
+        description = "Extract readable main content with character pagination and optional relevant passages.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn extract_content(
+        &self,
+        args: Parameters<ReadPageArgs>,
+    ) -> Result<Json<ReadPageOutput>, String> {
+        self.read_page(args).await
+    }
+
+    #[tool(
+        description = "Fetch readable text again, bypassing the session page cache.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn refresh_page(
+        &self,
+        args: Parameters<ReadPageArgs>,
+    ) -> Result<Json<ReadPageOutput>, String> {
+        let mut fresh = self.clone();
+        fresh.pages = self.pages.clone().with_cache_ttl(Duration::ZERO);
+        fresh.read_page(args).await
+    }
+
+    #[tool(
+        description = "Read text from a PDF URL using Poppler. Offset counts Unicode characters.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn read_pdf(
+        &self,
+        Parameters(a): Parameters<ReadPageArgs>,
+    ) -> Result<Json<ReadPageOutput>, String> {
+        self.media_permission(&a.url)?;
+        if a.offset >= MAX_PAGE_CHARS
+            || !(1..=MAX_READ_CHARS).contains(&a.max_chars)
+            || !(256..=MAX_PAYLOAD_CHARS).contains(&a.max_payload_chars)
+            || !(512..=MAX_PAYLOAD_BYTES).contains(&a.max_payload_bytes)
+        {
+            return Err("invalid PDF offset or payload bounds".into());
+        }
+        let budget = TokenBudget::parse(&a.tokenizer, a.max_payload_tokens)?;
+        let (body, url, _) = self
+            .pages
+            .served_resolved(
+                &a.url,
+                &AcceptLanguage::parse(&a.accept_language)?,
+                &ConditionalHeaders::NONE,
+            )
+            .await?;
+        let ServedBody::Pdf { bytes, .. } = body else {
+            return Err("expected a PDF".into());
+        };
+        let full = crate::fetch::pdf::extract(bytes, MAX_PAGE_CHARS + 1).await?;
+        let source_truncated = full.chars().count() > MAX_PAGE_CHARS;
+        let passages = (!a.query.trim().is_empty()).then(|| relevant_passages(&full, &a.query));
+        let (text, next_offset) = slice_page_text(
+            &full,
+            a.offset,
+            (a.offset + a.max_chars).min(MAX_PAGE_CHARS),
+        )?;
+        let next_offset = next_offset.filter(|o| *o < MAX_PAGE_CHARS);
+        let mut output = ReadPageOutput {
+            url,
+            offset: a.offset,
+            text,
+            next_offset,
+            source_truncated,
+            passages,
+            truncated: next_offset.is_some(),
+            note: UNTRUSTED.into(),
+            token_budget: budget.info(),
+        };
+        fit_read_page_payload(
+            &mut output,
+            a.max_payload_chars,
+            a.max_payload_bytes,
+            budget,
+        )?;
+        Ok(Json(output))
+    }
+
+    #[tool(
+        description = "Find similar pages by searching for words from the source title. The title may be sent to external engines unless mode is local.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn find_similar(
+        &self,
+        Parameters(a): Parameters<Similar>,
+    ) -> Result<Json<SearchOutput>, String> {
+        let (body, base) = self.media_body(&a.url).await?;
+        let title = crate::content::page_title(&Html::parse_document(&body))
+            .ok_or("source has no title")?;
+        let query: String = title
+            .chars()
+            .take(256)
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect();
+        let args = serde_json::from_value(
+            json!({"query":query,"mode":a.mode,"offset":a.offset,"limit":a.limit}),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut output = self.run_search(args).await?;
+        output
+            .results
+            .retain(|item| item.url != a.url && item.url != base.as_str());
+        Ok(Json(output))
+    }
+
+    #[tool(
+        description = "Get query suggestions from the configured autocomplete providers.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn search_suggest(
+        &self,
+        Parameters(a): Parameters<Suggest>,
+    ) -> Result<Json<Items>, String> {
+        if a.query.trim().is_empty()
+            || a.query.chars().count() > 256
+            || a.locale.len() > 32
+            || !(1..=10).contains(&a.limit)
+        {
+            return Err(
+                "expected query of 1–256 characters, locale up to 32 bytes, limit 1–10".into(),
+            );
+        }
+        let settings = &self.searcher.settings;
+        let lookup = async {
+            for backend in settings
+                .search
+                .autocomplete
+                .split(',')
+                .map(str::trim)
+                .filter(|b| crate::autocomplete::BACKENDS.contains(b))
+            {
+                let values = crate::autocomplete::suggest(
+                    &self.searcher.network,
+                    settings,
+                    backend,
+                    &a.query,
+                    &a.locale,
+                )
+                .await;
+                if !values.is_empty() {
+                    return (backend, values);
+                }
+            }
+            ("", Vec::new())
+        };
+        let (provider, values) = tokio::time::timeout(Duration::from_secs(5), lookup)
+            .await
+            .map_err(|_| "autocomplete timed out")?;
+        Ok(Json(Items {
+            source: provider.into(),
+            truncated: values.len() > a.limit,
+            next_offset: None,
+            note: UNTRUSTED.into(),
+            data: values
+                .into_iter()
+                .take(a.limit)
+                .map(|v| json!(truncate_chars(&v, 256).0))
+                .collect(),
+        }))
+    }
+
+    #[tool(
+        description = "Capture a screenshot using the configured self-hosted Firecrawl service.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_screenshot(
+        &self,
+        Parameters(a): Parameters<Source>,
+    ) -> Result<Json<Items>, String> {
+        self.media_permission(&a.url)?;
+        let endpoint = std::env::var("FIRECRAWL_URL")
+            .map_err(|_| "set FIRECRAWL_URL to enable screenshots")?;
+        let (_, base) = self.media_body(&a.url).await?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(Duration::from_secs(25))
+            .build()
+            .map_err(|_| "cannot build screenshot client")?;
+        let endpoint = format!("{}/v2/scrape", endpoint.trim_end_matches('/'));
+        let mut request = client.post(endpoint).json(&json!({
+            "url":base.as_str(), "formats":["screenshot"],
+            "skipTlsVerification":false,"maxAge":0,"timeout":20000
+        }));
+        if let Ok(key) = std::env::var("FIRECRAWL_API_KEY") {
+            request = request.bearer_auth(key)
+        }
+        let mut response = request
+            .send()
+            .await
+            .map_err(|_| "Firecrawl request failed")?;
+        if !response.status().is_success() {
+            return Err(format!("Firecrawl returned {}", response.status()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Firecrawl response failed")?
+        {
+            if bytes.len() + chunk.len() > 2_000_000 {
+                return Err("screenshot response exceeds 2 MB".into());
+            }
+            bytes.extend_from_slice(&chunk)
+        }
+        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid Firecrawl JSON")?;
+        let image = reply
+            .pointer("/data/screenshot")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && reply["success"] == true)
+            .ok_or("missing screenshot")?;
+        Ok(Json(Items {
+            source: base.to_string(),
+            data: vec![json!({"screenshot":image})],
+            truncated: false,
+            next_offset: None,
+            note: UNTRUSTED.into(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rss_and_atom_sources() {
+        let base = Url::parse("https://example.org/feed").unwrap();
+        for xml in [
+            "<rss><channel><item><link>/post</link></item></channel></rss>",
+            r#"<feed><entry><link href="/post"/></entry></feed>"#,
+        ] {
+            let data = feed_entries(xml, &base).unwrap();
+            assert_eq!(data[0]["url"], "https://example.org/post");
+        }
+    }
+    #[test]
+    fn continuation_and_budget() {
+        let args = Rows {
+            url: "https://example.org".into(),
+            offset: 1,
+            limit: 2,
+        };
+        let output = args
+            .page(args.url.clone(), (0..4).map(|i| json!(i)))
+            .unwrap()
+            .0;
+        assert_eq!(output.data, vec![json!(1), json!(2)]);
+        assert_eq!(output.next_offset, Some(3));
+        assert!(
+            args.page(
+                args.url.clone(),
+                (0..2).map(|_| json!("a".repeat(DEFAULT_PAYLOAD_BYTES)))
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn public_tools_paginate_and_preserve_sources() {
+        use rmcp::model::CallToolRequestParams;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://example.com:{}/page", addr.port());
+        let app = axum::Router::new().route(
+            "/page",
+            axum::routing::get(|| async {
+                axum::response::Html("<ul><li>first</li><li>second</li></ul>")
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let searcher = Searcher::new(crate::settings::Settings::defaults()).unwrap();
+        let mut server =
+            McpServer::with_page_overrides(Arc::new(searcher), &[("example.com".into(), addr)])
+                .unwrap();
+        server.tool_router = McpServer::profile_router("full").unwrap();
+        server.remember(std::iter::once(url.clone()));
+        let (tx, rx) = tokio::io::duplex(65536);
+        tokio::spawn(async move {
+            let _ = server.serve(tx).await.unwrap().waiting().await;
+        });
+        let client = ().serve(rx).await.unwrap();
+        let tools = client.list_all_tools().await.unwrap();
+        for name in [
+            "search_suggest",
+            "get_screenshot",
+            "get_metadata",
+            "map_site",
+            "search_site",
+            "extract_lists",
+        ] {
+            assert!(tools.iter().any(|tool| tool.name == name), "{name}");
+        }
+        for (offset, expected) in ["first", "second"].into_iter().enumerate() {
+            let args = json!({"url":url,"offset":offset,"limit":1});
+            let reply = client
+                .call_tool(
+                    CallToolRequestParams::new("extract_lists")
+                        .with_arguments(args.as_object().unwrap().clone()),
+                )
+                .await
+                .unwrap();
+            assert_ne!(reply.is_error, Some(true), "{reply:?}");
+            let result = reply.structured_content.unwrap();
+            assert_eq!(result["source"], url);
+            assert_eq!(result["data"][0], expected);
+            assert_eq!(
+                result["next_offset"],
+                if offset == 0 { json!(1) } else { Value::Null }
+            );
+        }
+    }
+}

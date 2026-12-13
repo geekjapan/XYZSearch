@@ -88,6 +88,7 @@ pub fn router(state: AppState) -> Router {
             "/search",
             get(handlers::search_get).post(handlers::search_post),
         )
+        .merge(crate::mcp::jobs::themes::routes())
         .route("/api/v1/search", get(handlers::api_search))
         .route("/autocompleter", get(handlers::autocompleter))
         .route("/config", get(handlers::config))

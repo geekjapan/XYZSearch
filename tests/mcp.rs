@@ -142,6 +142,11 @@ async fn connect_with_page(page: String) -> Fixture {
     settings.search.site_scoped_retry = false;
     settings.search.embedding_url.clear();
     settings.search.local_index_path.clear();
+    if let Ok(root) = std::env::var("XYZ_JOB_DIR") {
+        if std::env::var_os("XYZ_TEST_WORKER").is_some() {
+            settings.search.local_index_path = format!("{root}/index");
+        }
+    }
     let searcher = Searcher::new(settings).expect("searcher");
 
     let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
@@ -149,6 +154,10 @@ async fn connect_with_page(page: String) -> Fixture {
         "example.com".to_string(),
         std::net::SocketAddr::from(([127, 0, 0, 1], port)),
     )];
+    let overrides = [
+        overrides[0].clone(),
+        ("docs.example.com".into(), overrides[0].1),
+    ];
     let server = McpServer::with_page_overrides(Arc::new(searcher), &overrides).unwrap();
     tokio::spawn(async move {
         let running = server.serve(server_transport).await.expect("server");
@@ -816,6 +825,7 @@ fn full_profile_job_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let result = Command::new(std::env::current_exe().unwrap())
         .env("XYZ_ALLOW_FETCH", "1")
+        .env("XYZ_ALLOW_INDEX", "1")
         .env("XYZ_TOOLS", "full")
         .env("XYZ_JOB_DIR", dir.path())
         .env("XYZ_TEST_WORKER", "1")
@@ -875,5 +885,36 @@ async fn job_worker() {
     );
     let second = call(&client, "get_job_results", json!({"job_id":id,"cursor":1})).await;
     assert_eq!(structured(&second)["page"]["error_kind"], "robots");
+    let root = std::env::var("XYZ_JOB_DIR").unwrap();
+    let folder = std::path::Path::new(&root).join("themes/rust");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("theme.json"),
+        json!({
+            "name":"rust","keywords":["所有権","Rust"],"seeds":[format!("{origin}/rust")],
+            "max_pages":5,"max_depth":0,"per_host":1
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let result = call(&client, "crawl_theme", json!({"name":"rust"})).await;
+    let id = structured(&result)["job_id"].clone();
+    for _ in 0..100 {
+        let p = call(&client, "get_job_status", json!({"job_id":id})).await;
+        if structured(&p)["status"] == "completed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let hit = call(
+        &client,
+        "search_theme",
+        json!({"name":"rust","query":"所有権"}),
+    )
+    .await;
+    assert_eq!(
+        structured(&hit)["results"][0]["url"],
+        format!("{origin}/rust")
+    );
     client.cancel().await.unwrap();
 }

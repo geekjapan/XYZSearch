@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+import json
+from multiprocessing import get_context
+import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from worker import Server, Handler
+
+
+class Extraction(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        server = Server(("127.0.0.1", 0), Handler)
+        cls.url = f"http://127.0.0.1:{server.server_port}/extract"
+        process = get_context("fork").Process(target=server.serve_forever, daemon=True)
+        process.start()
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(process.join)
+        cls.addClassCleanup(process.terminate)
+
+    def extract(self, **args):
+        request = Request(self.url, json.dumps(args).encode(), {"Content-Type": "application/json"})
+        with urlopen(request, timeout=10) as response:
+            return json.load(response)
+
+    def test_table_after_dom_change_and_missing_cell(self):
+        for cell in ["Tea", "<span>Tea</span>"]:
+            result = self.extract(
+                html=f"<table><tr><td>{cell}</td><td>1</td></tr><tr><td>Coffee</td></tr></table>",
+                syntax="css", selector="table tr",
+                fields={"name": "td:first-child", "price": "td:nth-child(2)"},
+                schema={"properties": {"price": {"type": "string"}}},
+            )
+            self.assertEqual(result["rows"], [
+                {"position": 1, "values": {"name": "Tea", "price": "1"}, "valid": True},
+                {"position": 2, "values": {"name": "Coffee", "price": None}, "valid": False},
+            ])
+
+    def test_xpath_list_preserves_empty_rows_and_caps_output(self):
+        result = self.extract(html="<ul><li></li>" + "<li><b>東京</b></li>" * 50 + "</ul>",
+                              syntax="xpath", selector="//li", fields={"city": ".//b"}, schema={})
+        self.assertEqual(len(result["rows"]), 50)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["rows"][0]["values"], {"city": None})
+        self.assertEqual(result["rows"][1]["values"], {"city": "東京"})
+
+    def test_bad_schema_or_external_reference(self):
+        for schema in [{"type": "invalid"}, {"$ref": "https://example.invalid/schema"}]:
+            with self.assertRaises(HTTPError) as error:
+                self.extract(html="<li><b>X</b></li>", syntax="css", selector="li",
+                             fields={"city": "b"}, schema=schema)
+            self.assertEqual(error.exception.code, 400)
+
+    def test_output_limit(self):
+        with self.assertRaises(HTTPError) as error:
+            self.extract(html="<li><b>" + "x" * 121000 + "</b></li>", syntax="css",
+                         selector="li", fields={"text": "b"}, schema={})
+        self.assertEqual(error.exception.code, 413)

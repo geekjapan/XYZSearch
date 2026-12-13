@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Job ids are random bearer capabilities. Keep checkpoints outside the web root.
 use super::*;
+pub mod themes;
 use crate::localindex::{LocalIndex, Page};
 use serde_json::Value;
 use std::{
@@ -77,6 +78,8 @@ struct ResultPage {
 }
 #[derive(Serialize, Deserialize)]
 struct Checkpoint {
+    #[serde(default)]
+    theme: Option<themes::Theme>,
     progress: Progress,
     frontier: VecDeque<(String, usize)>,
     seen: BTreeSet<String>,
@@ -181,6 +184,7 @@ impl Checkpoint {
             message: String::new(),
         };
         Ok(Self {
+            theme: None,
             progress,
             frontier,
             seen,
@@ -226,16 +230,37 @@ impl Checkpoint {
                 self.progress.status = Phase::Cancelled;
                 return Ok(());
             }
-            let (page, links) = crate::web::crawl_api::job_page(reader, &url, depth).await?;
+            let topic = self
+                .theme
+                .as_ref()
+                .map(|t| t.keywords.clone())
+                .unwrap_or_default();
+            let (page, links) =
+                crate::web::crawl_api::job_page(reader, &url, depth, topic, &self.paths).await?;
+            let relevant = self.theme.as_ref().is_none_or(|t| t.matches(&page));
             let pos = self.progress.processed;
             save(&folder.join(pos.to_string()), &page)?;
-            if self.index && page.status == "ok" {
+            if self.index
+                && (page.status == "ok"
+                    || page.error.as_ref().is_some_and(|e| {
+                        e.starts_with("the page answered 404")
+                            || e.starts_with("the page answered 410")
+                    }))
+            {
                 let _guard = WRITER.lock().await;
                 let path = index_path.clone();
+                let theme = self.theme.clone();
                 let page = page.clone();
                 let added = tokio::task::spawn_blocking(move || -> Result<bool, String> {
                     let db = LocalIndex::open_for_write(Path::new(&path))?;
-                    let allowed = !page.robots.as_deref().unwrap_or("").contains("noindex");
+                    let allowed = page.status == "ok"
+                        && !page.robots.as_deref().unwrap_or("").contains("noindex");
+                    if let Some(t) = theme {
+                        t.update(&page, allowed && relevant)?;
+                    }
+                    if allowed && !relevant {
+                        return Ok(false);
+                    }
                     if allowed {
                         db.add(&Page {
                             url: &page.url,
@@ -257,12 +282,16 @@ impl Checkpoint {
             self.frontier.pop_front();
             self.progress.processed += 1;
             self.progress.errors += usize::from(page.status != "ok");
-            if depth < self.depth {
+            if depth < self.depth && (depth == 0 || relevant) {
                 for link in links {
                     if self.seen.len() >= self.limit {
                         break;
                     }
                     if valid_url(&link)
+                        && self
+                            .theme
+                            .as_ref()
+                            .is_none_or(|t| t.admit(&link, &self.seen))
                         && (self.paths.is_empty()
                             || url::Url::parse(&link)
                                 .is_ok_and(|u| self.paths.iter().any(|p| u.path().starts_with(p))))

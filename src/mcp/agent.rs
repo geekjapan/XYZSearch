@@ -153,7 +153,13 @@ impl Evidence {
 
 impl McpServer {
     pub(super) fn profile_router(profile: &str) -> Result<ToolRouter<Self>, String> {
-        let mut router = Self::tool_router() + Self::agent_router() + Self::job_router();
+        let mut router = Self::tool_router()
+            + Self::agent_router()
+            + Self::job_router()
+            + Self::theme_router()
+            + Self::media_router()
+            + Self::extraction_router()
+            + Self::recent_router();
         for tool in router.list_all() {
             let name = tool.name.as_ref();
             let include = match profile {
@@ -169,19 +175,40 @@ impl McpServer {
                         | "get_job_results"
                 ),
                 "search" => {
-                    name.starts_with("search") || matches!(name, "read_page" | "multi_search")
+                    name.starts_with("search")
+                        || matches!(
+                            name,
+                            "read_page" | "multi_search" | "find_similar" | "search_suggest"
+                        )
                 }
                 "crawler" => {
                     name.contains("crawl")
+                        || matches!(
+                            name,
+                            "get_feed"
+                                | "get_sitemap"
+                                | "get_site_graph"
+                                | "refresh_page"
+                                | "read_pdf"
+                                | "get_screenshot"
+                        )
                         || name.contains("scrape")
                         || name.contains("job")
                         || matches!(name, "get_links" | "get_metadata" | "read_passages")
+                        || name.starts_with("extract")
                         || matches!(name, "map_site" | "extract" | "read_page")
                 }
                 "research" => {
                     name.contains("research")
+                        || matches!(
+                            name,
+                            "compare_sources" | "get_timeline" | "get_trends" | "verify_claim"
+                        )
                         || name.starts_with("search")
-                        || matches!(name, "read_page" | "multi_search")
+                        || matches!(
+                            name,
+                            "read_page" | "multi_search" | "find_similar" | "search_suggest"
+                        )
                 }
                 "custom" => std::env::var("XYZ_CUSTOM_TOOLS")
                     .unwrap_or_default()

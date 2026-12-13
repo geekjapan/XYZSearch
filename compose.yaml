@@ -2,6 +2,7 @@ name: xyzsearch
 services:
   xyzsearch:
     build: .
+    networks: [default, extraction]
     ports: ["127.0.0.1:8080:8080"]
     volumes: ["xyz-data:/data"]
     environment:
@@ -10,6 +11,7 @@ services:
       XYZ_ALLOW_FETCH: ${XYZ_ALLOW_FETCH:-0}
       XYZ_TOOLS: ${XYZ_TOOLS:-full}
       XYZ_MCP_TOKEN: ${XYZ_MCP_TOKEN:-}
+      XYZ_EXTRACTOR_URL: ${XYZ_EXTRACTOR_URL:-}
       XYZ_RENDER: ${XYZ_RENDER:-auto}
       FIRECRAWL_URL: ${FIRECRAWL_URL:-http://firecrawl:3002}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
@@ -19,6 +21,18 @@ services:
       XYZ_LLM_KEY: ${XYZ_LLM_KEY:-ollama}
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+
+  extractor:
+    profiles: [extraction]
+    build: ./deploy/extractor
+    networks: [extraction]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp:nosuid,size=64m"]
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 64
 
   # Firecrawl v2.11.162 (peeled commit), NuQ PostgreSQL backend
   firecrawl:
@@ -91,6 +105,8 @@ services:
     profiles: [ai]
     volumes: ["vectors:/qdrant/storage"]
 networks:
+  extraction:
+    internal: true
   render:
 volumes:
   xyz-data:

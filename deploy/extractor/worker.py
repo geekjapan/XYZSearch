@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Parse a supplied HTML snapshot. No browser or URL fetcher is used."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+import signal
+from socketserver import ForkingMixIn
+
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+
+from crawl4ai import JsonCssExtractionStrategy, JsonXPathExtractionStrategy
+from jsonschema import Draft202012Validator
+from lxml import etree
+from referencing import Registry
+from scrapling import Selector
+import soupsieve
+
+
+def extract(html, syntax, selector, fields, schema):
+    if not (1 <= len(fields) <= 20 and 1 <= len(selector) <= 512):
+        raise ValueError
+    if len(html.encode()) > 2_000_000 or len(json.dumps(schema)) > 16384:
+        raise ValueError
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema, registry=Registry())
+    document = Selector(html)
+    if syntax == "css":
+        elements = document.css(selector)
+        strategy = JsonCssExtractionStrategy
+    elif syntax == "xpath":
+        elements = document.xpath(selector)
+        strategy = JsonXPathExtractionStrategy
+    else:
+        raise ValueError
+    specs = []
+    for name, expression in fields.items():
+        if not (1 <= len(name) <= 64 and 1 <= len(expression) <= 512):
+            raise ValueError
+        if syntax == "css":
+            soupsieve.compile(expression)
+        elif expression.startswith("./"):
+            etree.XPath(expression)
+        else:
+            raise ValueError
+        specs.append({"name": name, "selector": expression, "type": "text"})
+
+    rows = []
+    remaining = 120_000
+    for position, element in enumerate(elements[:50], 1):
+        # A separate fragment keeps missing rows aligned with their source position.
+        parser = strategy({"baseSelector": element.tag if syntax == "css" else ".",
+                           "fields": specs,
+                           "baseFields": [{"name": "", "type": "text"}]})
+        item = parser.extract("", str(element.html_content))[0]
+        values = {name: item.get(name) for name in fields}
+        remaining -= len(json.dumps(values, ensure_ascii=False).encode())
+        if remaining < 0:
+            raise OverflowError
+        rows.append({"position": position, "values": values, "valid": validator.is_valid(values)})
+    return {"rows": rows, "truncated": len(elements) > 50}
+
+
+class Server(ForkingMixIn, HTTPServer):
+    max_children = 2
+
+    def finish_request(self, request, client_address):
+        signal.alarm(8)
+        super().finish_request(request, client_address)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/extract":
+            return self.send_error(404)
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= 4_500_000:
+                return self.send_error(413)
+            result = extract(**json.loads(self.rfile.read(length)))
+            body = json.dumps(result, ensure_ascii=False).encode()
+        except OverflowError:
+            return self.send_error(413)
+        except Exception:
+            return self.send_error(400, "Invalid extraction input")
+        if len(body) > 120_000:
+            return self.send_error(413)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    Server((os.getenv("BIND", "127.0.0.1"), 8090), Handler).serve_forever()

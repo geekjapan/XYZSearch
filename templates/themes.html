@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>テーマ管理 · XYZSearch</title>
+<style>
+*{box-sizing:border-box}body{max-width:960px;margin:auto;padding:28px 20px;color:#162c40;font:16px/1.65 system-ui;background:#f4f7fa}
+a{color:#066652}h1{font-size:1.75rem;margin:18px 0 8px}main{display:grid;grid-template-columns:3fr 4fr;gap:20px}section,form{background:white;border:1px solid #dfe6eb;padding:20px;border-radius:14px;min-width:0}
+h2{font-size:18px;margin:0 0 12px}input,textarea,select,button{font:inherit;border:1px solid #b8cad4;border-radius:6px;padding:.4em .7em;background:white;color:inherit;width:100%;margin-bottom:10px}textarea{resize:vertical}button{background:#096451;color:white;cursor:pointer;border:none;width:auto}button:hover{background:#164b44}label{font-size:14px;display:block}fieldset{display:grid;grid-template-columns:1fr 1fr;gap:6px;border:0;padding:0}output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px}small{color:#476079}
+@media(max-width:650px){main{display:block}section{margin-top:14px}}
+</style>
+<a href="/">← XYZSearch</a><h1>テーマ管理</h1>
+<label>管理用トークン<input type="password" id="key" autocomplete="off" placeholder="mcp.auth_token"></label>
+<button id="load">テーマと進捗を読み込む</button>
+<main>
+<form id="editor"><h2>テーマの登録・更新</h2>
+<label>テーマ名<input name="name" required placeholder="例　検索技術"></label>
+<label>起点 URL（1行に1件）<textarea name="seeds" required></textarea></label>
+<label>キーワード（カンマ区切り）<input name="keywords" required placeholder="検索, search"></label>
+<label>除外ドメイン（カンマ区切り）<input name="exclude"></label>
+<fieldset>
+<label>最大ページ数<input name="max_pages" type="number" min="1" max="100" value="20" required></label>
+<label>ホスト別上限<input name="per_host" type="number" min="1" value="10" required></label>
+<label>深さ<input name="max_depth" type="number" min="0" max="5" value="2" required></label>
+<label>再巡回間隔（時間）<input name="interval_hours" type="number" min="0" value="0" required></label>
+</fieldset>
+<button>設定を保存</button><br><small>間隔が0の場合は手動巡回のみです。定期巡回は保存後に開始します。</small>
+</form>
+<section><h2>登録済みテーマ</h2>
+<select id="themes" aria-label="テーマ選択"></select>
+<button id="run">巡回開始</button>
+<p id="progress"></p>
+<label>テーマ内検索<input id="query" type="search"></label>
+<button id="find">検索</button>
+<output id="result" aria-live="polite"></output></section>
+</main>
+<script>
+const byId=id=>document.getElementById(id), editor=byId('editor'), themes=byId('themes'), result=byId('result')
+let items=[]
+async function request(data){
+ const r=await fetch('/api/v1/themes',{method:data?'POST':'GET',headers:{'Content-Type':'application/json',Authorization:'Bearer '+byId('key').value},body:JSON.stringify(data)})
+ if(!r.ok)throw Error(await r.text())
+ return r.json()
+}
+function show(){
+ const item=items[themes.selectedIndex]
+ if(!item)return
+ for(const [k,v] of Object.entries(item.theme))editor.elements.namedItem(k).value=Array.isArray(v)?v.join(k==='seeds'?'\n':', '):v
+ const p=item.progress
+ byId('progress').textContent=p?p.status+' · 取得 '+p.processed+' 件 · 登録 '+p.indexed+' 件 · エラー '+p.errors+' 件 '+p.message:'未巡回'
+ result.textContent=''
+}
+async function reload(name){
+ items=await request()
+ themes.replaceChildren(...items.map(i=>new Option(i.theme.name,i.theme.name)))
+ if(items.some(i=>i.theme.name===name))themes.value=name
+ show()
+}
+function handle(fn){return async e=>{e.preventDefault();try{await fn()}catch(error){result.textContent=error.message}}}
+themes.onchange=show
+byId('load').onclick=handle(()=>reload(themes.value))
+editor.onsubmit=handle(async()=>{
+ const theme=Object.fromEntries(new FormData(editor))
+ for(const k of ['keywords','seeds','exclude'])theme[k]=theme[k].split(k==='seeds'?'\n':',').map(x=>x.trim()).filter(Boolean)
+ for(const k of ['max_depth','max_pages','per_host','interval_hours'])theme[k]=Number(theme[k])
+ await request({action:'save',theme});await reload(theme.name);result.textContent='保存しました'
+})
+byId('run').onclick=handle(async()=>{await request({action:'run',name:themes.value});await reload(themes.value)})
+byId('find').onclick=handle(async()=>{
+ const r=await request({action:'search',name:themes.value,query:byId('query').value})
+ result.textContent=r.results.length+' 件'
+ for(const row of r.results){
+ const p=document.createElement('p'),a=document.createElement('a')
+ a.textContent=row.title||row.url;a.href=row.url;a.rel='noreferrer'
+ p.append(a,document.createElement('br'),row.snippet);result.append(p)
+ }
+})
+</script></html>
