@@ -3,15 +3,22 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v pdftotext >/dev/null || { echo "Install poppler-utils" >&2; exit 1; }
+for tool in curl bzip2; do
+  command -v "$tool" >/dev/null || { echo "Install $tool" >&2; exit 1; }
+done
 cargo fmt --all --check
 cargo test --locked
 cargo test --locked --lib auto_falls_back_on_timeout_and_unavailable_index -- --ignored
-cargo build --locked --bin xyzsearch
+cargo build --locked --bins
 export RUST_LOG=error
 binary="${CARGO_TARGET_DIR:-target}/debug/xyzsearch"
 python3 tools/test_agent.py "$binary"
 python3 tools/test_themes.py "$binary"
 python3 tools/test_access.py "$binary"
+XYZ_MECAB_BIN="${XYZ_MECAB_BIN:-$(command -v mecab || true)}" python3 tools/test_restore.py "$binary"
+if [[ -n "${BROWSER_PYTHON:-}" ]]; then
+  "$BROWSER_PYTHON" tools/test_browser.py "$binary"
+fi
 python3 -m unittest discover -s deploy
 if [[ -n "${EXTRACT_PYTHON:-}" ]]; then
   "$EXTRACT_PYTHON" -m unittest discover -s deploy/extractor

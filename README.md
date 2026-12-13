@@ -98,7 +98,13 @@ index = false
 
 管理者は `/mcp`、この例の利用者は `/agents/researcher/mcp` に各自の Bearer トークンで接続します。全体のプロファイルで有効なツールから、指定したものと get_capabilities が使えます。fetch と index はサーバー側の許可も必要です。ジョブは名前ごとに分かれます。名前を再利用すると旧ジョブも読めるため、別人には別の名前を割り当ててください。list_jobs で直近50件を確認できます。テーマ巡回の開始は管理者専用です。
 
-この制御は MCP と `/api/v1/tools/{name}` に適用されます。検索インデックスは共有です。Web の検索・取得 API や Firecrawl を含めて複数人で利用する場合は、リバースプロキシで公開パスを限定してください。
+MCP と `/api/v1/tools/{name}` は、設定したエージェントごとに検索応答のキャッシュを分けます。各エージェントは `cache.max_bytes` を上限とするメモリを使います。サーバーの共有キャッシュに Redis を指定していても、エージェントの応答は Redis に保存しません。本文と既読 URL の履歴は MCP セッション単位です。
+
+チーム内で共有するものは検索索引、通常の Web 検索とそのキャッシュです。個別の権限で操作するクライアントには MCP と `/api/v1/tools/{name}` を使ってください。エージェントを1人以上設定すると、従来の取得・巡回・調査 API、検索時の `include_raw_content=true`、統計とメトリクスには管理者の Bearer トークンが必要になります。Firecrawl には別途アクセス制限を設けてください。
+
+管理者は `GET /api/v1/admin/stats` に管理者の Bearer トークンを付けると、`agents` に各エージェント、`shared` に通常の Web と管理者の集計を取得できます。検索回数・エンジンへの要求数とエラー数・キャッシュ統計は起動後の値です。ジョブ数は保存先のチェックポイントを数えます。管理者トークンを設定するまでこの API は無効です。
+
+- [索引・テーマ・ジョブのバックアップと復元](docs/recovery.md)
 
 - [ローカル検索結果の再順位付け](docs/ranking.md)
 - [Ollama と Qdrant による意味検索](docs/vectors.md)
@@ -122,3 +128,5 @@ curl "$XYZ_SERVER_URL/api/v1/tools/search" \
 リクエストごとに新しいセッションを使います。過去の検索結果を引き継ぐにはMCP接続を維持するか、一括ツールを使用します。非同期ジョブは同じトークンで取得できます。
 
 一連の検証は `tools/verify-local.sh` から実行できます。追加オプションは負荷試験の `LOAD_TEST=1`、抽出ワーカーの依存を導入したPythonの `EXTRACT_PYTHON`、Compose v2の `COMPOSE_BIN` です。
+
+ブラウザ試験を含めるには Playwright for Python と Chromium をインストールした環境の Python を `BROWSER_PYTHON` に指定します。`tools/test_browser.py` は実際の検索画面とテーマ保存を操作し、ローカルの模擬 Firecrawl エンドポイントで Chromium が生成した本文を検証します。復元試験には curl と bzip2 が必要です。

@@ -35,6 +35,7 @@ use crate::settings::Settings;
 #[derive(Clone)]
 pub struct AppState {
     pub searcher: Arc<Searcher>,
+    agents: Arc<std::collections::BTreeMap<String, Arc<Searcher>>>,
     /// Overrides the settings base URL (used by the tests).
     pub base_url: Option<String>,
     /// Bot detection / rate limiter (\`server.limiter\`).
@@ -50,7 +51,14 @@ impl AppState {
         let research_slots = Arc::new(tokio::sync::Semaphore::new(
             settings.research.max_concurrency.max(1),
         ));
+        let agents = settings
+            .mcp
+            .agents
+            .iter()
+            .map(|a| (a.name.clone(), Arc::new(searcher.for_agent())))
+            .collect();
         Self {
+            agents: Arc::new(agents),
             searcher: Arc::new(searcher),
             base_url: None,
             limiter,
@@ -83,15 +91,7 @@ pub fn router(state: AppState) -> Router {
     } else {
         None
     };
-    let router = Router::new()
-        .route("/", get(handlers::index))
-        .route(
-            "/search",
-            get(handlers::search_get).post(handlers::search_post),
-        )
-        .merge(crate::mcp::jobs::themes::routes())
-        .route("/api/v1/search", get(handlers::api_search))
-        .route("/api/v1/tools/{name}", axum::routing::post(tools::invoke))
+    let privileged = Router::new()
         .route(
             "/api/v1/scrape",
             get(scrape_api::scrape).post(scrape_api::scrape_batch),
@@ -100,18 +100,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/crawl", get(crawl_api::crawl))
         .route("/api/v1/extract", get(extract_api::extract))
         .route("/api/v1/research", get(handlers::research))
-        .route("/api/v1/health", get(handlers::healthz))
-        .route("/autocompleter", get(handlers::autocompleter))
-        .route("/config", get(handlers::config))
-        .route(
-            "/preferences",
-            get(handlers::preferences_get).post(handlers::preferences_post),
-        )
         .route("/stats", get(handlers::stats))
         .route("/stats/errors", get(handlers::stats_errors))
         .route("/metrics", get(handlers::metrics))
-        .route("/image_proxy", get(image_proxy::handler))
-        .route("/favicon_proxy", get(favicons::handler))
         .route("/research", get(handlers::research))
         .route("/map", get(extract_api::map))
         .route("/extract", get(extract_api::extract))
@@ -119,7 +110,30 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/scrape",
             get(scrape_api::scrape).post(scrape_api::scrape_batch),
+        );
+    let router = privileged
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            tools::protect_legacy,
+        ))
+        .route("/", get(handlers::index))
+        .route(
+            "/search",
+            get(handlers::search_get).post(handlers::search_post),
         )
+        .merge(crate::mcp::jobs::themes::routes())
+        .route("/api/v1/search", get(handlers::api_search))
+        .route("/api/v1/admin/stats", get(tools::admin_stats))
+        .route("/api/v1/tools/{name}", axum::routing::post(tools::invoke))
+        .route("/api/v1/health", get(handlers::healthz))
+        .route("/autocompleter", get(handlers::autocompleter))
+        .route("/config", get(handlers::config))
+        .route(
+            "/preferences",
+            get(handlers::preferences_get).post(handlers::preferences_post),
+        )
+        .route("/image_proxy", get(image_proxy::handler))
+        .route("/favicon_proxy", get(favicons::handler))
         .route("/healthz", get(handlers::healthz))
         .route("/readyz", get(handlers::readyz))
         .route("/about", get(handlers::about))

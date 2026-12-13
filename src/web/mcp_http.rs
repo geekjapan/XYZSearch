@@ -55,7 +55,10 @@ fn endpoint(state: AppState, agent: Option<crate::settings::AgentAccess>) -> Rou
     if !settings.mcp.allowed_hosts.is_empty() {
         config = config.with_allowed_hosts(settings.mcp.allowed_hosts.clone());
     }
-    let searcher = state.searcher.clone();
+    let searcher = match &agent {
+        Some(access) => state.agents[&access.name].clone(),
+        None => state.searcher.clone(),
+    };
     let service = StreamableHttpService::new(
         move || {
             match agent.as_ref() {

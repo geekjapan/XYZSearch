@@ -2096,3 +2096,80 @@ async fn research_only_publishes_reports_with_valid_source_numbers() {
         }
     }
 }
+
+#[tokio::test]
+async fn named_agents_have_private_caches_and_admin_only_statistics() {
+    use rustxng::settings::AgentAccess;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let upstream = Router::new().route(
+        "/api/v1/search/",
+        get(move || {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    MWMBL_RESPONSE.replace("Programming Language", &format!("instance-{n}")),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = settings_for(&format!("http://{}/api/v1", listener.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    settings.mcp.auth_token = "admin-secret".into();
+    for name in ["alpha", "beta"] {
+        settings.mcp.agents.push(AgentAccess {
+            name: name.into(),
+            token: format!("{name}-secret"),
+            tools: vec!["search".into()],
+            ..Default::default()
+        });
+    }
+    let app = app(settings);
+    let request = |name: &str, search: bool| {
+        let app = app.clone();
+        let builder = if search {
+            Request::post("/api/v1/tools/search")
+        } else {
+            Request::get("/api/v1/admin/stats")
+        };
+        let req = builder
+            .header(header::AUTHORIZATION, format!("Bearer {name}-secret"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"query":"private-query","mode":"external"}"#))
+            .unwrap();
+        async move {
+            let response = app.oneshot(req).await.unwrap();
+            let status = response.status();
+            let body = String::from_utf8(
+                response
+                    .into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .to_vec(),
+            )
+            .unwrap();
+            (status, body)
+        }
+    };
+    for (name, expected) in [("alpha", 0), ("alpha", 0), ("beta", 1), ("admin", 2)] {
+        let (status, body) = request(name, true).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body.contains(&format!("instance-{expected}")),
+            "{name}: {body}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(request("beta", false).await.0, StatusCode::UNAUTHORIZED);
+    let (status, body) = request("admin", false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("private-query") && !body.contains("-secret"));
+    let stats: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(stats["agents"]["alpha"]["cache"]["hit"], 1);
+    assert_eq!(stats["agents"]["beta"]["cache"]["hit"], 0);
+    assert_eq!(stats["agents"]["alpha"]["searches"], 2);
+}

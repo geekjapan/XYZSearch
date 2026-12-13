@@ -98,6 +98,25 @@ tools=["list_jobs","get_job_status","get_capabilities"]
         assert cli("author-key","get_job_status",{"job_id":jid}).returncode==0
         assert cli("reader-key","crawl_site",{"url":"https://example.org"}).returncode!=0
         assert cli("invalid","get_capabilities",{}).returncode!=0
+        def get(path, key):
+            try:
+                req=Request(addr+path,headers={"Authorization":"Bearer "+key})
+                with urlopen(req,timeout=5) as response:
+                    return response.status, response.read()
+            except HTTPError as error:
+                return error.code, None
+        for path in ("/api/v1/admin/stats","/stats","/metrics","/api/v1/scrape",
+                     "/research", "/api/v1/crawl","/extract", "/map",
+                     "/search?q=rust&include_raw_content=true"):
+            assert get(path, "reader-key")[0] == 401, path
+            assert get(path, "")[0] == 401, path
+        assert get("/", "")[0] == 200
+        status, payload = get("/api/v1/admin/stats", "admin")
+        assert status == 200
+        stats = json.loads(payload)
+        assert stats["agents"]["reader"]["jobs"] == 0
+        assert stats["agents"]["author"]["jobs"] == 1
+        assert jid.encode() not in payload and b"author-key" not in payload
         print("per-agent HTTP MCP and CLI/REST isolation OK")
     finally:
         proc.terminate()

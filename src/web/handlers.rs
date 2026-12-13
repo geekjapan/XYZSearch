@@ -155,6 +155,14 @@ async fn run_search(
 ) -> Response {
     let searcher = state.searcher.clone();
     let settings = searcher.settings.clone();
+    let include_raw_content = params
+        .include_raw_content
+        .as_deref()
+        .map(|value| matches!(value, "1" | "true" | "on" | "yes"))
+        .unwrap_or(false);
+    if include_raw_content && !state.agents.is_empty() && !super::tools::admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let preferences = preferences_of(&headers, &state);
 
     let format = params
@@ -316,11 +324,7 @@ async fn run_search(
         max_results: params.max_results.map(|limit| limit.clamp(1, 200)),
         include_domains: split_param(params.include_domains.as_deref()).unwrap_or_default(),
         exclude_domains: split_param(params.exclude_domains.as_deref()).unwrap_or_default(),
-        include_raw_content: params
-            .include_raw_content
-            .as_deref()
-            .map(|value| matches!(value, "1" | "true" | "on" | "yes"))
-            .unwrap_or(false),
+        include_raw_content,
         accept_language,
         strict_engines: params
             .strict_engines

@@ -26,7 +26,7 @@ pub async fn invoke(
     let server = if matches(&mcp.auth_token) {
         McpServer::new(state.searcher.clone())
     } else if let Some(agent) = mcp.agents.iter().find(|a| matches(&a.token)) {
-        McpServer::restricted(state.searcher.clone(), agent)
+        McpServer::restricted(state.agents[&agent.name].clone(), agent)
     } else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -67,4 +67,53 @@ pub async fn invoke(
         )
             .into_response(),
     }
+}
+
+pub(super) fn admin(state: &AppState, headers: &HeaderMap) -> bool {
+    let token = &state.settings().mcp.auth_token;
+    !token.is_empty()
+        && headers
+            .get("authorization")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|value| super::mcp_http::token_matches(value, token))
+}
+
+pub(super) async fn protect_legacy(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !state.agents.is_empty() && !admin(&state, request.headers()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    next.run(request).await
+}
+
+pub async fn admin_stats(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(jobs) = tokio::task::spawn_blocking(crate::mcp::jobs::totals).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let summary = |name: &str, searcher: &crate::aggregator::Searcher| {
+        let metrics = searcher.metrics.snapshot();
+        json!({
+            "searches": metrics.searches,
+            "engine_requests": metrics.engine_requests,
+            "engine_errors": metrics.engine_errors,
+            "cache": searcher.cache.stats(),
+            "jobs": jobs.get(name).copied().unwrap_or(0),
+        })
+    };
+    let agents: Map<String, Value> = state
+        .agents
+        .iter()
+        .map(|(name, searcher)| (name.clone(), summary(name, searcher)))
+        .collect();
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({"agents":agents,"shared":summary("",&state.searcher)})),
+    )
+        .into_response()
 }

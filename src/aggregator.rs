@@ -210,6 +210,7 @@ fn circuit_reason(state: CircuitState) -> &'static str {
 }
 
 /// Runs searches against the configured engines.
+#[derive(Clone)]
 pub struct Searcher {
     pub settings: Arc<Settings>,
     pub registry: Arc<EngineRegistry>,
@@ -459,6 +460,21 @@ impl Searcher {
             states: Arc::new(EngineStates::new()),
             metrics: Arc::new(Metrics::new()),
         })
+    }
+
+    /// Share indexes and network limits, but keep private responses out of the
+    /// server's cache (including any shared Redis backend).
+    pub(crate) fn for_agent(&self) -> Self {
+        let settings = &self.settings.cache;
+        Self {
+            cache: Arc::new(Cache::memory(
+                Duration::from_secs(settings.ttl.max(1)),
+                settings.max_bytes.max(1024),
+            )),
+            page_reader: self.page_reader.isolated_cache(),
+            metrics: Arc::default(),
+            ..self.clone()
+        }
     }
 
     /// Engines that answer a request, in registry order.

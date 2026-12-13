@@ -546,6 +546,14 @@ pub struct PageReader {
 }
 
 impl PageReader {
+    pub(crate) fn isolated_cache(&self) -> Self {
+        Self {
+            pages: Arc::default(),
+            robots: Arc::default(),
+            ..self.clone()
+        }
+    }
+
     /// Auxiliary probes must not invoke an operator's paid page backend.
     pub(crate) fn is_direct(&self) -> bool {
         self.source.is_none()

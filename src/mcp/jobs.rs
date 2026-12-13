@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Job ids are random bearer capabilities. Keep checkpoints outside the web root.
+//! Job ids are random and each checkpoint belongs to one agent.
 use super::*;
 pub mod themes;
 use crate::localindex::{LocalIndex, Page};
@@ -93,14 +93,27 @@ struct Checkpoint {
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+fn root() -> PathBuf {
+    PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap_or_else(|| ".xyz-jobs".into()))
+}
+pub(crate) fn totals() -> std::collections::HashMap<String, usize> {
+    let mut totals = std::collections::HashMap::new();
+    for entry in fs::read_dir(root()).into_iter().flatten().flatten() {
+        let Some(id) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if let Ok(job) = dir(&id).and_then(|folder| load(&folder)) {
+            *totals.entry(job.owner).or_default() += 1;
+        }
+    }
+    totals
+}
+
 fn dir(id: &str) -> Result<PathBuf, String> {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("invalid job id".into());
     }
-    Ok(
-        PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap_or_else(|| ".xyz-jobs".into()))
-            .join(id),
-    )
+    Ok(root().join(id))
 }
 fn save(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(err)?;
@@ -395,8 +408,7 @@ impl McpServer {
         annotations(read_only_hint = true)
     )]
     async fn list_jobs(&self) -> Result<Json<JobList>, String> {
-        let root =
-            PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap_or_else(|| ".xyz-jobs".into()));
+        let root = root();
         let owner = self.owner.clone();
         tokio::task::spawn_blocking(move || {
             let mut entries = fs::read_dir(root)
@@ -468,6 +480,7 @@ impl McpServer {
     #[tool(description = "Resume an interrupted or cancelled job at its saved frontier.")]
     async fn resume_job(&self, Parameters(a): Parameters<Id>) -> Result<Json<Progress>, String> {
         let folder = dir(&a.job_id)?;
+        self.owned_job(&a.job_id)?;
         let guard = lock(&folder)?;
         let job = self.owned_job(&a.job_id)?;
         if job.frontier.is_empty() {
