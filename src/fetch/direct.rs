@@ -410,6 +410,7 @@ enum PageBody {
         url: reqwest::Url,
         content: String,
         html_media_type: Option<&'static str>,
+        probe: bool,
         /// `X-Robots-Tag` response header values, joined; a crawler must see
         /// them to honour a `nofollow` the markup never mentions.
         x_robots_tag: Option<String>,
@@ -540,6 +541,7 @@ pub struct PageReader {
     /// direct fetcher.
     source: Option<Arc<dyn crate::fetch::PageSource>>,
     renderer_command: Arc<[String]>,
+    render_route: super::render::Route,
     renderer_fallback: crate::settings::PageRendererFallback,
     /// Decoded body bytes read from one page at most (configurable).
     max_body_bytes: usize,
@@ -583,6 +585,7 @@ impl PageReader {
             proxy_blocked,
             cache_ttl: None,
             renderer_command: Arc::from([]),
+            render_route: super::render::Route::AfterFetch,
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT)),
             pages: Arc::new(Mutex::new(VecDeque::new())),
             robots: Arc::new(Mutex::new(HashMap::new())),
@@ -622,6 +625,7 @@ impl PageReader {
         command: Vec<String>,
         fallback: crate::settings::PageRendererFallback,
     ) -> Self {
+        self.render_route = super::render::Route::configure(&command);
         self.renderer_command = command.into();
         self.renderer_fallback = fallback;
         self.pages = Arc::new(Mutex::new(VecDeque::new()));
@@ -679,59 +683,16 @@ impl PageReader {
             self.remember(url, max_chars, language, content.clone());
             return Ok(content);
         }
-        // The direct fetch checks robots.txt on the initial URL and every
-        // redirect before sending a page request.
-        let (body, _) = tokio::time::timeout(
-            FETCH_TIMEOUT,
-            self.fetch(parsed, language, false, None, &ConditionalHeaders::NONE),
-        )
-        .await
-        .map_err(|_| "the page took too long to load".to_string())??;
-        let mut degraded: Option<(Option<String>, Option<String>)> = None;
+        let (body, _, render_error) = self
+            .fetch_rendered(parsed, language, false, None, &ConditionalHeaders::NONE)
+            .await?;
         let text = match body {
-            PageBody::Text {
-                url,
-                mut content,
-                html_media_type,
-                ..
-            } => {
-                if let Some(media_type) = html_media_type
-                    && !self.renderer_command.is_empty()
-                {
-                    match super::render::render(
-                        &self.client,
-                        &self.renderer_command,
-                        url,
-                        media_type,
-                        content.clone(),
-                        language,
-                        self.max_body_bytes,
-                    )
-                    .await
-                    {
-                        Ok(rendered) => content = rendered,
-                        Err(error)
-                            if self.renderer_fallback
-                                == crate::settings::PageRendererFallback::Static =>
-                        {
-                            // Keep the text already extracted from the static
-                            // HTML instead of throwing the page away; the
-                            // failure is reported through the status fields.
-                            degraded = Some((
-                                Some("render_failed".into()),
-                                Some(error.chars().take(200).collect()),
-                            ));
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                tokio::task::spawn_blocking(move || {
-                    let document = scraper::Html::parse_document(&content);
-                    crate::content::main_text_limited(&document, max_chars)
-                })
-                .await
-                .map_err(|error| error.to_string())?
-            }
+            PageBody::Text { content, .. } => tokio::task::spawn_blocking(move || {
+                let document = scraper::Html::parse_document(&content);
+                crate::content::main_text_limited(&document, max_chars)
+            })
+            .await
+            .map_err(|error| error.to_string())?,
             PageBody::Pdf { bytes, .. } => super::pdf::extract(bytes, max_chars).await?,
             // `read` sends no validators, so a 304 is the server misbehaving.
             PageBody::NotModified { .. } => {
@@ -745,8 +706,8 @@ impl PageReader {
         let content = PageContent {
             source_truncated: text.chars().count() > max_chars,
             text,
-            status: degraded.as_ref().and_then(|(status, _)| status.clone()),
-            error: degraded.as_ref().and_then(|(_, error)| error.clone()),
+            status: render_error.as_ref().map(|_| "render_failed".to_owned()),
+            error: render_error,
         };
         self.remember(url, max_chars, language, content.clone());
         Ok(content)
@@ -930,21 +891,45 @@ impl PageReader {
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        let (mut body, hops) = tokio::time::timeout(
-            FETCH_TIMEOUT,
-            self.fetch(parsed, language, true, origin, conditional),
-        )
-        .await
-        .map_err(|_| "the page took too long to load".to_string())??;
-        // The configured page renderer applies to markup served to
-        // /scrape and /crawl the same way it does to read_page: a
-        // JavaScript-built page is only readable after rendering. The
-        // configured fallback decides whether a failed render keeps the
-        // static markup or fails the page.
+        let (body, hops, render_error) = self
+            .fetch_rendered(parsed, language, true, origin, conditional)
+            .await?;
+        if let Some(error) = render_error {
+            tracing::warn!("page rendering failed; serving the static markup instead: {error}");
+        }
+        let final_url = match &body {
+            PageBody::Text { url, .. }
+            | PageBody::Pdf { url, .. }
+            | PageBody::NotModified { url, .. } => url.to_string(),
+        };
+        Ok((body, final_url, hops))
+    }
+
+    async fn fetch_rendered(
+        &self,
+        url: reqwest::Url,
+        language: &AcceptLanguage,
+        markup: bool,
+        origin: Option<&reqwest::Url>,
+        conditional: &ConditionalHeaders,
+    ) -> Result<(PageBody, u16, Option<String>), String> {
+        let load = async |probe| {
+            tokio::time::timeout(
+                FETCH_TIMEOUT,
+                self.fetch(url.clone(), language, markup, origin, conditional, probe),
+            )
+            .await
+            .map_err(|_| "the page took too long to load".to_string())?
+        };
+        let direct = conditional.is_unconditional()
+            && language.as_str().is_none()
+            && self.render_route.direct(&url);
+        let (mut body, hops) = load(direct).await?;
         if let PageBody::Text {
             url,
             content,
             html_media_type: Some(media_type),
+            probe,
             ..
         } = &mut body
             && !self.renderer_command.is_empty()
@@ -954,7 +939,7 @@ impl PageReader {
                 &self.renderer_command,
                 url.clone(),
                 media_type,
-                content.clone(),
+                (!*probe).then(|| content.clone()),
                 language,
                 self.max_body_bytes,
             )
@@ -964,19 +949,19 @@ impl PageReader {
                 Err(error)
                     if self.renderer_fallback == crate::settings::PageRendererFallback::Static =>
                 {
-                    tracing::warn!(
-                        "page rendering failed; serving the static markup instead: {error}"
-                    );
+                    // A HEAD probe left us headers only. Redo the checked fetch once,
+                    // without another renderer attempt, for the static fallback.
+                    let (body, hops) = if *probe {
+                        load(false).await?
+                    } else {
+                        (body, hops)
+                    };
+                    return Ok((body, hops, Some(error.chars().take(200).collect())));
                 }
                 Err(error) => return Err(error),
             }
         }
-        let final_url = match &body {
-            PageBody::Text { url, .. }
-            | PageBody::Pdf { url, .. }
-            | PageBody::NotModified { url, .. } => url.to_string(),
-        };
-        Ok((body, final_url, hops))
+        Ok((body, hops, None))
     }
 
     /// The pause the site's robots.txt asks for between two requests, when
@@ -1064,6 +1049,7 @@ impl PageReader {
         markup: bool,
         origin: Option<&reqwest::Url>,
         conditional: &ConditionalHeaders,
+        mut probe: bool,
     ) -> Result<(PageBody, u16), String> {
         let mut redirects: u16 = 0;
         // One politeness retry when a site asks for it: a 429/503 carrying a
@@ -1090,7 +1076,14 @@ impl PageReader {
                     "the site's robots.txt asks automated tools not to read this page".into(),
                 );
             }
-            let request = self.page_client.get(url.clone()).header(
+            // HEAD validates DNS, robots and redirects without downloading the
+            // static HTML that Firecrawl would discard.
+            let method = if probe {
+                reqwest::Method::HEAD
+            } else {
+                reqwest::Method::GET
+            };
+            let request = self.page_client.request(method, url.clone()).header(
                 "Accept",
                 "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,text/plain;q=0.8",
             );
@@ -1120,7 +1113,24 @@ impl PageReader {
                 url = url
                     .join(location)
                     .map_err(|_| "redirect has an invalid Location".to_string())?;
+                probe &= self.render_route.direct(&url);
                 redirects += 1;
+                continue;
+            }
+            if probe
+                && (matches!(received.status().as_u16(), 405 | 501)
+                    || (received.status().is_success()
+                        && !received
+                            .headers()
+                            .get(reqwest::header::CONTENT_TYPE)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.split(';').next())
+                            .is_some_and(|mime| {
+                                mime.trim().eq_ignore_ascii_case("text/html")
+                                    || mime.trim().eq_ignore_ascii_case("application/xhtml+xml")
+                            })))
+            {
+                probe = false;
                 continue;
             }
             if !rate_retried
@@ -1262,6 +1272,7 @@ impl PageReader {
                     url: response.url().clone(),
                     content: decode_text(&body, &content_type),
                     html_media_type,
+                    probe,
                     x_robots_tag,
                     last_modified,
                     etag,

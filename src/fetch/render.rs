@@ -18,6 +18,56 @@ const MAX_REQUESTS: usize = 64;
 const MAX_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
 static RENDERERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+#[derive(Clone)]
+pub(super) enum Route {
+    AfterFetch,
+    Always,
+    Prefixes(std::sync::Arc<[reqwest::Url]>),
+}
+
+impl Route {
+    pub(super) fn configure(command: &[String]) -> Self {
+        // Only the bundled bridge understands a null HTML input.
+        if !command
+            .last()
+            .is_some_and(|p| std::path::Path::new(p).ends_with("render.py"))
+        {
+            return Self::AfterFetch;
+        }
+        match std::env::var("XYZ_RENDER").as_deref() {
+            Ok("always") => Self::Always,
+            Ok("auto") | Err(_) => {
+                let prefixes = std::env::var("XYZ_RENDER_PREFIXES").unwrap_or_default();
+                Self::Prefixes(
+                    prefixes
+                        .split(',')
+                        .filter_map(|s| reqwest::Url::parse(s.trim()).ok())
+                        .filter(|p| {
+                            is_fetchable(p) && p.query().is_none() && p.fragment().is_none()
+                        })
+                        .collect(),
+                )
+            }
+            _ => Self::AfterFetch,
+        }
+    }
+
+    pub(super) fn direct(&self, url: &reqwest::Url) -> bool {
+        match self {
+            Self::AfterFetch => false,
+            Self::Always => true,
+            Self::Prefixes(prefixes) => prefixes.iter().any(|prefix| {
+                let path = prefix.path().trim_end_matches('/');
+                url.origin() == prefix.origin()
+                    && url
+                        .path()
+                        .strip_prefix(path)
+                        .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+            }),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Message {
@@ -39,7 +89,7 @@ pub(super) async fn render(
     command: &[String],
     url: reqwest::Url,
     media_type: &'static str,
-    html: String,
+    html: Option<String>,
     language: &AcceptLanguage,
     max_bytes: usize,
 ) -> Result<String, String> {
@@ -73,7 +123,7 @@ struct RenderJob {
     command: Vec<String>,
     url: reqwest::Url,
     media_type: &'static str,
-    html: String,
+    html: Option<String>,
     language: AcceptLanguage,
     max_bytes: usize,
 }

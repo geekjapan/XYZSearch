@@ -29,7 +29,15 @@ curl http://127.0.0.1:3002/v2/search -H 'Content-Type: application/json' -d '{"q
 
 ## ブラウザ描画
 
-ページリーダーの `XYZ_RENDER=auto` はスクリプトがあり、静的本文が 200 文字未満の HTML を Firecrawl の `/v2/scrape` に再取得させる。失敗時は静的 HTML を保持する。`always` はすべての対象 HTML を描画し、`off` は描画を無効化する。この経路では Firecrawl が対象 URL を独自に解決し、リダイレクトやブラウザ内の通信を処理する。信頼できるインスタンスを使い、内部ネットワークへのアクセスを送信側でも遮断する。
+ページリーダーの `XYZ_RENDER=auto` はスクリプトがあり、静的本文が 200 文字未満の HTML を Firecrawl の `/v2/scrape` に再取得させる。`off` は描画を無効化する。描画が必要と分かっているパスを指定すると、静的本文の先行ダウンロードを省ける。
+
+```sh
+XYZ_RENDER_PREFIXES=https://quotes.toscrape.com/js/ docker compose up -d xyzsearch
+```
+
+`XYZ_RENDER_PREFIXES` はクエリやフラグメントを含まない絶対 URL のカンマ区切り。同一オリジンでパスが一致するか、その配下のページに適用する。`XYZ_RENDER=always` はすべての対象 HTML に適用する。直接描画の前に robots.txt と転送先を確認し、HEAD で HTML と判定する。条件付き取得や言語指定がある場合、HEAD 非対応の場合などは通常の取得経路を使う。Compose の設定では描画障害時に静的 HTML を返す。
+
+Rust 単体版でこの連携を使うには、設定ファイルの `[search]` に `page_renderer_command = ["python3", "/絶対パス/deploy/render.py"]` と `page_renderer_fallback = "static"` を指定し、`FIRECRAWL_URL` を設定する。Firecrawl は対象 URL を独自に解決し、リダイレクトやブラウザ内の通信を処理する。信頼できるインスタンスを使い、内部ネットワークへのアクセスを送信側でも遮断する。
 
 既存のセルフホスト版を使う場合は、コンテナから到達できるベース URL を渡す。認証が必要なら `FIRECRAWL_API_KEY` も指定する。
 

@@ -14,7 +14,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def render(page, env):
     html = page["html"]
-    if env.get("XYZ_RENDER", "auto") == "auto":
+    mode = env.get("XYZ_RENDER", "auto")
+    if mode == "off":
+        return html
+    if html is not None and mode == "auto":
         if not re.search(r"<script\b", html, re.I):
             return html
         visible = re.sub(r"<(head|script|style|noscript)\b[^>]*>.*?</\1\s*>", "", html, flags=re.I | re.S)
@@ -22,7 +25,11 @@ def render(page, env):
             return html
     endpoint = env["FIRECRAWL_URL"].rstrip("/") + "/v2/scrape"
     params = {"url": page["url"], "formats": ["rawHtml"], "timeout": 11000,
-              "onlyMainContent": False, "skipTlsVerification": False, "waitFor": 500}
+              "onlyMainContent": False, "skipTlsVerification": False}
+    if html is None:
+        params["maxAge"] = 0
+    else:
+        params["waitFor"] = 500
     request = urllib.request.Request(endpoint, data=json.dumps(params).encode(),
                                      headers={"Content-Type": "application/json"})
     if env.get("FIRECRAWL_API_KEY"):
@@ -30,6 +37,10 @@ def render(page, env):
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     with client.open(request, timeout=13) as response:
         reply = json.loads(response.read(page["max_bytes"] * 3))
+    if html is None:
+        metadata = reply["data"]["metadata"]
+        if metadata["url"] != page["url"] or not 200 <= metadata["statusCode"] < 300:
+            raise ValueError("Firecrawl did not serve the checked URL")
     rendered = reply["data"]["rawHtml"]
     if not reply["success"] or not rendered or len(rendered.encode()) > page["max_bytes"]:
         raise ValueError("invalid Firecrawl response")
