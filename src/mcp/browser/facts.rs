@@ -76,6 +76,24 @@ fn field(kind: Kind, el: ElementRef<'_>) -> String {
             break;
         }
     }
+    // A catalog may abbreviate the anchor but keep the full name in its tooltip.
+    if kind == Kind::Product {
+        let short = crate::content::normalise(&text);
+        if let Some(prefix) = short
+            .strip_suffix("...")
+            .or_else(|| short.strip_suffix('…'))
+            && !prefix.trim().is_empty()
+            && let Some(full) = el
+                .descendants()
+                .take(32)
+                .filter_map(ElementRef::wrap)
+                .filter(|a| a.value().name() == "a" && visible(*a))
+                .filter_map(|a| a.attr("title"))
+                .find(|title| title.starts_with(prefix))
+        {
+            return full.to_owned();
+        }
+    }
     text
 }
 
@@ -194,6 +212,18 @@ fn schema_fallback(document: &Html, facts: &mut Vec<Fact>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complete_abbreviated_names_only_when_the_visible_prefix_matches() {
+        let page = Html::parse_document(
+            r#"<article class="product">
+          <h3><a title="Around the world">Around ...</a></h3>
+          <h3><a title="Other">Space…</a></h3></article>"#,
+        );
+        let names = extract(&page);
+        assert_eq!(names[0].text, "Around the world");
+        assert_eq!(names[1].text, "Space…");
+    }
 
     #[test]
     fn catalog_keeps_visible_names_in_order() {

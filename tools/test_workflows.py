@@ -94,6 +94,34 @@ deadline=100
             time.sleep(.2)
         self.fail(f"Expected {count} local hits for {term}, got {len(result['results'])}")
 
+    @unittest.skipUnless(os.getenv("XYZ_TEST_CATALOG") == "1", "set XYZ_TEST_CATALOG=1 for 20 pages")
+    def test_catalog_names(self):
+        # Compare the rendered heading to the independent cover image metadata in static HTML.
+        from html.parser import HTMLParser
+
+        class Covers(HTMLParser):
+            first = None
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == "img" and "thumbnail" in attrs.get("class", "").split() and self.first is None:
+                    self.first = attrs["alt"]
+
+        for number in range(1, 21):
+            url = BOOKS + f"catalogue/page-{number}.html"
+            with self.subTest(page=number):
+                parser = Covers()
+                parser.feed(self.v2("scrape", dict(url=url, formats=["rawHtml"]))["data"]["rawHtml"])
+                self.assertTrue(parser.first)
+                time.sleep(1)
+                goal = "最初の書籍名を教えてください" if number % 2 else "Give me the first book title."
+                data = self.v2("agent", dict(urls=[url], prompt=goal, maxSteps=1))["data"]
+                self.assertEqual(data["model_calls"], 0)
+                self.assertEqual(data["answer"], parser.first)
+                self.assertEqual(data["quote"], parser.first)
+                self.assertEqual(data["source_url"], url)
+            time.sleep(1)
+
     def test_bilingual_index(self):
         call = mcp_client(self.base, self.token)
         urls = ["https://docs.python.org/ja/3/tutorial/index.html",
@@ -269,22 +297,36 @@ deadline=100
         self.assertEqual(result["data"], {"title": "Example Domain"})
 
     @unittest.skipUnless(MODEL, "set XYZ_TEST_MODEL for Ollama")
+    def test_model_select_evidence(self):
+        prompt = "Which domain is described here? Return its name as shown on this page."
+        result = self.v2("agent", dict(urls=[EXAMPLE], prompt=prompt, maxSteps=1))["data"]
+        self.assertEqual(result["status"], "completed", result)
+        self.assertGreater(result["model_calls"], 0)
+        self.assertEqual(result["evidence_id"], result["evidence"][0]["id"])
+        self.assertEqual(result["quote"], result["evidence"][0]["text"])
+        self.assertIn("Example Domain", result["answer"])
+        self.assertIn("Example Domain", result["quote"])
+
     def test_model_direct(self):
         prompt = "Give the title of this page with the exact quote. Finish immediately."
         result = self.v2("agent", dict(urls=[EXAMPLE], prompt=prompt, maxSteps=1))["data"]
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["source_url"], EXAMPLE)
         self.assertEqual(result["steps"], [])
+        self.assertEqual(result["model_calls"], 0)
+        self.assertEqual(result["evidence"][0]["kind"], "title")
         self.assertIn("Example Domain", result["answer"])
         self.assertIn("Example Domain", result["quote"])
 
-    @unittest.skipUnless(MODEL, "set XYZ_TEST_MODEL for Ollama")
     def test_model_navigation(self):
         prompt = ("Click the Travel link on the homepage. On the Travel category page, "
                   "answer with its first book's title. Quote the exact book title from the Travel page.")
         result = self.v2("agent", dict(urls=[BOOKS], prompt=prompt, maxSteps=3))["data"]
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["source_url"], TRAVEL)
+        self.assertEqual(result["model_calls"], 0)
+        self.assertEqual(result["evidence"][0]["kind"], "product")
+        self.assertEqual(len(result["steps"]), 1)
         self.assertIn("It's Only the Himalayas", result["answer"])
         self.assertIn("It's Only the Himalayas", result["quote"])
 
