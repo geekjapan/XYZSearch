@@ -37,6 +37,7 @@ mod media;
 pub mod monitor;
 mod recent;
 mod vectors;
+mod web_agent;
 use budget::TokenBudget;
 pub use budget::{PayloadTokenizer, TokenBudgetInfo};
 

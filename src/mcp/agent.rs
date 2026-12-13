@@ -158,6 +158,7 @@ impl McpServer {
         let mut router = Self::tool_router()
             + Self::agent_router()
             + Self::browser_router()
+            + Self::web_agent_router()
             + Self::document_router()
             + Self::monitor_router()
             + Self::job_router()
