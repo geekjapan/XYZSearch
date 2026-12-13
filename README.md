@@ -41,6 +41,9 @@ rustxng-index search --index index-docs-v4 "Python tutorial"
 
 ## MCP
 
+[ブラウザセッション、Interact、Scrape Actions の設定と使用例](docs/browser.md)
+
+
 stdio 対応クライアントの設定例です。作業ディレクトリで索引とジョブの保存先が変わるため、複数のクライアントから使う場合は絶対パスを指定してください。
 
 ```json

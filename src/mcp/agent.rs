@@ -155,6 +155,7 @@ impl McpServer {
     pub(super) fn profile_router(profile: &str) -> Result<ToolRouter<Self>, String> {
         let mut router = Self::tool_router()
             + Self::agent_router()
+            + Self::browser_router()
             + Self::job_router()
             + Self::theme_router()
             + Self::media_router()
@@ -195,6 +196,9 @@ impl McpServer {
                                 | "refresh_page"
                                 | "read_pdf"
                                 | "get_screenshot"
+                                | "browser_create"
+                                | "interact"
+                                | "browser_close"
                         )
                         || name.contains("scrape")
                         || name.contains("job")
@@ -224,6 +228,9 @@ impl McpServer {
             if !include && name != "get_capabilities" {
                 router.remove_route(name);
             }
+        }
+        if router.has_route("interact") && router.has_route("scrape_page") {
+            router.merge(Self::actions_router());
         }
         Ok(router)
     }

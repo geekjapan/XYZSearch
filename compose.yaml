@@ -15,6 +15,7 @@ services:
       XYZ_RENDER: ${XYZ_RENDER:-auto}
       XYZ_RENDER_PREFIXES: ${XYZ_RENDER_PREFIXES:-}
       XYZ_SCREENSHOT_URL: ${XYZ_SCREENSHOT_URL-http://capture:3000}
+      XYZ_BROWSER_URL: ${XYZ_BROWSER_URL-http://capture:3000}
       FIRECRAWL_URL: ${FIRECRAWL_URL:-http://firecrawl:3002}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       XYZ_LLM_MODEL: ${XYZ_LLM_MODEL:-}
@@ -93,6 +94,7 @@ services:
     environment:
       PORT: "3000"
       MAX_CONCURRENT_PAGES: "2"
+      XYZ_BROWSER_TTL_MS: "${XYZ_BROWSER_TTL_MS:-120000}"
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     mem_limit: 1g

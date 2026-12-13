@@ -363,134 +363,13 @@ pub(crate) async fn scrape_one(
                 Err(message) => ScrapeResult::failed(&final_url, message, started),
             };
         }
-        let crate::fetch::ServedBody::Markup {
-            body,
-            x_robots_tag,
-            last_modified,
-            etag,
-            link_header,
-        } = served
-        else {
-            unreachable!("non-PDF bodies are markup")
-        };
-        // Digest the body as consumed (decoded, post-render) so a caller
-        // can spot any upstream change, not only readable-text churn.
-        let digest = crate::crawl::body_digest(body.as_bytes());
-        // RFC 8288 `Link:` targets resolve against the request URI — the
-        // served URL — never the page's declared `<base href>`.
-        let (next, prev) = link_header
-            .as_deref()
-            .zip(url::Url::parse(&final_url).ok())
-            .map(|(header, base)| crate::content::pagination_links(header, &base))
-            .unwrap_or_default();
-        let owned_url = final_url.clone();
-        let owned_formats = formats.to_vec();
-        // Parsing several MiB of markup is CPU work; like the reader's own text
-        // extraction it runs off the async workers, which matters when a batch
-        // scrapes several pages at once.
-        let derived = tokio::task::spawn_blocking(move || {
-            let document = scraper::Html::parse_document(&body);
-            // Metadata and links resolve against the URL the page was served
-            // from — or the `<base href>` it declares — so a redirect cannot
-            // mislabel canonicals or relative hrefs.
-            let base = crate::content::document_base(&document, &owned_url);
-            let refresh = crate::content::meta_refresh_target(&document, base.as_ref());
-            let mut result = ScrapeResult {
-                url: owned_url,
-                status: "ok",
-                error: None,
-                error_kind: None,
-                retry_after_secs: None,
-                elapsed_ms: 0,
-                truncated: false,
-                title: crate::content::page_title(&document),
-                description: crate::content::meta_description(&document),
-                canonical: crate::content::canonical_url(&document, base.as_ref()),
-                image: crate::content::lead_image(&document, base.as_ref()),
-                language: crate::content::page_language(&document),
-                media_type: None,
-                last_modified,
-                etag,
-                digest: Some(digest),
-                author: crate::content::page_author(&document),
-                published: crate::content::page_published(&document),
-                modified: crate::content::page_modified(&document),
-                feeds: {
-                    let feeds = crate::content::feed_links(&document, base.as_ref());
-                    (!feeds.is_empty()).then_some(feeds)
-                },
-                robots: {
-                    let mut directives =
-                        crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
-                    if let Some(value) = x_robots_tag.as_deref() {
-                        directives.merge(crate::crawl::header_directives(
-                            value,
-                            crate::crawl::WEB_AGENT,
-                        ));
-                    }
-                    directives.label()
-                },
-                alternates: {
-                    let alternates = crate::content::language_alternates(&document, base.as_ref());
-                    (!alternates.is_empty()).then_some(alternates)
-                },
-                next,
-                prev,
-                redirects: total_hops,
-                markdown: None,
-                links: None,
-                records: None,
-                raw: None,
-                fingerprint: None,
-            };
-            // The fingerprint hashes the *whole* readable text, so it is stable
-            // across `max_chars` choices and two pages cannot collide by sharing
-            // a prefix; the markdown field is then capped separately.
-            if include_fingerprint || owned_formats.contains(&Format::Markdown) {
-                if include_fingerprint {
-                    let full = crate::content::main_text_limited(&document, usize::MAX);
-                    result.fingerprint =
-                        Some(format!("{:016x}", crate::crawl::content_fingerprint(&full)));
-                }
-                if owned_formats.contains(&Format::Markdown) {
-                    let full = crate::content::main_markdown(&document, base.as_ref(), usize::MAX);
-                    result.truncated |= full.chars().count() > max_chars;
-                    result.markdown = Some(crate::content::truncate_markdown(&full, max_chars));
-                }
-            }
-            for format in &owned_formats {
-                match format {
-                    Format::Markdown => {}
-                    Format::Links => {
-                        // `body` only returns for a parseable URL, so the None
-                        // arm here is an empty list, never a panic.
-                        result.links = Some(
-                            base.as_ref()
-                                .map(|base| {
-                                    crate::crawl::page_links_limited(
-                                        &document,
-                                        base,
-                                        crate::crawl::MAX_PAGE_LINKS,
-                                    )
-                                })
-                                .unwrap_or_default(),
-                        );
-                    }
-                    Format::Records => {
-                        result.records = Some(crate::extract::records_from_document(
-                            &result.url,
-                            &document,
-                            MAX_RECORDS,
-                        ));
-                    }
-                    Format::Raw => {
-                        result.truncated |= body.chars().count() > max_chars;
-                        result.raw = Some(crate::content::truncate(&body, max_chars));
-                    }
-                }
-            }
-            (result, refresh)
-        })
+        let derived = scrape_markup(
+            served,
+            final_url.clone(),
+            formats,
+            max_chars,
+            include_fingerprint,
+        )
         .await;
         match derived {
             Ok((mut result, refresh)) => {
@@ -522,6 +401,146 @@ pub(crate) async fn scrape_one(
             }
         }
     }
+}
+
+/// Derive formats from a single static or browser-rendered document.
+/// Browser navigation has already handled refresh directives.
+pub(crate) async fn scrape_markup(
+    served: crate::fetch::ServedBody,
+    final_url: String,
+    formats: &[Format],
+    max_chars: usize,
+    include_fingerprint: bool,
+) -> Result<(ScrapeResult, Option<String>), tokio::task::JoinError> {
+    let crate::fetch::ServedBody::Markup {
+        body,
+        x_robots_tag,
+        last_modified,
+        etag,
+        link_header,
+    } = served
+    else {
+        unreachable!("non-PDF bodies are markup")
+    };
+    // Digest the body as consumed (decoded, post-render) so a caller
+    // can spot any upstream change, not only readable-text churn.
+    let digest = crate::crawl::body_digest(body.as_bytes());
+    // RFC 8288 `Link:` targets resolve against the request URI — the
+    // served URL — never the page's declared `<base href>`.
+    let (next, prev) = link_header
+        .as_deref()
+        .zip(url::Url::parse(&final_url).ok())
+        .map(|(header, base)| crate::content::pagination_links(header, &base))
+        .unwrap_or_default();
+    let owned_url = final_url;
+    let owned_formats = formats.to_vec();
+    // Parsing several MiB of markup is CPU work; like the reader's own text
+    // extraction it runs off the async workers, which matters when a batch
+    // scrapes several pages at once.
+    tokio::task::spawn_blocking(move || {
+        let document = scraper::Html::parse_document(&body);
+        // Metadata and links resolve against the URL the page was served
+        // from — or the `<base href>` it declares — so a redirect cannot
+        // mislabel canonicals or relative hrefs.
+        let base = crate::content::document_base(&document, &owned_url);
+        let refresh = crate::content::meta_refresh_target(&document, base.as_ref());
+        let mut result = ScrapeResult {
+            url: owned_url,
+            status: "ok",
+            error: None,
+            error_kind: None,
+            retry_after_secs: None,
+            elapsed_ms: 0,
+            truncated: false,
+            title: crate::content::page_title(&document),
+            description: crate::content::meta_description(&document),
+            canonical: crate::content::canonical_url(&document, base.as_ref()),
+            image: crate::content::lead_image(&document, base.as_ref()),
+            language: crate::content::page_language(&document),
+            media_type: None,
+            last_modified,
+            etag,
+            digest: Some(digest),
+            author: crate::content::page_author(&document),
+            published: crate::content::page_published(&document),
+            modified: crate::content::page_modified(&document),
+            feeds: {
+                let feeds = crate::content::feed_links(&document, base.as_ref());
+                (!feeds.is_empty()).then_some(feeds)
+            },
+            robots: {
+                let mut directives =
+                    crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
+                if let Some(value) = x_robots_tag.as_deref() {
+                    directives.merge(crate::crawl::header_directives(
+                        value,
+                        crate::crawl::WEB_AGENT,
+                    ));
+                }
+                directives.label()
+            },
+            alternates: {
+                let alternates = crate::content::language_alternates(&document, base.as_ref());
+                (!alternates.is_empty()).then_some(alternates)
+            },
+            next,
+            prev,
+            redirects: 0,
+            markdown: None,
+            links: None,
+            records: None,
+            raw: None,
+            fingerprint: None,
+        };
+        // The fingerprint hashes the *whole* readable text, so it is stable
+        // across `max_chars` choices and two pages cannot collide by sharing
+        // a prefix; the markdown field is then capped separately.
+        if include_fingerprint || owned_formats.contains(&Format::Markdown) {
+            if include_fingerprint {
+                let full = crate::content::main_text_limited(&document, usize::MAX);
+                result.fingerprint =
+                    Some(format!("{:016x}", crate::crawl::content_fingerprint(&full)));
+            }
+            if owned_formats.contains(&Format::Markdown) {
+                let full = crate::content::main_markdown(&document, base.as_ref(), usize::MAX);
+                result.truncated |= full.chars().count() > max_chars;
+                result.markdown = Some(crate::content::truncate_markdown(&full, max_chars));
+            }
+        }
+        for format in &owned_formats {
+            match format {
+                Format::Markdown => {}
+                Format::Links => {
+                    // `body` only returns for a parseable URL, so the None
+                    // arm here is an empty list, never a panic.
+                    result.links = Some(
+                        base.as_ref()
+                            .map(|base| {
+                                crate::crawl::page_links_limited(
+                                    &document,
+                                    base,
+                                    crate::crawl::MAX_PAGE_LINKS,
+                                )
+                            })
+                            .unwrap_or_default(),
+                    );
+                }
+                Format::Records => {
+                    result.records = Some(crate::extract::records_from_document(
+                        &result.url,
+                        &document,
+                        MAX_RECORDS,
+                    ));
+                }
+                Format::Raw => {
+                    result.truncated |= body.chars().count() > max_chars;
+                    result.raw = Some(crate::content::truncate(&body, max_chars));
+                }
+            }
+        }
+        (result, refresh)
+    })
+    .await
 }
 
 /// The URL argument as an absolute http(s) URL, or the message behind the

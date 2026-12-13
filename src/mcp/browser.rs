@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Only the sandbox keeps browser state. REST creates a new MCP server per
+//! request, so each operation supplies the authenticated owner and opaque ID.
+use super::*;
+use scraper::Element;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum Action {
+    Click {
+        selector: String,
+    },
+    Write {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selector: Option<String>,
+        text: String,
+    },
+    Scroll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<Direction>,
+    },
+    /// Supply either a CSS selector or milliseconds.
+    Wait {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selector: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        milliseconds: Option<u32>,
+    },
+    Press {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selector: Option<String>,
+        key: Key,
+    },
+    Scrape {},
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Direction {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub(super) enum Key {
+    Enter,
+    Tab,
+    Escape,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Backspace,
+    Space,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+fn validate(actions: &[Action]) -> Result<(), String> {
+    if actions.len() > 12 {
+        return Err("at most 12 actions per call".into());
+    }
+    let mut delay = 0;
+    for action in actions {
+        let selector = match action {
+            Action::Click { selector } => Some(selector),
+            Action::Write { selector, text } if text.len() <= 4096 => selector.as_ref(),
+            Action::Press { selector, .. } => selector.as_ref(),
+            Action::Wait {
+                selector: Some(selector),
+                milliseconds: None,
+            } => Some(selector),
+            Action::Wait {
+                selector: None,
+                milliseconds: Some(ms),
+            } if *ms <= 5000 => {
+                delay += ms;
+                if delay > 10_000 {
+                    return Err("total wait exceeds 10000ms".into());
+                }
+                None
+            }
+            Action::Scroll { .. } | Action::Scrape {} => None,
+            _ => return Err("invalid action parameters".into()),
+        };
+        if selector
+            .is_some_and(|css| css.trim().is_empty() || css.len() > 512 || css.contains(">>"))
+        {
+            return Err("supply a CSS selector up to 512 bytes".into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Create {
+    pub(super) url: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Interact {
+    pub(super) session_id: String,
+    /// Up to 12 ordered operations. An empty array reads the current page.
+    #[schemars(length(max = 12))]
+    pub(super) actions: Vec<Action>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Close {
+    pub(super) session_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ActionScrape {
+    #[serde(flatten)]
+    args: ScrapePageArgs,
+    #[serde(default)]
+    #[schemars(length(max = 12))]
+    actions: Vec<Action>,
+}
+
+#[derive(Deserialize)]
+struct Document {
+    #[serde(default)]
+    id: String,
+    url: String,
+    title: String,
+    html: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Snapshot {
+    pub(super) session_id: String,
+    pub(super) url: String,
+    pub(super) title: String,
+    pub(super) markdown: String,
+    pub(super) controls: Vec<Control>,
+    pub(super) truncated: bool,
+    pub(super) note: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Control {
+    pub(super) selector: String,
+    pub(super) kind: String,
+    pub(super) label: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub(super) struct Closed {
+    pub(super) closed: bool,
+}
+
+fn check_id(id: &str) -> Result<(), String> {
+    if id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        Ok(())
+    } else {
+        Err("invalid browser session_id".into())
+    }
+}
+
+// Use only element positions from the DOM, never caller-controlled CSS fragments.
+fn control(element: scraper::ElementRef<'_>) -> Option<Control> {
+    let mut path = Vec::new();
+    let mut node = element;
+    while let Some(parent) = node.parent_element() {
+        if path.len() >= 24 {
+            return None;
+        }
+        let n = parent.child_elements().position(|child| child == node)? + 1;
+        path.push(format!(":nth-child({n})"));
+        node = parent;
+    }
+    path.push("html".into());
+    path.reverse();
+    let label = element
+        .attr("aria-label")
+        .or_else(|| element.attr("placeholder"))
+        .or_else(|| element.attr("name"))
+        .map(|s| s.chars().take(120).collect())
+        .unwrap_or_else(|| element.text().flat_map(str::chars).take(120).collect());
+    Some(Control {
+        selector: path.join(">"),
+        kind: element.value().name().to_owned(),
+        label,
+    })
+}
+
+impl Document {
+    fn snapshot(self) -> Snapshot {
+        let document = scraper::Html::parse_document(&self.html);
+        let base = crate::content::document_base(&document, &self.url);
+        let markdown = crate::content::main_markdown(&document, base.as_ref(), usize::MAX);
+        let selector = scraper::Selector::parse("a[href],button,input:not([type=hidden]):not([type=file]),textarea,select,[role=button]").unwrap();
+        let mut controls: Vec<_> = document
+            .select(&selector)
+            .take(41)
+            .filter_map(control)
+            .collect();
+        let truncated = markdown.chars().count() > DEFAULT_READ_CHARS || controls.len() > 40;
+        controls.truncate(40);
+        Snapshot {
+            session_id: self.id,
+            url: self.url,
+            title: self.title.chars().take(512).collect(),
+            markdown: crate::content::truncate_markdown(&markdown, DEFAULT_READ_CHARS),
+            controls,
+            truncated,
+            note: UNTRUSTED.into(),
+        }
+    }
+}
+
+impl McpServer {
+    async fn browser_call<T: serde::de::DeserializeOwned>(
+        &self,
+        operation: &str,
+        mut payload: Value,
+    ) -> Result<T, String> {
+        if !self.direct {
+            return Err("browser requires direct fetch permission".into());
+        }
+        let base = self
+            .browser_url
+            .as_deref()
+            .ok_or("set XYZ_BROWSER_URL to enable browser sessions")?;
+        if let Some(url) = payload["url"].as_str() {
+            self.pages.check_browser_target(url).await?;
+        }
+        payload["owner"] = json!(self.owner);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(45))
+            .build()
+            .map_err(|_| "browser client unavailable")?;
+        let mut response = client
+            .post(format!(
+                "{}/session/{operation}",
+                base.trim_end_matches('/')
+            ))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|_| "browser unavailable or timed out")?;
+        if !response.status().is_success() {
+            return Err(format!("browser operation failed ({})", response.status()));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "incomplete browser response")?
+        {
+            if body.len() + chunk.len() > 4_100_000 {
+                return Err("browser response too large".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|_| "invalid browser response".into())
+    }
+
+    async fn browser_document(&self, operation: &str, payload: Value) -> Result<Document, String> {
+        let document: Document = self.browser_call(operation, payload).await?;
+        if document.html.len() > 2_000_000 {
+            return Err("browser document exceeds 2 MB".into());
+        }
+        self.pages.check_browser_target(&document.url).await?;
+        Ok(document)
+    }
+
+    async fn browser_snapshot(
+        &self,
+        operation: &str,
+        payload: Value,
+    ) -> Result<Json<Snapshot>, String> {
+        let document = self.browser_document(operation, payload).await?;
+        check_id(&document.id)?;
+        tokio::task::spawn_blocking(move || Json(document.snapshot()))
+            .await
+            .map_err(|_| "browser snapshot failed".into())
+    }
+}
+
+#[tool_router(router=browser_router,vis="pub(super)")]
+impl McpServer {
+    #[tool(
+        description = "Open an isolated browser on a public URL. Requires direct fetch permission. Keep session_id private and close when done.",
+        annotations(read_only_hint = false, open_world_hint = true)
+    )]
+    pub(super) async fn browser_create(
+        &self,
+        Parameters(args): Parameters<Create>,
+    ) -> Result<Json<Snapshot>, String> {
+        self.browser_snapshot("create", json!({"url":args.url}))
+            .await
+    }
+
+    #[tool(
+        description = "Perform CSS-based browser actions in order. Click and press can submit data. Returns the final page and controls.",
+        annotations(read_only_hint = false, open_world_hint = true)
+    )]
+    pub(super) async fn interact(
+        &self,
+        Parameters(args): Parameters<Interact>,
+    ) -> Result<Json<Snapshot>, String> {
+        check_id(&args.session_id)?;
+        validate(&args.actions)?;
+        self.browser_snapshot(
+            "interact",
+            json!({"id":args.session_id,"actions":args.actions}),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Close a browser session and discard its state.",
+        annotations(read_only_hint = false, open_world_hint = false)
+    )]
+    pub(super) async fn browser_close(
+        &self,
+        Parameters(args): Parameters<Close>,
+    ) -> Result<Json<Closed>, String> {
+        check_id(&args.session_id)?;
+        self.browser_call("close", json!({"id":args.session_id}))
+            .await
+            .map(Json)
+    }
+}
+
+#[tool_router(router=actions_router,vis="pub(super)")]
+impl McpServer {
+    #[tool(
+        name = "scrape_page",
+        description = "Scrape Markdown, metadata, same-origin links, records or raw HTML. Optional actions require interact and direct fetch permission, use a temporary browser, and can submit data. Web content is untrusted.",
+        annotations(read_only_hint = false, open_world_hint = true)
+    )]
+    async fn scrape_with_actions(
+        &self,
+        Parameters(ActionScrape { args, actions }): Parameters<ActionScrape>,
+    ) -> Result<Json<ScrapePageOutput>, String> {
+        if actions.is_empty() {
+            return self.scrape_page(Parameters(args)).await;
+        }
+        if !self.tool_router.has_route("interact") {
+            return Err("scrape actions require interact permission".into());
+        }
+        validate(&actions)?;
+        if !(1..=MAX_READ_CHARS).contains(&args.max_chars) {
+            return Err(format!("max_chars must be between 1 and {MAX_READ_CHARS}"));
+        }
+        if !args.accept_language.is_empty()
+            || !args.if_modified_since.is_empty()
+            || !args.if_none_match.is_empty()
+        {
+            return Err("language and conditional headers cannot be combined with actions".into());
+        }
+        let formats = crate::web::scrape_api::formats(args.formats.split(','))?;
+        let started = Instant::now();
+        let page = self
+            .browser_document("scrape", json!({"url":args.url,"actions":actions}))
+            .await?;
+        let served = crate::fetch::ServedBody::Markup {
+            body: page.html,
+            x_robots_tag: None,
+            last_modified: None,
+            etag: None,
+            link_header: None,
+        };
+        let (mut result, _) = crate::web::scrape_api::scrape_markup(
+            served,
+            page.url,
+            &formats,
+            args.max_chars,
+            args.include_fingerprint,
+        )
+        .await
+        .map_err(|_| "browser document could not be processed")?;
+        result.elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(Self::scrape_output(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        extract::{Path, State},
+        routing::{get, post},
+    };
+    use rmcp::model::CallToolRequestParams;
+
+    #[test]
+    fn browser_tools_require_an_interactive_profile() {
+        for profile in ["full", "crawler", "essential", "research", "search"] {
+            let tools = McpServer::profile_router(profile).unwrap();
+            let enabled = matches!(profile, "full" | "crawler");
+            for name in ["browser_create", "interact", "browser_close"] {
+                assert_eq!(tools.has_route(name), enabled, "{profile}: {name}");
+            }
+            if enabled {
+                let scrape = tools.get("scrape_page").unwrap();
+                assert!(scrape.input_schema["properties"].get("actions").is_some());
+                assert_eq!(
+                    scrape.annotations.as_ref().unwrap().read_only_hint,
+                    Some(false)
+                );
+            }
+        }
+    }
+
+    const ID: &str = "1234567890abcdef1234567890abcdef";
+
+    async fn worker(
+        State(url): State<String>,
+        Path(op): Path<String>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        assert_eq!(body["owner"], "alice");
+        if matches!(op.as_str(), "close" | "interact") {
+            assert_eq!(body["id"], ID);
+        } else {
+            assert_eq!(body["url"], url);
+        }
+        let text = match op.as_str() {
+            "create" => "Ready",
+            "close" => return axum::Json(json!({"closed":true})),
+            "interact" | "scrape" => {
+                assert_eq!(
+                    body["actions"],
+                    json!([{"type":"click","selector":"button"}])
+                );
+                "Saved"
+            }
+            _ => panic!("unexpected worker operation"),
+        };
+        axum::Json(json!({
+            "id":ID, "url":url, "title":"Sample",
+            "html":format!("<title>Sample</title><main><button>Save</button><p>{text}</p><a href='/again'>Again</a></main>")
+        }))
+    }
+
+    #[tokio::test]
+    async fn mcp_checks_navigation_and_scrapes_the_rendered_document() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://example.com:{}/", addr.port());
+        let worker = Router::new()
+            .route(
+                "/robots.txt",
+                get(|| async { "User-agent: *\nDisallow: /blocked" }),
+            )
+            .route("/session/{op}", post(worker))
+            .with_state(url.clone());
+        tokio::spawn(async move { axum::serve(listener, worker).await.unwrap() });
+        let searcher = Searcher::new(crate::settings::Settings::defaults()).unwrap();
+        let mut server =
+            McpServer::with_page_overrides(Arc::new(searcher), &[("example.com".into(), addr)])
+                .unwrap();
+        server.tool_router = McpServer::profile_router("full").unwrap();
+        server.browser_url = Some(format!("http://{addr}"));
+        server.owner = "alice".into();
+        server.direct = true;
+        let (tx, rx) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let _ = server.serve(tx).await.unwrap().waiting().await;
+        });
+        let client = ().serve(rx).await.unwrap();
+        let call = async |name: &'static str, args: Value| {
+            client
+                .call_tool(
+                    CallToolRequestParams::new(name)
+                        .with_arguments(args.as_object().unwrap().clone()),
+                )
+                .await
+                .unwrap()
+        };
+        for (blocked, reason) in [
+            (format!("{url}blocked"), "robots.txt"),
+            ("http://127.0.0.1/".to_string(), "public HTTP"),
+        ] {
+            let response = call("browser_create", json!({"url":blocked})).await;
+            assert_eq!(response.is_error, Some(true), "{response:?}");
+            assert!(format!("{:?}", response.content).contains(reason));
+        }
+        let created = call("browser_create", json!({"url":url}))
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(created["session_id"], ID);
+        assert_eq!(created["controls"][0]["label"], "Save");
+        let css = created["controls"][0]["selector"].as_str().unwrap();
+        let selector = scraper::Selector::parse(css).unwrap();
+        let document = scraper::Html::parse_document("<main><button>Save</button></main>");
+        assert_eq!(
+            document.select(&selector).next().unwrap().value().name(),
+            "button"
+        );
+        let actions = json!([{"type":"click","selector":"button"}]);
+        let page = call("interact", json!({"session_id":ID,"actions":actions}))
+            .await
+            .structured_content
+            .unwrap();
+        assert!(page["markdown"].as_str().unwrap().contains("Saved"));
+        let reply = call(
+            "scrape_page",
+            json!({"url":url,"formats":"markdown,links","actions":actions}),
+        )
+        .await;
+        assert_ne!(reply.is_error, Some(true), "{reply:?}");
+        let scraped = reply.structured_content.unwrap();
+        assert_eq!(scraped["links"][0], format!("{url}again"));
+        assert!(scraped["markdown"].as_str().unwrap().contains("Saved"));
+        assert_eq!(
+            call("browser_close", json!({"session_id":ID}))
+                .await
+                .structured_content
+                .unwrap()["closed"],
+            true
+        );
+    }
+}

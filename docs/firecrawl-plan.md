@@ -17,19 +17,19 @@
 
 独立したブラウザを開き、所有者だけが利用・終了できる。期限、同時数、公開URLの制限を設ける。 対象は `deploy/capture, src/mcp/browser.rs`。
 
-- [ ] 異なる利用者、終了後、期限切れ、内部URLを拒否し、公開ページを表示できる。
+- [x] 異なる利用者、終了後、期限切れ、内部URLを拒否し、公開ページを表示できる。
 
 ### P0 [#21](https://github.com/geekjapan/XYZSearch/issues/21) Interact でページを継続操作
 
 同じページでクリック、文字入力、キー操作、スクロール、待機、再抽出を実行する。 対象は `deploy/capture, src/mcp/browser.rs`。
 
-- [ ] 複数回の呼び出しで状態と遷移後の本文を確認する。無効な操作を拒否する。
+- [x] 複数回の呼び出しで状態と遷移後の本文を確認する。無効な操作を拒否する。
 
 ### P0 [#22](https://github.com/geekjapan/XYZSearch/issues/22) Scrape Actions
 
 scrape_page で操作列を適用した後のページを取得し、一時セッションを破棄する。 対象は `src/mcp/mod.rs, deploy/capture`。
 
-- [ ] 操作後のMarkdownに変更が現れ、通常の取得と権限制限を維持する。
+- [x] 操作後のMarkdownに変更が現れ、通常の取得と権限制限を維持する。
 
 ### P1 [#23](https://github.com/geekjapan/XYZSearch/issues/23) Firecrawl v2 互換API
 

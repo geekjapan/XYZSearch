@@ -1,0 +1,191 @@
+
+import { randomBytes } from 'node:crypto';
+import type { LookupFunction } from 'node:net';
+
+if (ALLOW_LOCAL_WEBHOOKS || PROXY_SERVER) {
+  throw new Error('The browser worker requires direct, public-only network access');
+}
+
+const resolvePublic: LookupFunction = (hostname, options, callback) => {
+  lookup(hostname, { ...options, all: true }).then(addresses => {
+    if (!addresses.length || addresses.some(a => IPAddr.parse(a.address).range() !== 'unicast')) {
+      callback(new Error('Blocked internal address'), []);
+    } else if (options.all) {
+      callback(null, addresses);
+    } else {
+      callback(null, addresses[0].address, addresses[0].family);
+    }
+  }, err => callback(err, []));
+};
+
+const publicLookup = resolvePublic as typeof import("node:dns").lookup;
+
+const lifetime = Math.min(600000, Math.max(1000, Number(process.env.XYZ_BROWSER_TTL_MS) || 120000));
+type Session = {
+  owner: string;
+  page: Page;
+  security: ContextSecurityState;
+  state: 'idle' | 'busy' | 'closed';
+  expire: NodeJS.Timeout;
+};
+const sessions = new Map<string, Session>();
+
+async function dispose(id: string) {
+  const session = sessions.get(id);
+  if (!session) return;
+  sessions.delete(id);
+  session.state = 'closed';
+  clearTimeout(session.expire);
+  await session.page.context().close().catch(() => {});
+  pageSemaphore.release();
+}
+
+async function createSession(owner: string, url: string) {
+  await assertSafeTargetUrl(url);
+  if (new URL(url).username || new URL(url).password) throw new InsecureConnectionError(url, 'credentials');
+  if (pageSemaphore.getAvailablePermits() === 0) return;
+  await pageSemaphore.acquire();
+  let context: BrowserContext | undefined;
+  try {
+    const { context: fresh, securityState } = await createContext();
+    context = fresh;
+    await context.routeWebSocket('**/*', socket => socket.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    context.on('page', popup => void popup.close().catch(() => {}));
+    const response = await page.goto(url, { waitUntil: 'load', timeout: 15000 });
+    if (!response?.ok() || securityState.blockedNavigationRequestUrl) throw new Error('Navigation failed');
+    const id = randomBytes(16).toString('hex');
+    const session: Session = {
+      owner, page, security: securityState, state: 'idle',
+      expire: setTimeout(() => void dispose(id), lifetime),
+    };
+    sessions.set(id, session);
+    page.once('close', () => void dispose(id));
+    return id;
+  } catch (err) {
+    await context?.close().catch(() => {});
+    pageSemaphore.release();
+    throw err;
+  }
+}
+
+async function snapshot(session: Session) {
+  const { page, security } = session;
+  const url = page.url();
+  await assertSafeTargetUrl(url);
+  const title = await page.title();
+  const html = await page.content();
+  if (security.blockedNavigationRequestUrl || page.url() !== url || session.state === 'closed') {
+    throw new Error('Page changed during read');
+  }
+  if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
+  return { url, title, html };
+}
+
+type BrowserAction =
+  | { type: 'click'; selector: string }
+  | { type: 'write'; selector?: string; text: string }
+  | { type: 'press'; selector?: string; key: string }
+  | { type: 'scroll'; direction?: 'up' | 'down' }
+  | { type: 'wait'; selector: string }
+  | { type: 'wait'; milliseconds: number }
+  | { type: 'scrape' };
+
+const keys = ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+              'Backspace', 'Space', 'PageUp', 'PageDown', 'Home', 'End'];
+
+function validAction(value: unknown): value is BrowserAction {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { type, selector, text, key, direction, milliseconds } = value as Record<string, unknown>;
+  if (selector !== undefined && (typeof selector !== 'string' || !selector.trim() ||
+      Buffer.byteLength(selector) > 512 || selector.includes('>>'))) return false;
+  const only = (...fields: string[]) => Object.keys(value).every(k => k === 'type' || fields.includes(k));
+  switch (type) {
+    case 'click': return only('selector') && !!selector;
+    case 'write': return only('selector', 'text') && typeof text === 'string' && Buffer.byteLength(text) <= 4096;
+    case 'press': return only('selector', 'key') && typeof key === 'string' && keys.includes(key);
+    case 'scroll': return only('direction') && (direction === undefined || direction === 'up' || direction === 'down');
+    case 'wait': return (only('selector') && !!selector) || (only('milliseconds') &&
+      typeof milliseconds === 'number' && Number.isInteger(milliseconds) && milliseconds >= 0 && milliseconds <= 5000);
+    case 'scrape': return only();
+    default: return false;
+  }
+}
+
+function validActions(actions: unknown): actions is BrowserAction[] {
+  return Array.isArray(actions) && actions.length <= 12 && actions.every(validAction) &&
+    actions.reduce((n, a) => n + ('milliseconds' in a ? a.milliseconds : 0), 0) <= 10000;
+}
+
+async function execute(session: Session, actions: BrowserAction[]) {
+  const { page } = session;
+  const target = (selector?: string) => page.locator('css=' + (selector ?? ':focus'));
+  for (const action of actions) {
+    if (session.security.blockedNavigationRequestUrl) throw new Error('Navigation blocked');
+    switch (action.type) {
+      case 'click': await target(action.selector).click(); break;
+      case 'write': await target(action.selector).fill(action.text); break;
+      case 'press':
+        if (action.selector) await target(action.selector).press(action.key);
+        else await page.keyboard.press(action.key);
+        break;
+      case 'scroll': await page.mouse.wheel(0, action.direction === 'up' ? -700 : 700); break;
+      case 'wait':
+        if ('milliseconds' in action) await page.waitForTimeout(action.milliseconds);
+        else await target(action.selector).waitFor();
+        break;
+      case 'scrape': await page.waitForLoadState('domcontentloaded'); break;
+    }
+  }
+  return snapshot(session);
+}
+
+app.post('/session/:operation', async (req: Request, res: Response) => {
+  const { owner, url } = req.body ?? {};
+  const operation = req.params.operation;
+  const opening = operation === 'create' || operation === 'scrape';
+  const actions = operation === 'interact' || operation === 'scrape' ? req.body?.actions : [];
+  if (typeof operation !== 'string' || typeof owner !== 'string' || owner.length > 256 ||
+      !['create', 'close', 'interact', 'scrape'].includes(operation) ||
+      (opening && (typeof url !== 'string' || url.length > 4096)) || !validActions(actions)) {
+    res.status(400).json({ error: 'Invalid request' });
+    return;
+  }
+  let id: string | undefined;
+  try {
+    id = opening ? await createSession(owner, url) : req.body.id;
+    if (opening && !id) {
+      res.status(503).json({ error: 'Browser busy' });
+      return;
+    }
+    const session = id && sessions.get(id);
+    if (!id || !session || session.owner !== owner) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+    if (operation === 'close') {
+      await dispose(id);
+      res.json({ closed: true });
+      return;
+    }
+    if (session.state !== 'idle') {
+      res.status(409).json({ error: 'Session busy' });
+      return;
+    }
+    session.state = 'busy';
+    const current = id;
+    const timer = setTimeout(() => void dispose(current), 20000);
+    try {
+      const result = await execute(session, actions);
+      if (operation === 'scrape' || res.destroyed) await dispose(id);
+      else session.state = 'idle';
+      res.json(operation === 'scrape' ? result : { id, ...result });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error) {
+    if (id) await dispose(id);
+    res.status(error instanceof InsecureConnectionError ? 403 : 502).json({ error: 'Browser operation failed' });
+  }
+});

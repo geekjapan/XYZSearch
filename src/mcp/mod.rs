@@ -27,6 +27,7 @@ use crate::version::VERSION;
 mod agent;
 #[cfg(test)]
 mod benchmark;
+mod browser;
 mod budget;
 mod extraction;
 mod firecrawl;
@@ -285,6 +286,7 @@ pub struct ScrapePageOutput {
 pub struct McpServer {
     searcher: Arc<Searcher>,
     firecrawl: Option<firecrawl::Endpoint>,
+    browser_url: Option<String>,
     /// URLs returned by recent searches, oldest first.
     seen: Arc<Mutex<VecDeque<String>>>,
     pages: crate::fetch::PageReader,
@@ -319,6 +321,9 @@ impl McpServer {
         Ok(Self {
             searcher,
             firecrawl: firecrawl::Endpoint::configured(),
+            browser_url: std::env::var("XYZ_BROWSER_URL")
+                .ok()
+                .filter(|url| !url.is_empty()),
             seen: Arc::new(Mutex::new(VecDeque::new())),
             pages,
             owner: String::new(),
@@ -462,7 +467,7 @@ impl McpServer {
             (!args.if_modified_since.is_empty()).then_some(args.if_modified_since.as_str()),
             (!args.if_none_match.is_empty()).then_some(args.if_none_match.as_str()),
         )?;
-        let mut result = crate::web::scrape_api::scrape_one(
+        let result = crate::web::scrape_api::scrape_one(
             &self.pages,
             &args.url,
             &formats,
@@ -483,6 +488,10 @@ impl McpServer {
                     .unwrap_or_else(|| "the page could not be scraped".into())
             ));
         }
+        Ok(Self::scrape_output(result))
+    }
+
+    fn scrape_output(mut result: crate::web::scrape_api::ScrapeResult) -> Json<ScrapePageOutput> {
         // Aggregate budget: links and records are capped like the HTTP API
         // at large page bounds that would dwarf the markdown budget, so the
         // MCP answer trims them to its own limits first.
@@ -498,10 +507,10 @@ impl McpServer {
             records.truncate(MAX_SCRAPE_RECORDS);
             result.truncated = true;
         }
-        Ok(Json(ScrapePageOutput {
+        Json(ScrapePageOutput {
             result,
             note: UNTRUSTED.into(),
-        }))
+        })
     }
 }
 

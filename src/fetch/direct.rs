@@ -980,6 +980,24 @@ impl PageReader {
         self.fetch_robots(&parsed).await.crawl_delay()
     }
 
+    /// Check the navigation before handing it to the sandbox, which validates
+    /// DNS, redirects and subresources at request time.
+    pub(crate) async fn check_browser_target(&self, target: &str) -> Result<(), String> {
+        let url = reqwest::Url::parse(target).map_err(|_| "invalid browser URL")?;
+        if self.proxy_blocked
+            || target.len() > 4096
+            || !is_fetchable(&url)
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err("browser requires a public HTTP(S) URL without credentials".into());
+        }
+        if !self.robots_allow(&url).await {
+            return Err("browser target disallowed by robots.txt".into());
+        }
+        Ok(())
+    }
+
     /// Whether the site's robots.txt lets us read this page.
     ///
     /// The same RFC 9309 rules as the crawler, with one difference: a robots.txt
