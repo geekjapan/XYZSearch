@@ -41,10 +41,10 @@ stdio 対応クライアントの設定例です。作業ディレクトリで�
 - `get_capabilities` で利用可能なツールを確認します。既定は essential です。full、search、crawler、research、custom を選べます。custom では XYZ_CUSTOM_TOOLS にカンマ区切りで指定します。
 - `search` から `read_page`、`scrape_page` と進むか、`search_and_read` で上位の本文を一度に取得します。検索結果以外のURLからの取得とジョブ実行には XYZ_ALLOW_FETCH=1 が必要です。
 - `search_and_extract` は JSON-LD、表、定義リストのフィールドを object スキーマの properties で絞ります。任意のJSON Schemaを検証する機能は未実装です。
-- `deep_research` はLLM未設定時に根拠資料を返します。LLMを設定した場合、検索語や取得した本文が設定先に送られることがあります。
+- `deep_research` はLLM未設定時に根拠資料を返します。LLMを設定した場合、検索語や取得した本文が設定先に送られることがあります。レポートの引用番号を検証し、取得済みの URL から出典一覧を生成します。番号の欠落・範囲外などでレポートを採用できないときは根拠資料を返します。引用先が主張を裏付けるかどうかは確認してください。
 - `crawl_site` の入力例は `{"url":"https://example.org/","max_depth":2,"max_pages":25,"index":true}` です。同一オリジン内で最大100ページ、深さ5まで巡回します。複数URLの個別取得には `batch_scrape` を使います。索引書き込みは XYZ_ALLOW_INDEX=1 と index=true の両方が必要です。
 - `get_job_status` と `get_job_results` に job_id を渡し、cursor=0 から1件ずつ取得します。キャンセルは `cancel_job`、再開は `resume_job` です。stdio終了時に中断されたジョブも同じ保存先とIDで再開できます。
-- ジョブは XYZ_JOB_DIR（既定 .xyz-jobs）に保存されます。IDを知る人は結果を読めます。IDと保存先を秘密にし、不要になったデータは管理者が削除してください。現在は信頼された単一利用者向けです。
+- ジョブは XYZ_JOB_DIR（既定 .xyz-jobs）に保存されます。同じ管理者トークンや保存先を共有すると互いのジョブを読めます。チームで使う場合は下記のエージェント別トークンを設定し、保存先へのアクセスを制限してください。
 
 [Docker ComposeとFirecrawlの導入手順](docs/deploy.md)に Streamable HTTP と任意の Ollama 設定があります。実装中の項目は [GitHub Issues](https://github.com/geekjapan/XYZSearch/issues) を参照してください。
 

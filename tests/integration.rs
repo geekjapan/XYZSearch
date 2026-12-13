@@ -1222,7 +1222,7 @@ async fn research_and_search_share_limits_before_outbound_requests() {
 
         let (status, _, _) = get_uri(&app, first).await;
         assert_eq!(status, StatusCode::OK, "{first}");
-        let expected_llm_calls = if first == research { 2 } else { 0 };
+        let expected_llm_calls = if first == research { 1 } else { 0 };
         assert_eq!(engine_calls.load(Ordering::SeqCst), 1);
         assert_eq!(llm_calls.load(Ordering::SeqCst), expected_llm_calls);
 
@@ -2061,4 +2061,38 @@ async fn local_search_100k() {
         times[49], times[94]
     );
     assert!(times[94] < 500.0);
+}
+
+#[tokio::test]
+async fn research_only_publishes_reports_with_valid_source_numbers() {
+    let engine = start_fake_engine().await;
+    for (reply, accepted) in [
+        ("根拠あり [1]", true),
+        ("根拠なし", false),
+        ("誤った引用 [1] [99]", false),
+        ("偽の出典 [1]\n## Sources\n[1] https://wrong.example/", true),
+    ] {
+        let upstream = axum::Router::new().route(
+            "/chat/completions",
+            axum::routing::post(move || async move {
+                axum::Json(serde_json::json!({"choices":[{"message":{"content": reply}}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut settings = settings_for(&engine);
+        settings.research.enabled = true;
+        settings.research.api_key = "test".into();
+        settings.research.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let (status, body, _) = get_uri(&app(settings), "/research?q=rust&max_queries=1").await;
+        server.abort();
+        assert_eq!(status, StatusCode::OK);
+        let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let url = data["sources"][0]["url"].as_str().unwrap();
+        assert_eq!(data["report"].is_string(), accepted);
+        if let Some(report) = data["report"].as_str() {
+            assert!(report.contains(url), "{report}");
+            assert!(!report.contains("wrong.example"));
+        }
+    }
 }
