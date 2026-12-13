@@ -561,6 +561,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn screenshot_uses_the_resolved_source_and_returns_the_service_result() {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         use axum::{
             Router,
             response::{Html, Redirect},
@@ -576,9 +577,17 @@ mod tests {
                 format!("http://example.com:{}/final", addr.port())
             );
             assert_eq!(request["formats"], json!(["screenshot"]));
-            axum::Json(json!({
-                "success": true, "data": {"screenshot": "https://example.org/screen.png"}
-            }))
+            let data = match CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => {
+                    json!({"warning":"The engine used does not support the following features: screenshot"})
+                }
+                1 => json!({"screenshot":"data:image/jpeg;base64,/9j/AA=="}),
+                2 => json!({"screenshot":"http://127.0.0.1/private"}),
+                _ => {
+                    json!({"screenshot":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC"})
+                }
+            };
+            axum::Json(json!({"success":true,"data":data}))
         };
         let app = Router::new()
             .route("/original", get(|| async { Redirect::temporary("/final") }))
@@ -620,14 +629,36 @@ mod tests {
         let url = format!("http://example.com:{}/original", addr.port());
         server.remember(std::iter::once(url.clone()));
         let client = connect(server).await;
+        for message in [
+            "XYZ_SCREENSHOT_URL",
+            "invalid screenshot",
+            "invalid screenshot",
+        ] {
+            let reply = client
+                .call_tool(
+                    rmcp::model::CallToolRequestParams::new("get_screenshot")
+                        .with_arguments(json!({"url":url}).as_object().unwrap().clone()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(reply.is_error, Some(true), "{reply:?}");
+            assert!(
+                format!("{:?}", reply.content).contains(message),
+                "{reply:?}"
+            );
+        }
         let result = call(&client, "get_screenshot", json!({"url":url})).await;
         assert_eq!(
             result["source"],
             format!("http://example.com:{}/final", addr.port())
         );
-        assert_eq!(
-            result["data"][0]["screenshot"],
-            "https://example.org/screen.png"
+        assert_eq!(result["data"][0]["width"], 2);
+        assert_eq!(result["data"][0]["height"], 1);
+        assert!(
+            result["data"][0]["screenshot"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
         );
     }
 
