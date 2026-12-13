@@ -2759,6 +2759,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tiktoken",
+ "tiniestsegmenter",
  "tokio",
  "toml",
  "tower",
@@ -3528,6 +3529,12 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tiniestsegmenter"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f39721481fb54f0e9f3a1da5a6ac6063c61ec62ec828cd5e1860acce9458f40"
 
 [[package]]
 name = "tiny-keccak"

@@ -34,3 +34,35 @@ link from B to A across a recrawl. With equal links, the first result for
 `検索`. After the linking page becomes noindex, a new modification date puts
 B first for `Rust`. This checks ordering on controlled examples without an
 embedding endpoint. It does not measure relevance on a real corpus.
+
+## Japanese queries and the bilingual fixture
+
+A query term containing hiragana also goes through the offline
+`tiniestsegmenter` word segmenter. The searcher splits at a small list of
+common particles, retaining adjacent parts of a compound noun. It looks up
+each group in the existing character bigram fields. All groups must match
+to earn the extra BM25 score with weight 3. For example, `東京の天気` can
+match `東京 天気予報` even without the particle. The original bigram query
+still participates. There is no index migration, dictionary download, or
+change to English-only queries.
+
+This is query segmentation with a particle list. It does not assign parts
+of speech or recover dictionary forms. If the split leaves fewer than two
+groups or any group is shorter than two characters, the searcher uses the
+original term alone. The dependency's notices are in
+[`SEGMENTER_LICENSES.txt`](../src/localindex/SEGMENTER_LICENSES.txt).
+
+Run `cargo test --locked --test quality_ja` to build a 12-document index,
+reopen it and check the expected first URL for each of eight queries. Four
+queries include Japanese and four are in English. The fixture includes
+similar titles for different cities and multiple uses of the word Rust.
+On this fixture the original bigram search ranked the expected URL first
+for 1/4 Japanese queries and 4/4 English queries. With the particle grouping,
+both scores were 4/4. The weight was tuned on these examples, so this check
+measures regression on those examples only.
+
+## 活用形を含む検索
+
+Rust 単体版では任意で MeCab と UTF-8 版 IPAdic をインストールし、サーバー起動時に `XYZ_MECAB_BIN=/usr/bin/mecab` を指定できます。Docker イメージでは標準で有効です。検索語に平仮名があるとき、ローカルの MeCab に標準入力で語を渡し、動詞と形容詞の辞書形も検索します。例えば「走った」から「走る」を検索できます。元の検索語も残します。これは検索時の展開なので再索引は不要です。辞書形での検索から、本文にある全ての活用形を探せるわけではありません。
+
+解析対象の入力が 4096 バイト以上のときや、起動失敗、500 ms 超過時は標準の分かち書きを使います。実行ファイルは管理者が信頼する絶対パスを指定してください。`XYZ_MECAB_BIN=/usr/bin/mecab python3 tools/test_restore.py target/debug/xyzsearch` で、復元前後の検索と埋め込みサービス障害時の全文検索を検証できます。

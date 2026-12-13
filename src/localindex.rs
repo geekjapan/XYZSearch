@@ -1,6 +1,7 @@
 //! Local BM25 retrieval over crawled pages and imported Wikipedia articles.
 //! Word tokens support space-separated text; character bigrams support CJK.
 
+mod lemma;
 mod mixed_script;
 pub mod schedule;
 
@@ -438,9 +439,19 @@ impl LocalIndex {
             required_matches(words.len())
         };
         let cjk_query = has_cjk(trimmed);
+        let lemmas = lemma::lookup(&words).unwrap_or_default();
         let terms = words
             .iter()
-            .map(|word| self.word_query(word, cjk_query))
+            .map(|word| {
+                let literal = self.word_query(word, cjk_query);
+                match lemmas.get(word) {
+                    Some(base) => Box::new(BooleanQuery::union(vec![
+                        literal,
+                        self.word_query(base, cjk_query),
+                    ])) as Box<dyn Query>,
+                    None => literal,
+                }
+            })
             .collect();
         let mut required: Vec<Box<dyn Query>> = vec![Box::new(
             BooleanQuery::union_with_minimum_required_clauses(terms, needed),
@@ -529,6 +540,22 @@ impl LocalIndex {
     }
 
     fn word_query(&self, word: &str, cjk_query: bool) -> Box<dyn Query> {
+        let literal = self.literal_word_query(word, cjk_query);
+        let Some(groups) = japanese_groups(word) else {
+            return literal;
+        };
+        let parts = groups
+            .iter()
+            .map(|part| self.literal_word_query(part, true))
+            .collect();
+        let segmented = BooleanQuery::intersection(parts);
+        Box::new(BooleanQuery::union(vec![
+            literal,
+            Box::new(BoostQuery::new(Box::new(segmented), 3.0)),
+        ]))
+    }
+
+    fn literal_word_query(&self, word: &str, cjk_query: bool) -> Box<dyn Query> {
         let fields = [
             (self.fields.title, TITLE_BOOST),
             (self.fields.body, 1.0),
@@ -593,6 +620,47 @@ impl LocalIndex {
         }
         Ok(Box::new(BooleanQuery::union(queries)))
     }
+}
+
+/// Split on grammatical particles, keeping adjacent nouns together. Requiring
+/// every group prevents a match on a single noun from widening a short query.
+fn japanese_groups(word: &str) -> Option<Vec<String>> {
+    const PARTICLES: &[&str] = &[
+        "の",
+        "は",
+        "が",
+        "を",
+        "と",
+        "に",
+        "へ",
+        "で",
+        "から",
+        "まで",
+        "や",
+        "より",
+        "について",
+    ];
+    if !word.chars().any(|c| ('ぁ'..='ゖ').contains(&c)) {
+        return None;
+    }
+    let mut groups = Vec::new();
+    let mut compound = String::new();
+    for token in tiniestsegmenter::tokenize(word) {
+        if PARTICLES.contains(&token) {
+            if !compound.is_empty() {
+                groups.push(std::mem::take(&mut compound));
+            }
+        } else {
+            compound.push_str(token);
+        }
+    }
+    if !compound.is_empty() {
+        groups.push(compound);
+    }
+    if groups.len() < 2 || groups.iter().any(|part| part.chars().count() < 2) {
+        return None;
+    }
+    Some(groups)
 }
 
 /// Seconds since the Unix epoch, the index time stored per document.
