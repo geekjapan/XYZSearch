@@ -21,7 +21,18 @@
 
 Compose では `capture` サービスが Firecrawl の Playwright 実装を拡張し、撮影ごとに新しいブラウザーコンテキストを使用する。取得元のページが外部リソースを読み込むため、運用時に内部ネットワークへの送信を制限する。
 
-Rust 単体版の撮影には `XYZ_SCREENSHOT_URL` に互換サービスのベース URL を指定する。未設定または空の場合は `FIRECRAWL_URL` と任意の `FIRECRAWL_API_KEY` を使う。この場合は撮影形式に対応する Firecrawl が必要。セルフホスト版 2.11.162 の標準構成は撮影に対応するエンジンを持たない。専用の撮影サービスには Firecrawl の認証情報を送らない。
+Rust 単体版の撮影には `XYZ_SCREENSHOT_URL` に互換サービスのベース URL を指定する。未設定または空の場合は `FIRECRAWL_URL` と任意の `FIRECRAWL_API_KEY` を使う。この場合は撮影形式に対応する Firecrawl が必要。専用の撮影サービスには Firecrawl の認証情報を送らない。
+
+既存の Firecrawl が撮影非対応の場合、Compose では `docker compose up -d --build capture xyzsearch` で撮影サービスを併用できる。軽量版から同じホストで利用する場合は、次のコマンドで撮影サービスだけをループバックに公開してから、XYZSearch を起動する。
+
+```sh
+docker compose build capture
+docker compose run -d --no-deps --name xyzsearch-capture-local -p 127.0.0.1:3100:3000 capture
+export XYZ_SCREENSHOT_URL=http://127.0.0.1:3100
+xyzsearch serve
+```
+
+撮影には同一 MCP セッション内の検索結果、または直接取得の権限が必要。HTTP の成功応答に画像がない場合は `XYZ_SCREENSHOT_URL` の設定を確認する。接続失敗時はサービスの起動と接続先を確認する。JPEG または PNG をデコードし、成功時のみ `data[0]` に `screenshot`、`width`、`height` を返す。画像 URL が返るサービスでは、公開 URL の検査を経て画像本体を取得する。応答とダウンロードはそれぞれ2 MB、幅と高さは各8192ピクセル、デコード時のメモリ上限設定は64 MiB。破損・上限超過時は小さな画像で再試行する。
 
 ## ローカルでの検証
 

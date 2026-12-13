@@ -49,6 +49,7 @@ semver = "1"
 self-replace = "1"
 encoding_rs = "0.8.35"
 tiniestsegmenter = "0.3.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [features]
 default = ["db-engines"]

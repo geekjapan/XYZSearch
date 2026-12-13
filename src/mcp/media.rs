@@ -6,6 +6,78 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use url::Url;
 
+const IMAGE_ERROR: &str = "invalid screenshot: expected a decodable JPEG or PNG";
+
+async fn bounded_bytes(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "screenshot response failed")?
+    {
+        if bytes.len() + chunk.len() > 2_000_000 {
+            return Err("screenshot response exceeds 2 MB".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+// Some deployments return a URL instead of an inline image. Never use
+// Firecrawl's credentials or the configured service's network access for it.
+async fn screenshot_bytes(
+    image: &str,
+    outgoing: &crate::settings::Outgoing,
+) -> Result<Vec<u8>, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    if let Some(data) = image.strip_prefix("data:") {
+        let (kind, body) = data.split_once(',').ok_or(IMAGE_ERROR)?;
+        let signature: &[u8] = match kind {
+            "image/png;base64" => b"\x89PNG",
+            "image/jpeg;base64" => b"\xff\xd8",
+            _ => return Err(IMAGE_ERROR.into()),
+        };
+        return STANDARD
+            .decode(body)
+            .ok()
+            .filter(|data| data.starts_with(signature))
+            .ok_or_else(|| IMAGE_ERROR.to_string());
+    }
+    let url = Url::parse(image).map_err(|_| IMAGE_ERROR)?;
+    if !crate::fetch::is_fetchable(&url) || !url.username().is_empty() || url.password().is_some() {
+        return Err(IMAGE_ERROR.into());
+    }
+    let (client, blocked) = crate::fetch::public_client(outgoing, &[])?;
+    if blocked {
+        return Err("cannot validate screenshot URL through a proxy".into());
+    }
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| "cannot fetch screenshot image; check XYZ_SCREENSHOT_URL")?;
+    bounded_bytes(response).await
+}
+
+fn image_dimensions(bytes: Vec<u8>) -> Result<(u32, u32), String> {
+    // Reject truncated images even when a decoder can recover some scanlines.
+    if !(bytes.ends_with(b"IEND\xaeB\x60\x82") || bytes.ends_with(b"\xff\xd9")) {
+        return Err(IMAGE_ERROR.into());
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| IMAGE_ERROR)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| IMAGE_ERROR)?;
+    Ok((decoded.width(), decoded.height()))
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Source {
@@ -431,7 +503,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Capture a screenshot using the configured self-hosted Firecrawl service.",
+        description = "Get a validated JPEG or PNG from the configured screenshot service or Firecrawl.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn get_screenshot(
@@ -446,7 +518,9 @@ impl McpServer {
             Some(endpoint) => (endpoint, None),
             None => (
                 std::env::var("FIRECRAWL_URL")
-                    .map_err(|_| "set FIRECRAWL_URL or XYZ_SCREENSHOT_URL to enable screenshots")?,
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or("set XYZ_SCREENSHOT_URL or FIRECRAWL_URL to enable screenshots")?,
                 std::env::var("FIRECRAWL_API_KEY").ok(),
             ),
         };
@@ -465,33 +539,35 @@ impl McpServer {
         if let Some(key) = token {
             request = request.bearer_auth(key)
         }
-        let mut response = request
-            .send()
-            .await
-            .map_err(|_| "Firecrawl request failed")?;
+        let response = request.send().await.map_err(
+            |_| "screenshot service connection failed; check XYZ_SCREENSHOT_URL or FIRECRAWL_URL",
+        )?;
         if !response.status().is_success() {
-            return Err(format!("Firecrawl returned {}", response.status()));
+            return Err(format!(
+                "screenshot service returned {}; check endpoint and permissions",
+                response.status()
+            ));
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "Firecrawl response failed")?
-        {
-            if bytes.len() + chunk.len() > 2_000_000 {
-                return Err("screenshot response exceeds 2 MB".into());
-            }
-            bytes.extend_from_slice(&chunk)
-        }
-        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid Firecrawl JSON")?;
-        let image = reply
-            .pointer("/data/screenshot")
-            .and_then(Value::as_str)
+        let bytes = bounded_bytes(response).await?;
+        let reply: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "invalid screenshot service JSON")?;
+        let image = reply.pointer("/data/screenshot").and_then(Value::as_str)
             .filter(|s| !s.is_empty() && reply["success"] == true)
-            .ok_or("missing screenshot")?;
+            .ok_or("screenshot unavailable or unsupported; configure XYZ_SCREENSHOT_URL with the capture service")?;
+        let bytes = screenshot_bytes(image, &self.searcher.settings.outgoing).await?;
+        static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = DECODERS
+            .try_acquire()
+            .map_err(|_| "screenshot decoders busy")?;
+        let (width, height) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            image_dimensions(bytes)
+        })
+        .await
+        .map_err(|_| IMAGE_ERROR)??;
         Ok(Json(Items {
             source: base.to_string(),
-            data: vec![json!({"screenshot":image})],
+            data: vec![json!({"screenshot":image,"width":width,"height":height})],
             truncated: false,
             next_offset: None,
             note: UNTRUSTED.into(),
