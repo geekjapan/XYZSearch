@@ -681,6 +681,40 @@ async fn scrape_page_returns_markdown_metadata_links_and_note() {
 }
 
 #[tokio::test]
+async fn scrape_page_keeps_product_names_and_links_in_catalog_order() {
+    let page = r#"<nav>Site menu</nav><ol>
+        <li><article><h3><a href="/a">Notebook</a></h3></article></li>
+        <li class="ad"><article><a href="/ad">Sponsored product</a></article></li>
+        <li><article><h3><a href="/b">Fountain pen</a></h3></article></li>
+        <li><article><h3><a href="/c">Ink</a></h3></article></li>
+    </ol><p>Unrelated content</p>"#;
+    let Fixture { client, origin, .. } = connect_with_page(page.into()).await;
+    call(&client, "search", json!({"query":"rust", "limit":1})).await;
+    let result = call(
+        &client,
+        "scrape_page",
+        json!({"url":format!("{origin}/rust"), "formats":"markdown"}),
+    )
+    .await;
+    let markdown = structured(&result)["markdown"].as_str().unwrap();
+    let links: Vec<_> = markdown
+        .lines()
+        .filter_map(|line| line.split_once('[').map(|(_, link)| link))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            format!("Notebook]({origin}/a)"),
+            format!("Fountain pen]({origin}/b)"),
+            format!("Ink]({origin}/c)"),
+        ],
+        "{markdown}"
+    );
+    assert!(!markdown.contains("Site menu") && !markdown.contains("Unrelated content"));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn scrape_page_rejects_unknown_formats_and_caps_collections() {
     let Fixture { client, origin, .. } = connect().await;
     call(&client, "search", json!({"query":"rust", "limit":1})).await;
