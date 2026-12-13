@@ -272,8 +272,9 @@ impl Checkpoint {
                     }
                 }
             }
-            save(&folder.join("state"), self)?;
+            // An empty frontier must be persisted together with the terminal phase.
             if !self.frontier.is_empty() {
+                save(&folder.join("state"), self)?;
                 let delay = reader
                     .crawl_delay(&url)
                     .await
