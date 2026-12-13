@@ -76,9 +76,24 @@ async fn connect_with_removal(
     ])
     .to_string();
     let counter = page_fetches.clone();
+    let mirror = || async {
+        axum::response::Html(
+            "<article>Mirrored catalogue<a href='/b/list'>Alias</a><a href='detail'>Item</a></article>",
+        )
+    };
     let book = page.clone();
     let app =
         Router::new()
+            .route("/a/list", get(mirror))
+            .route("/b/list", get(mirror))
+            .route(
+                "/a/detail",
+                get(|| async { axum::response::Html("<article>Details in English</article>") }),
+            )
+            .route(
+                "/b/detail",
+                get(|| async { axum::response::Html("<article>日本語の詳細</article>") }),
+            )
             .route(
                 "/api/v1/search/",
                 get(move || async move { ([(header::CONTENT_TYPE, "application/json")], results) }),
@@ -934,6 +949,7 @@ async fn job_worker() {
     let second = call(&client, "get_job_results", json!({"job_id":id,"cursor":1})).await;
     assert_eq!(structured(&second)["page"]["error_kind"], "robots");
     let root = std::env::var("XYZ_JOB_DIR").unwrap();
+    check_duplicate_job(&client, &origin, &root).await;
     let folder = std::path::Path::new(&root).join("themes/rust");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -983,4 +999,63 @@ async fn job_worker() {
     .await;
     assert_eq!(structured(&hit)["results"], json!([]));
     client.cancel().await.unwrap();
+}
+
+// Both listings have identical bytes. Resolving "detail" against each
+// URL must still discover two different pages, even across a resume.
+async fn check_duplicate_job(client: &RunningService<RoleClient, ()>, origin: &str, root: &str) {
+    let seed = format!("{origin}/a/list");
+    let result = call(
+        client,
+        "crawl_site",
+        json!({"url":seed,"max_depth":2,"max_pages":4,"index":true}),
+    )
+    .await;
+    let id = &structured(&result)["job_id"];
+    let args = json!({"job_id":id});
+    let wait = |phase: &'static str| {
+        let args = &args;
+        async move {
+            for _ in 0..300 {
+                let reply = call(client, "get_job_status", args.clone()).await;
+                let p = structured(&reply);
+                if p["status"] == phase && (phase != "running" || p["processed"] == 1) {
+                    return p.clone();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("did not reach {phase}")
+        }
+    };
+    wait("running").await;
+    structured(&call(client, "cancel_job", args.clone()).await);
+    wait("cancelled").await;
+    structured(&call(client, "resume_job", args.clone()).await);
+    let p = wait("completed").await;
+    assert_eq!(p["processed"], 4, "{p}");
+    assert_eq!(p["indexed"], 3, "{p}");
+    assert_eq!(p["duplicates"], 1);
+    assert_eq!(p["unique_bodies"], 3);
+    let mut pages = vec![];
+    for cursor in 0..4 {
+        let reply = call(
+            client,
+            "get_job_results",
+            json!({"job_id":id,"cursor":cursor}),
+        )
+        .await;
+        pages.push(structured(&reply)["page"].clone());
+    }
+    let alias = pages
+        .iter()
+        .find(|p| p["url"] == format!("{origin}/b/list"))
+        .unwrap();
+    assert_eq!(alias["duplicate_of"], seed);
+    let db =
+        rustxng::localindex::LocalIndex::open(&std::path::Path::new(root).join("index")).unwrap();
+    assert_eq!(db.document_count(), 3);
+    assert_eq!(
+        db.search("詳細", 5).unwrap()[0].url,
+        format!("{origin}/b/detail")
+    );
 }
