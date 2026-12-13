@@ -1,1 +1,66 @@
 # XYZSearch
+
+AIエージェント向けの検索・本文抽出・巡回サーバー。RustXNGを基に、Tantivyのローカル索引、メタ検索、MCPの一括調査、再開できる巡回ジョブを一つのバイナリで利用できます。
+
+## Rust単体版
+
+Rust 1.95、Cコンパイラを用意します。PDFのテキスト抽出には Poppler の pdftotext が必要です。
+
+```bash
+cargo build --locked --bins
+export PATH="$PWD/target/debug:$PATH"
+xyzsearch serve --bind 127.0.0.1 --port 8080
+```
+
+ブラウザで http://127.0.0.1:8080/ を開きます。初期索引は空です。公開URLを1行ずつ書いた seeds.txt から次のように索引を作れます。初回は作成後に検索サーバーを起動します。
+
+```bash
+rustxng-index crawl --seeds seeds.txt --out index-docs --max-pages 100 --max-depth 2 --sitemaps
+rustxng-index search --index index-docs "Rust"
+curl -G http://127.0.0.1:8080/api/v1/search --data-urlencode q=Rust -d mode=local
+```
+
+既定の auto は自前検索が0件、タイムアウト、障害のときに検索語を外部検索元へ送ります。local は索引限定、external は外部のみ、hybrid は両方です。外部検索元を一切読み込まない運用には `--profile clean` を追加します。ページ取得と巡回は指定サイトにアクセスします。
+
+## MCP
+
+stdio 対応クライアントの設定例です。作業ディレクトリで索引とジョブの保存先が変わるため、複数のクライアントから使う場合は絶対パスを指定してください。
+
+```json
+{
+  "mcpServers": {
+    "xyzsearch": {
+      "command": "xyzsearch",
+      "args": ["mcp", "--tools", "full"],
+      "env": {"XYZ_ALLOW_FETCH": "1", "XYZ_ALLOW_INDEX": "1"}
+    }
+  }
+}
+```
+
+- `get_capabilities` で利用可能なツールを確認します。既定は essential です。full、search、crawler、research、custom を選べます。custom では XYZ_CUSTOM_TOOLS にカンマ区切りで指定します。
+- `search` から `read_page`、`scrape_page` と進むか、`search_and_read` で上位の本文を一度に取得します。検索結果以外のURLからの取得とジョブ実行には XYZ_ALLOW_FETCH=1 が必要です。
+- `search_and_extract` は JSON-LD、表、定義リストのフィールドを object スキーマの properties で絞ります。任意のJSON Schemaを検証する機能は未実装です。
+- `deep_research` はLLM未設定時に根拠資料を返します。LLMを設定した場合、検索語や取得した本文が設定先に送られることがあります。
+- `crawl_site` の入力例は `{"url":"https://example.org/","max_depth":2,"max_pages":25,"index":true}` です。同一オリジン内で最大100ページ、深さ5まで巡回します。複数URLの個別取得には `batch_scrape` を使います。索引書き込みは XYZ_ALLOW_INDEX=1 と index=true の両方が必要です。
+- `get_job_status` と `get_job_results` に job_id を渡し、cursor=0 から1件ずつ取得します。キャンセルは `cancel_job`、再開は `resume_job` です。stdio終了時に中断されたジョブも同じ保存先とIDで再開できます。
+- ジョブは XYZ_JOB_DIR（既定 .xyz-jobs）に保存されます。IDを知る人は結果を読めます。IDと保存先を秘密にし、不要になったデータは管理者が削除してください。現在は信頼された単一利用者向けです。
+
+[Docker ComposeとFirecrawlの導入手順](docs/deploy.md)に Streamable HTTP と任意の Ollama 設定があります。実装中の項目は [GitHub Issues](https://github.com/geekjapan/XYZSearch/issues) を参照してください。
+
+## ローカル検証
+
+```bash
+cargo fmt --all --check
+cargo test --locked
+cargo build --locked --bin xyzsearch
+python3 tools/test_agent.py target/debug/xyzsearch
+python3 -m unittest discover -s deploy
+docker compose config -q
+```
+
+Issueの受入条件をローカルで検証し、確認した変更を main に直接マージします。GitHub PR と GitHub CI は使用しません。
+
+## License
+
+AGPL-3.0-or-later. Based on [geekjapan/RustXNG at 86d190c](https://github.com/geekjapan/RustXNG/tree/86d190c3d956c2b5ab81e5633f5ef0bb1716af40). See [NOTICE](NOTICE), [LICENSE](LICENSE) and the original [MIT notice](LICENSE-MIT).

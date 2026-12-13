@@ -1,0 +1,99 @@
+name: xyzsearch
+services:
+  xyzsearch:
+    build: .
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["xyz-data:/data"]
+    environment:
+      XYZ_JOB_DIR: /data/jobs
+      XYZ_ALLOW_INDEX: ${XYZ_ALLOW_INDEX:-0}
+      XYZ_ALLOW_FETCH: ${XYZ_ALLOW_FETCH:-0}
+      XYZ_TOOLS: ${XYZ_TOOLS:-full}
+      XYZ_MCP_TOKEN: ${XYZ_MCP_TOKEN:-}
+      XYZ_RENDER: ${XYZ_RENDER:-auto}
+      FIRECRAWL_URL: ${FIRECRAWL_URL:-http://firecrawl:3002}
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      XYZ_LLM_MODEL: ${XYZ_LLM_MODEL:-}
+      XYZ_EMBED_MODEL: ${XYZ_EMBED_MODEL:-}
+      XYZ_LLM_URL: ${XYZ_LLM_URL:-http://ollama:11434/v1}
+      XYZ_LLM_KEY: ${XYZ_LLM_KEY:-ollama}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+  # Firecrawl v2.11.162 (peeled commit), NuQ PostgreSQL backend
+  firecrawl:
+    networks: [default, render]
+    build: https://github.com/firecrawl/firecrawl.git#7666c1f9ae8720a6bba271e0f60b6a217f8a5210:apps/api
+    command: node dist/src/harness.js --start-docker
+    ports: ["127.0.0.1:3002:3002"]
+    depends_on:
+      redis: {condition: service_started}
+      playwright-service: {condition: service_started}
+      rabbitmq: {condition: service_healthy}
+      nuq-postgres: {condition: service_healthy}
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3002"
+      ENV: local
+      EXTRACT_WORKER_PORT: "3004"
+      WORKER_PORT: "3005"
+      USE_DB_AUTHENTICATION: "false"
+      SEARXNG_ENDPOINT: http://xyzsearch:8080
+      SEARXNG_ENGINES: local_index
+      REDIS_URL: redis://redis:6379
+      REDIS_RATE_LIMIT_URL: redis://redis:6379
+      PLAYWRIGHT_MICROSERVICE_URL: http://playwright-service:3000/scrape
+      NUQ_RABBITMQ_URL: amqp://rabbitmq:5672
+      POSTGRES_HOST: nuq-postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${NUQ_PASSWORD:-postgres}
+      POSTGRES_DB: postgres
+      NUM_WORKERS_PER_QUEUE: "2"
+      CRAWL_CONCURRENT_REQUESTS: "2"
+      MAX_CONCURRENT_JOBS: "2"
+      BROWSER_POOL_SIZE: "2"
+    ulimits:
+      nofile: {soft: 65535, hard: 65535}
+  playwright-service:
+    build: https://github.com/firecrawl/firecrawl.git#7666c1f9ae8720a6bba271e0f60b6a217f8a5210:apps/playwright-service-ts
+    environment:
+      PORT: "3000"
+      BLOCK_MEDIA: "true"
+      MAX_CONCURRENT_PAGES: "2"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    tmpfs: ["/tmp/.cache:noexec,nosuid,size=1g"]
+    networks: [render]
+  redis:
+    image: redis:7-alpine
+  rabbitmq:
+    image: rabbitmq:3-management
+    healthcheck:
+      test: ["CMD","rabbitmq-diagnostics","-q","ping"]
+      interval: 5s
+      retries: 20
+  nuq-postgres:
+    build: https://github.com/firecrawl/firecrawl.git#7666c1f9ae8720a6bba271e0f60b6a217f8a5210:apps/nuq-postgres
+    environment:
+      POSTGRES_PASSWORD: ${NUQ_PASSWORD:-postgres}
+    volumes: ["nuq-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD","pg_isready","-h","localhost","-U","postgres"]
+      interval: 5s
+      retries: 20
+  ollama:
+    image: ollama/ollama:0.12.6
+    profiles: [ai]
+    volumes: ["ollama-data:/root/.ollama"]
+  qdrant:
+    image: qdrant/qdrant:v1.15.4
+    profiles: [ai]
+    volumes: ["vectors:/qdrant/storage"]
+networks:
+  render:
+volumes:
+  xyz-data:
+  nuq-data:
+  ollama-data:
+  vectors:

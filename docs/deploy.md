@@ -1,0 +1,50 @@
+# XYZSearch と Firecrawl の起動
+
+Docker Compose v2 と BuildKit を使う。初回は GitHub 上の Firecrawl v2.11.162 と依存物を取得してビルドする。検索・巡回に外部 API キーは不要。
+
+```sh
+docker compose config -q
+docker compose up -d --build
+docker compose logs -f xyzsearch firecrawl
+```
+
+- 検索画面は http://127.0.0.1:8080/ 、Streamable HTTP の MCP は http://127.0.0.1:8080/mcp で利用する。
+- Firecrawl の API は http://127.0.0.1:3002/v2/ 以下で使える。検索先を XYZSearch の `local_index` に固定し、結果がない場合は Firecrawl 標準の DuckDuckGo 検索に移る。検索語を外部に送らずに検索するには XYZSearch の `mode=local` を使う。
+- 初期索引は空。Tantivy の索引とジョブは `xyz-data`、Firecrawl の NuQ PostgreSQL は `nuq-data` に保存する。
+
+```sh
+docker compose cp seeds.txt xyzsearch:/data/seeds.txt
+docker compose exec -T xyzsearch rustxng-index crawl --seeds /data/seeds.txt --out /data/index-docs --max-pages 100 --max-depth 2 --sitemaps
+docker compose restart xyzsearch
+curl -G http://127.0.0.1:8080/search --data-urlencode q=Rust -d mode=local -d format=json
+curl http://127.0.0.1:3002/v2/search -H 'Content-Type: application/json' -d '{"query":"Rust","limit":5}'
+```
+
+上記の巡回前に起点 URL を 1 行ずつ記入した `seeds.txt` を用意する。同じ索引への書き込みを同時に実行しない。
+
+## アクセス範囲
+
+個人が管理するホストでの利用を想定する。ポートはループバック限定。既定では Firecrawl と Web API に認証がなく、MCP の公開 URL 直接取得と索引登録は無効。共有前に認証付きリバースプロキシと送信先の制限を設ける。MCP に Bearer 認証を設定するには、`.env` に `XYZ_MCP_TOKEN` を設定してコンテナを再作成する。権限はサーバー単位で `XYZ_ALLOW_FETCH=1`、`XYZ_ALLOW_INDEX=1` に変更できる。NuQ 用には初回起動前に `NUQ_PASSWORD` を設定できる。
+
+## ブラウザ描画
+
+ページリーダーの `XYZ_RENDER=auto` はスクリプトがあり、静的本文が 200 文字未満の HTML を Firecrawl の `/v2/scrape` に再取得させる。失敗時は静的 HTML を保持する。`always` はすべての対象 HTML を描画し、`off` は描画を無効化する。この経路では Firecrawl が対象 URL を独自に解決し、リダイレクトやブラウザ内の通信を処理する。信頼できるインスタンスを使い、内部ネットワークへのアクセスを送信側でも遮断する。
+
+既存のセルフホスト版を使う場合は、コンテナから到達できるベース URL を渡す。認証が必要なら `FIRECRAWL_API_KEY` も指定する。
+
+```sh
+FIRECRAWL_URL=https://firecrawl.example.org docker compose up -d --build xyzsearch
+```
+
+この方法は XYZSearch のみを起動する。既存 Firecrawl 側の検索先は別途、管理ネットワーク内で到達できる XYZSearch のベース URL を `SEARXNG_ENDPOINT` に、`local_index` を `SEARXNG_ENGINES` に設定する。
+
+## ローカル AI
+
+```sh
+docker compose --profile ai up -d ollama qdrant
+docker compose exec ollama ollama pull qwen3:4b
+docker compose exec ollama ollama pull bge-m3
+XYZ_LLM_MODEL=qwen3:4b XYZ_EMBED_MODEL=bge-m3 docker compose --profile ai up -d
+```
+
+`XYZ_LLM_MODEL` は調査レポート生成、`XYZ_EMBED_MODEL` は埋め込みを使う再ランキングを有効にする。既定の接続先は `http://ollama:11434/v1`。外部に変更する場合は `XYZ_LLM_URL` と `XYZ_LLM_KEY` を設定する。埋め込み側は認証不要のエンドポイント用。Qdrant は起動のみで、自動的なベクトル登録や検索には未接続。

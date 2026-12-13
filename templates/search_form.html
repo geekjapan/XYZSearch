@@ -1,0 +1,22 @@
+<form id="search-form" class="search" method="{{ method }}" action="/search" role="search">
+  <input type="search" name="q" value="{{ query }}" autocomplete="off" autofocus placeholder="Search for...">
+  <select name="mode" aria-label="Search mode">
+    <option value="auto"{% if mode == "auto" %} selected{% endif %}>Local with external fallback</option>
+    <option value="local"{% if mode == "local" %} selected{% endif %}>Local only</option>
+    <option value="external"{% if mode == "external" %} selected{% endif %}>External only</option>
+    <option value="hybrid"{% if mode == "hybrid" %} selected{% endif %}>Local + external</option>
+  </select>
+  <select name="time_range" aria-label="Time range">
+{% for range in time_ranges %}<option value="{{ range.0 }}"{% if range.0 == time_range %} selected{% endif %}>{{ range.1 }}</option>{% endfor %}
+  </select>
+  <button type="submit">Search</button>
+</form>
+<nav class="tabs">
+{% for category in categories %}
+{% if query.is_empty() %}
+  <label><input type="radio" name="category" value="{{ category.name }}" form="search-form"{% if category.selected %} checked{% endif %}> {{ category.name }}</label>
+{% else %}
+  <a href="/search?q={{ query }}&amp;mode={{ mode }}&amp;category={{ category.name }}"{% if category.selected %} class="selected"{% endif %}>{{ category.name }}</a>
+{% endif %}
+{% endfor %}
+</nav>
