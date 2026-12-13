@@ -2136,6 +2136,53 @@ mod tests {
     }
 
     #[test]
+    fn translations_keep_their_source_urls_across_recrawls_and_updates() {
+        let stage = Arc::new(AtomicUsize::new(0));
+        let current = Arc::clone(&stage);
+        let server = TestServer::new(move |_, path, _| {
+            let (lang, text) = match path {
+                "/robots.txt" => return reply(200, "", ""),
+                "/guide" => ("en", "Tutorial introduction"),
+                "/translation" if current.load(Ordering::SeqCst) == 0 => ("ja", "入門教材"),
+                "/translation" => ("ja-JP", "更新教材"),
+                _ => panic!("unexpected request: {path}"),
+            };
+            reply(
+                200,
+                "Content-Type: text/html\r\n",
+                &format!(
+                    "<html lang='{lang}'><link rel='canonical' href='/guide'><body><p>{text}</p></body></html>"
+                ),
+            )
+        });
+        let english = server.url("/guide").to_string();
+        let japanese = server.url("/translation").to_string();
+        for seeds in [
+            format!("{english}\n{japanese}"),
+            format!("{japanese}\n{english}"),
+        ] {
+            stage.store(0, Ordering::SeqCst);
+            let directory = tempfile::tempdir().unwrap();
+            let options = crawl_options(&directory, &seeds);
+            for _ in 0..2 {
+                crawl_with_client(&options, server.client()).unwrap();
+                let index = LocalIndex::open(&options.index).unwrap();
+                assert_eq!(index.document_count(), 2);
+                assert_eq!(index.search("Tutorial", 10).unwrap()[0].url, english);
+                assert_eq!(index.search("入門教材", 10).unwrap()[0].url, japanese);
+            }
+            stage.store(1, Ordering::SeqCst);
+            let options = crawl_options(&directory, &japanese);
+            crawl_with_client(&options, server.client()).unwrap();
+            let index = LocalIndex::open(&options.index).unwrap();
+            assert_eq!(index.document_count(), 2);
+            assert_eq!(index.search("Tutorial", 10).unwrap()[0].url, english);
+            assert_eq!(index.search("更新教材", 10).unwrap()[0].url, japanese);
+            assert!(index.search("入門", 10).unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn the_prune_scope_is_the_seed_host_and_scope_prefixes() {
         let mut options = Options::parse(&[]);
         let seeds = vec!["https://docs.example/3/".to_string()];
