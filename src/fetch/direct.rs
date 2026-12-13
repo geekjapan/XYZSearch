@@ -1617,6 +1617,112 @@ mod tests {
         assert_eq!(crate::fetch::classify_fetch_error(&error), "too_large");
     }
 
+    #[test]
+    fn firecrawl_direct_render_obeys_page_guards() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "fetch::direct::tests::direct_render_worker",
+            ])
+            .env("XYZ_RENDER", "auto")
+            .env("XYZ_RENDER_PREFIXES", "http://example.org/js/")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    #[tokio::test]
+    #[ignore = "runs in a child process with isolated renderer configuration"]
+    async fn direct_render_worker() {
+        use axum::{
+            Json, Router,
+            http::Method,
+            response::Html,
+            routing::{get, post},
+        };
+        use serde_json::{Value, json};
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let loads = Arc::new(AtomicUsize::new(0));
+        let renders = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/robots.txt", get(async || "User-agent: *\nDisallow: /js/denied"))
+            .route("/js/redirect", get(async || axum::response::Redirect::temporary("https://other.example/")))
+            .route("/v2/scrape", post({
+                let renders = renders.clone();
+                async move |Json(request): Json<Value>| {
+                    renders.fetch_add(1, SeqCst);
+                    let url = request["url"].as_str().unwrap();
+                    if url.ends_with("failure") {
+                        return Json(json!({"success":false}));
+                    }
+                    Json(json!({"success":true,"data":{"rawHtml":"<p>generated</p>","metadata":{"url":url,"statusCode":200}}}))
+                }
+            }))
+            .fallback({
+                let loads = loads.clone();
+                async move |method: Method| {
+                    if method == Method::GET {
+                        loads.fetch_add(1, SeqCst);
+                    }
+                    Html("<p>static</p>")
+                }
+            });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let reader = PageReader::new(
+            &crate::settings::Outgoing::default(),
+            &[("example.org".into(), addr)],
+        )
+        .unwrap()
+        .with_renderer(
+            vec![
+                "env".into(),
+                format!("FIRECRAWL_URL=http://{addr}"),
+                "python3".into(),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/render.py").into(),
+            ],
+            crate::settings::PageRendererFallback::Static,
+        );
+        let origin = reqwest::Url::parse("http://example.org").unwrap();
+        let language = AcceptLanguage::default();
+        let crawl = |path| {
+            reader.served_resolved_same_origin(path, &origin, &language, &ConditionalHeaders::NONE)
+        };
+        let page = reader.read("http://example.org/js/one", 100).await.unwrap();
+        assert_eq!(page.text.as_ref(), "generated");
+        let (body, _, _) = crawl("http://example.org/js/two").await.unwrap();
+        assert!(matches!(body, ServedBody::Markup {body,..} if body.contains("generated")));
+        assert_eq!(loads.load(SeqCst), 0);
+        assert_eq!(renders.load(SeqCst), 2);
+
+        for url in [
+            "http://example.org/js/denied",
+            "http://example.org/js/redirect",
+            "http://127.0.0.1/js/",
+        ] {
+            assert!(crawl(url).await.is_err());
+        }
+        let page = reader
+            .read("http://example.org/js-other", 100)
+            .await
+            .unwrap();
+        assert_eq!(page.text.as_ref(), "static");
+        assert_eq!(loads.load(SeqCst), 1);
+        assert_eq!(renders.load(SeqCst), 2);
+
+        let page = reader
+            .read("http://example.org/js/failure", 100)
+            .await
+            .unwrap();
+        assert_eq!(page.text.as_ref(), "static");
+        assert_eq!(page.status.as_deref(), Some("render_failed"));
+        assert_eq!(loads.load(SeqCst), 2);
+        assert_eq!(renders.load(SeqCst), 3);
+    }
+
     #[tokio::test]
     async fn renderer_fallback_static_keeps_the_extracted_text() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
