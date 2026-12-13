@@ -42,8 +42,7 @@ fn largest_container(html: &Html) -> Option<String> {
     main_container(html).map(readable_text)
 }
 
-/// The article-like container that holds the main content, chosen by the
-/// amount of readable text like [`main_text_limited`] picks it.
+/// Keep a catalog together when the largest article is one of its linked items.
 pub(crate) fn main_container(html: &Html) -> Option<ElementRef<'_>> {
     let selector = scraper::Selector::parse(CONTAINERS).ok()?;
     html.select(&selector)
@@ -57,6 +56,37 @@ pub(crate) fn main_container(html: &Html) -> Option<ElementRef<'_>> {
         })
         .filter(|element| !readable_text(*element).is_empty())
         .max_by_key(|element| readable_text(*element).chars().count())
+        .map(|root| article_group(root).unwrap_or(root))
+}
+
+fn article_group(article: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    if article.value().name() != "article" {
+        return None;
+    }
+    let parent = ElementRef::wrap(article.parent()?)?;
+    let (group, item, link) = match parent.value().name() {
+        "li" => {
+            let list = ElementRef::wrap(parent.parent()?)?;
+            if !matches!(list.value().name(), "ol" | "ul") {
+                return None;
+            }
+            (list, parent, ":scope > article a[href]")
+        }
+        "div" | "section" => (parent, article, "a[href]"),
+        _ => return None,
+    };
+    let links = scraper::Selector::parse(link).ok()?;
+    item.select(&links).next()?;
+    group
+        .child_elements()
+        .any(|other| {
+            other != item
+                && other.value().name() == item.value().name()
+                && !is_page_chrome(&other)
+                && !is_boilerplate(&other)
+                && other.select(&links).next().is_some()
+        })
+        .then_some(group)
 }
 
 /// The `<body>` element, when the document has one with readable text.
