@@ -1,0 +1,133 @@
+"""Exercise the XYZSearch v2 compatibility layer on a disposable HTTP server."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from test_restore import fixture
+
+
+def request(path, data=None, *, token="admin", method=None, status=200):
+    url = path if path.startswith(base + "/v2/") else base + "/v2/" + path
+    body = None if data is None else json.dumps(data).encode()
+    req = Request(url, body, {"Content-Type": "application/json",
+                              "Authorization": "Bearer " + token}, method=method)
+    try:
+        resp = urlopen(req, timeout=65)
+    except HTTPError as error:
+        resp = error
+    with resp:
+        payload = resp.read()
+        assert resp.status == status, (path, resp.status, payload[:300])
+        result = json.loads(payload)
+        assert result["success"] == (status == 200), result
+        return result
+
+
+def check():
+    query = dict(query="checkpoint", mode="local", limit=2, sources=["web"])
+    request("search", query, token="invalid", status=401)
+    result = request("search", query, token="reader")
+    assert result["data"]["web"][0]["url"].endswith("/wiki/Recovery") and result["creditsUsed"] == 0
+    assert request("search", dict(query, lang="en", country="US"))["data"]["web"]
+    request("search", dict(query, unsupported=True), status=422)
+    request("search", dict(query, scrapeOptions={"formats":["unsupported"]}), status=422)
+    request("extract", dict(urls=["https://example.org/"], prompt="title", schema={}), token="reader", status=400)
+    request("agent", dict(urls=["https://example.org/"], prompt="title"), token="reader", status=400)
+    public = "https://books.toscrape.com/"
+    private = "http://127.0.0.1/"
+    request("scrape", dict(url=public), token="reader", status=400)
+    request("scrape", dict(url=public, unknown=True), status=422)
+    request("scrape", dict(url=private), status=422)
+    request("browser", dict(url=public), token="reader", status=400)
+    request("browser/id/execute", dict(code="example"), status=422)
+    request("map", dict(url=public), token="reader", status=400)
+    request("crawl", dict(url=private), status=422)
+    request("batch/scrape", dict(urls=[private]), status=422)
+    request("crawl", dict(url=public, ignoreRobotsTxt=True), status=422)
+    request("batch/scrape", dict(urls=[public], formats=["html"]), status=422)
+
+    # A completed owner-bound checkpoint makes pagination deterministic offline.
+    job = "1" * 32
+    folder = Path(root, job)
+    folder.mkdir()
+    (folder/"state").write_text(json.dumps(dict(owner="",frontier=[],seen=[],depth=0,limit=2,
+        paths=[],index=False,progress=dict(job_id=job,status="completed",processed=2,indexed=0,
+        errors=0,message=""))))
+    for i in range(2):
+        (folder/str(i)).write_text(json.dumps(dict(url=public+str(i),markdown=f"Book {i}",status="ok")))
+    request("crawl/" + job, token="reader", status=422)
+    result = request("crawl/" + job + "?limit=1")
+    assert result["status"] == "completed" and result["completed"] == 2
+    assert result["data"][0]["markdown"] == "Book 0"
+    page = request(result["next"])
+    assert page["data"][0]["metadata"]["sourceURL"] == public+"1" and "next" not in page
+    request("crawl/" + job, method="DELETE")
+    if "--live" in sys.argv:
+        page = request("scrape", dict(url=public, formats=["markdown","rawHtml","links"]))["data"]
+        assert "A Light in the Attic" in page["markdown"] and "<html" in page["rawHtml"]
+        assert page["metadata"]["sourceURL"] == public and len(page["links"]) > 1
+        mapped = request("map", dict(url=public,limit=4))
+        assert len(mapped["links"]) == 4 and mapped["links"][0]["url"].startswith(public)
+        for path, args in [("crawl",dict(url=public,limit=1,maxDiscoveryDepth=0)),
+                           ("batch/scrape",dict(urls=[public],formats=["markdown"]))]:
+            job = request(path,args)
+            assert job["url"] == base+"/v2/"+path+"/"+job["id"]
+            for _ in range(50):
+                result = request(job["url"])
+                if result["status"] != "scraping":
+                    break
+                time.sleep(.4)
+            assert result["status"] == "completed", result
+            assert "A Light in the Attic" in result["data"][0]["markdown"]
+        if os.getenv("XYZ_BROWSER_URL"):
+            actions = [{"type":"click","selector":"li.next a"}]
+            data = request("scrape", dict(url=public,actions=actions))["data"]
+            assert "page-2" in data["metadata"]["url"], data
+            sid = request("scrape", dict(url=public,keepSession=True))["data"]["metadata"]["scrapeId"]
+            path = f"scrape/{sid}/interact"
+            try:
+                assert "page-2" in request(path, dict(actions=actions))["data"]["url"]
+            finally:
+                request(path,method="DELETE")
+            request(path, dict(actions=[]),status=422)
+
+
+
+with tempfile.TemporaryDirectory() as root, socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    base = f"http://127.0.0.1:{port}"
+    Path(root, "settings.toml").write_text(f"""
+[server]
+base_url="{base}"
+[mcp]
+auth_token="admin"
+[[mcp.agents]]
+name="reader"
+token="reader"
+tools=["search","get_job_status","get_job_results"]
+""")
+    fixture(Path(root), Path(sys.argv[1]).resolve())
+    proc = subprocess.Popen([Path(sys.argv[1]).resolve(), "serve", "--profile", "clean",
+                             "--config", "settings.toml", "--port", str(port)],
+                            cwd=root, env=dict(os.environ, XYZ_TOOLS="full", XYZ_ALLOW_FETCH="1",
+                                               XYZ_JOB_DIR=root, XYZ_MCP_TOKEN="admin"))
+    try:
+        for _ in range(100):
+            try:
+                urlopen(base + "/healthz", timeout=1).close()
+                break
+            except OSError:
+                time.sleep(.05)
+        check()
+        print("v2 compatibility OK")
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)

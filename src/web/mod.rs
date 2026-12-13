@@ -17,6 +17,7 @@ pub mod scrape_api;
 #[cfg(test)]
 mod ssrf_tests;
 mod tools;
+mod v2;
 
 use std::sync::Arc;
 
@@ -122,6 +123,7 @@ pub fn router(state: AppState) -> Router {
             get(handlers::search_get).post(handlers::search_post),
         )
         .merge(crate::mcp::jobs::themes::routes())
+        .nest("/v2", v2::routes())
         .route("/api/v1/search", get(handlers::api_search))
         .route("/api/v1/admin/stats", get(tools::admin_stats))
         .route("/api/v1/tools/{name}", axum::routing::post(tools::invoke))

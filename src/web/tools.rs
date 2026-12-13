@@ -17,6 +17,20 @@ pub async fn invoke(
     headers: HeaderMap,
     Json(args): Json<Map<String, Value>>,
 ) -> Response {
+    let answer = match connect(&state, &headers).await {
+        Ok(client) => call(&client, name, args).await,
+        Err(error) => Err(error),
+    };
+    match answer {
+        Ok(value) => Json(value).into_response(),
+        Err((status, error)) => (status, Json(json!({"error":error}))).into_response(),
+    }
+}
+
+pub(super) type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
+pub(super) type Error = (StatusCode, Value);
+
+pub(super) async fn connect(state: &AppState, headers: &HeaderMap) -> Result<Client, Error> {
     let mcp = &state.settings().mcp;
     let auth = headers
         .get("authorization")
@@ -28,14 +42,13 @@ pub async fn invoke(
     } else if let Some(agent) = mcp.agents.iter().find(|a| matches(&a.token)) {
         McpServer::restricted(state.agents[&agent.name].clone(), agent)
     } else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"Bearer token required"})),
-        )
-            .into_response();
+        return Err((StatusCode::UNAUTHORIZED, json!("Bearer token required")));
     };
     let Ok(server) = server else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!("Tool service unavailable"),
+        ));
     };
     let (input, output) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
@@ -43,29 +56,31 @@ pub async fn invoke(
             let _ = running.waiting().await;
         }
     });
-    let Ok(client) = ().serve(output).await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
+    ().serve(output).await.map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!("Tool service unavailable"),
+        )
+    })
+}
+
+pub(super) async fn call(
+    client: &Client,
+    name: String,
+    args: Map<String, Value>,
+) -> Result<Value, Error> {
     let result = client
         .call_tool(CallToolRequestParams::new(name).with_arguments(args))
         .await;
-    let _ = client.cancel().await;
     match result {
-        Ok(call) if !call.is_error.unwrap_or(false) => Json(
-            call.structured_content
-                .unwrap_or_else(|| json!(call.content)),
-        )
-        .into_response(),
-        Ok(call) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error":call.content})),
-        )
-            .into_response(),
-        Err(_) => (
+        Ok(call) if !call.is_error.unwrap_or(false) => Ok(call
+            .structured_content
+            .unwrap_or_else(|| json!(call.content))),
+        Ok(call) => Err((StatusCode::UNPROCESSABLE_ENTITY, json!(call.content))),
+        Err(_) => Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Unknown tool, denied access or invalid arguments"})),
-        )
-            .into_response(),
+            json!("Unknown tool, denied access or invalid arguments"),
+        )),
     }
 }
 

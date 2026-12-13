@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Firecrawl v2 wire formats over the authenticated XYZSearch tool session.
+mod jobs;
+mod pages;
+
+use super::{AppState, tools};
+use axum::{
+    Json, Router,
+    extract::{FromRequest, FromRequestParts, Request},
+    http::{StatusCode, request::Parts},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/search", post(search))
+        .route("/extract", post(extract))
+        .route("/agent", post(agent))
+        .route("/scrape", post(pages::scrape))
+        .route("/map", post(pages::map))
+        .route("/crawl", post(jobs::crawl))
+        .route("/batch/scrape", post(jobs::batch))
+        .route("/crawl/{id}", get(jobs::status).delete(jobs::cancel))
+        .route("/batch/scrape/{id}", get(jobs::status).delete(jobs::cancel))
+        .route("/browser", post(pages::create))
+        .route("/interact", post(pages::create))
+        .route("/browser/{id}/execute", post(pages::execute))
+        .route("/interact/{id}/execute", post(pages::execute))
+        .route("/browser/{id}", delete(pages::close))
+        .route("/interact/{id}", delete(pages::close))
+        .route(
+            "/scrape/{id}/interact",
+            post(pages::execute).delete(pages::close),
+        )
+}
+
+fn request_id() -> Result<String, Error> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| {
+        Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Request ID unavailable".into(),
+        )
+    })?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+struct Error(StatusCode, String);
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"success":false,"error":self.1}))).into_response()
+    }
+}
+
+impl From<tools::Error> for Error {
+    fn from((status, error): tools::Error) -> Self {
+        let message = error
+            .as_str()
+            .or_else(|| error[0]["text"].as_str())
+            .unwrap_or("Tool failed");
+        Self(status, message.to_owned())
+    }
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error(StatusCode::UNPROCESSABLE_ENTITY, message.into())
+}
+
+type Answer = Result<Json<Value>, Error>;
+
+struct Session {
+    client: tools::Client,
+    base: String,
+}
+
+impl FromRequestParts<AppState> for Session {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Error> {
+        Ok(Self {
+            client: tools::connect(state, &parts.headers).await?,
+            base: state.base_url().trim_end_matches('/').to_owned(),
+        })
+    }
+}
+
+impl Session {
+    async fn call(&self, name: &str, args: Value) -> Result<Value, Error> {
+        let Value::Object(args) = args else {
+            return Err(invalid("Expected a JSON object"));
+        };
+        Ok(tools::call(&self.client, name.into(), args).await?)
+    }
+}
+
+struct Input<T>(T);
+
+impl<T: DeserializeOwned> FromRequest<AppState> for Input<T> {
+    type Rejection = Error;
+
+    async fn from_request(req: Request, state: &AppState) -> Result<Self, Error> {
+        let Json(mut body) = Json::<Value>::from_request(req, state)
+            .await
+            .map_err(|err| Error(err.status(), err.body_text()))?;
+        // SDK tracking fields have no effect on the requested operation.
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("origin");
+            fields.remove("integration");
+        }
+        serde_json::from_value(body)
+            .map(Self)
+            .map_err(|e| invalid(e.to_string()))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Search {
+    query: String,
+    limit: Option<usize>,
+    mode: Option<String>,
+    lang: Option<String>,
+    country: Option<String>,
+    scrape_options: Option<pages::Options>,
+    include_domains: Option<Vec<String>>,
+    exclude_domains: Option<Vec<String>>,
+    sources: Option<Vec<String>>,
+}
+
+async fn search(session: Session, Input(input): Input<Search>) -> Answer {
+    let language = match input.country {
+        None => input.lang.unwrap_or_default(),
+        Some(country) => {
+            let lang = input.lang.unwrap_or_else(|| "en".into());
+            if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_alphabetic()) {
+                return Err(invalid("country must be a two-letter code"));
+            }
+            format!("{lang}-{country}")
+        }
+    };
+    if input
+        .scrape_options
+        .as_ref()
+        .is_some_and(|o| !o.markdown_only())
+    {
+        return Err(invalid("Search supports Markdown extraction only"));
+    }
+    let args = json!({
+        "query":input.query, "limit":input.limit.unwrap_or(10),
+        "mode":input.mode.unwrap_or_else(||"auto".into()),
+        "language":language,
+        "include_domains":input.include_domains.unwrap_or_default(),
+        "exclude_domains":input.exclude_domains.unwrap_or_default(),
+    });
+    let mut data = json!({});
+    let mut fallback = false;
+    let sources = input.sources.unwrap_or_else(|| vec!["web".into()]);
+    if sources.is_empty() || sources.len() > 3 {
+        return Err(invalid("Expected one to three sources"));
+    }
+    if input.scrape_options.is_some() && (sources.len() != 1 || sources[0] != "web") {
+        return Err(invalid("scrapeOptions requires web as the sole source"));
+    }
+    for source in sources {
+        let tool = match source.as_str() {
+            "web" => "search",
+            "news" => "search_news",
+            "images" => "search_images",
+            _ => return Err(invalid("Supported sources are web, images and news")),
+        };
+        let result = session.call(tool, args.clone()).await?;
+        fallback |= result["fallback_used"] == true;
+        let hits = result["results"]
+            .as_array()
+            .ok_or_else(|| invalid("Missing search results"))?;
+        let mut items = Vec::new();
+        for hit in hits {
+            let mut item = json!({
+                "url":hit["url"],"title":hit["title"],"description":hit["snippet"],"position":hit["rank"]
+            });
+            if input.scrape_options.is_some() {
+                let page = session
+                    .call("scrape_page", json!({"url":hit["url"],"max_chars":20000}))
+                    .await?;
+                item["markdown"] = page["markdown"].clone();
+            }
+            items.push(item);
+        }
+        data[source] = Value::Array(items);
+    }
+    Ok(Json(
+        json!({"success":true,"data":data,"creditsUsed":0,"id":request_id()?,"fallbackUsed":fallback}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extract {
+    urls: Vec<String>,
+    prompt: String,
+    schema: Value,
+}
+
+async fn extract(session: Session, Input(input): Input<Extract>) -> Answer {
+    let result = session
+        .call(
+            "extract_llm",
+            json!({"urls":input.urls,"prompt":input.prompt,"schema":input.schema}),
+        )
+        .await?;
+    Ok(Json(
+        json!({"success":true,"data":result["data"],"sources":result["sources"],"truncated":result["truncated"]}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Agent {
+    urls: [String; 1],
+    prompt: String,
+    max_steps: Option<usize>,
+}
+
+async fn agent(session: Session, Input(input): Input<Agent>) -> Answer {
+    let mut args = json!({"url":input.urls[0],"goal":input.prompt});
+    if let Some(limit) = input.max_steps {
+        args["max_steps"] = json!(limit);
+    }
+    let result = session.call("browser_agent", args).await?;
+    Ok(Json(json!({"success":true,"data":result})))
+}
