@@ -1160,3 +1160,29 @@ async fn a_numeric_retry_after_hint_is_machine_readable() {
     assert_eq!(page["error_kind"].as_str(), Some("upstream"), "{page}");
     assert_eq!(page["retry_after_secs"].as_u64(), Some(2), "{page}");
 }
+
+#[tokio::test]
+async fn map_can_filter_seed_links_and_disable_sources() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let base = format!(
+        "/api/v1/map?url={}",
+        encoded(&page_url(address, "/map-seed"))
+    );
+    for (options, count) in [
+        ("sitemap=skip&search=missing", 0),
+        ("sitemap=skip&search=LINKED&limit=1", 1),
+        ("sitemap=only", 0),
+        ("sitemap=skip&links=false", 0),
+    ] {
+        let (status, json) = get_uri(&app, &format!("{base}&{options}")).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(
+            json["urls"].as_array().unwrap().len(),
+            count,
+            "{options} {json}"
+        );
+    }
+    let (status, _) = get_uri(&app, &format!("{base}&mode=typo")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

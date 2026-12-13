@@ -26,6 +26,17 @@ pub struct MapParams {
     pub url: Option<String>,
     /// Most URLs to return; clamped to [`MAX_MAP_URLS`].
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub search: String,
+    #[serde(default)]
+    pub include_subdomains: bool,
+    #[serde(default)]
+    pub sitemap: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub search_results: bool,
+    pub links: Option<bool>,
 }
 
 /// Query parameters of `/extract`.
@@ -101,9 +112,20 @@ pub async fn map(
     let Ok(_permit) = EXTRACT_REQUESTS.acquire().await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "the server is too busy");
     };
-    match crate::extract::map_site(&state.searcher.page_reader, &url, limit, true).await {
+    let options = crate::extract::Discovery {
+        search: params.search,
+        include_subdomains: params.include_subdomains,
+        sitemap: params.sitemap,
+        mode: params.mode,
+        search_results: params.search_results,
+        links: params.links,
+    };
+    match options
+        .run(&state.searcher.page_reader, &state.searcher, &url, limit)
+        .await
+    {
         Ok(report) => Json(report).into_response(),
-        Err(message) => error(StatusCode::BAD_GATEWAY, &message),
+        Err(message) => error(StatusCode::BAD_REQUEST, &message),
     }
 }
 
@@ -174,6 +196,7 @@ mod tests {
             seed: "https://example.com/".into(),
             origin: "https://example.com".into(),
             used_sitemap: true,
+            fallback_used: false,
             truncated: false,
             urls: vec![crate::extract::MappedUrl {
                 url: "https://example.com/a".into(),

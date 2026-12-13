@@ -24,6 +24,8 @@ struct Capabilities {
 #[serde(deny_unknown_fields)]
 struct MapArgs {
     url: String,
+    #[serde(flatten)]
+    discovery: crate::extract::Discovery,
     #[serde(default = "default_map_limit")]
     limit: usize,
 }
@@ -506,7 +508,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Map same-origin URLs from sitemaps and page links.",
+        description = "Map a site from sitemaps, links and optional search results. Search defaults to local.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn map_site(
@@ -519,8 +521,16 @@ impl McpServer {
         if !(1..=200).contains(&args.limit) {
             return Err("limit must be 1..200".into());
         }
-        let map = crate::extract::map_site(&self.pages, &args.url, args.limit, true).await?;
-        Ok(Json(Evidence::new(vec![json!(map)])))
+        if args.discovery.uses_search() && !self.tool_router.has_route("search") {
+            return Err("map search requires search permission".into());
+        }
+        let map = args
+            .discovery
+            .run(&self.pages, &self.searcher, &args.url, args.limit)
+            .await?;
+        let mut evidence = Evidence::new(vec![json!(map)]);
+        evidence.fallback_used = map.fallback_used;
+        Ok(Json(evidence))
     }
 
     #[tool(

@@ -44,6 +44,7 @@ pub enum UrlSource {
     SitemapIndex,
     /// A link on the seed page.
     SeedLinks,
+    Search,
 }
 
 /// One URL of a `/map` answer.
@@ -67,6 +68,7 @@ pub struct MapReport {
     pub origin: String,
     /// Whether a sitemap was used at all.
     pub used_sitemap: bool,
+    pub fallback_used: bool,
     /// Whether the list was cut at the limit.
     pub truncated: bool,
     /// URLs in discovery order, deduplicated and normalised.
@@ -111,19 +113,148 @@ fn same_origin(seed: &reqwest::Url, candidate: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Collect the URLs of a site.
-///
-/// Discovery order: sitemaps named by `robots.txt`, then sitemap indexes
-/// declared inside them, then (only when none of those produced a URL) the
-/// links on the seed page. Every URL is normalised, restricted to the seed's
-/// origin, and deduplicated. `include_seed_links` turns the seed-page
-/// fallback on: `/map` wants it, while `/crawl` walks the seed itself and
-/// only needs the declared sitemap URLs.
+#[derive(Debug, Default, serde::Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Discovery {
+    /// Filter URLs and include matching search results.
+    pub search: String,
+    /// Set true to always supplement sitemaps with seed links.
+    pub links: Option<bool>,
+    pub include_subdomains: bool,
+    /// include (default), skip, or only.
+    pub sitemap: String,
+    pub search_results: bool,
+    /// Search defaults to local. Other modes may send the query externally.
+    pub mode: String,
+}
+
+impl Discovery {
+    pub fn uses_search(&self) -> bool {
+        self.sitemap != "only" && (self.search_results || !self.search.trim().is_empty())
+    }
+
+    fn accepts(&self, seed: &reqwest::Url, candidate: &str) -> bool {
+        if same_origin(seed, candidate) {
+            return true;
+        }
+        if !self.include_subdomains {
+            return false;
+        }
+        let Ok(url) = reqwest::Url::parse(candidate) else {
+            return false;
+        };
+        let (Some(domain), Some(host)) = (seed.domain(), url.domain()) else {
+            return false;
+        };
+        url.scheme() == seed.scheme()
+            && url.port_or_known_default() == seed.port_or_known_default()
+            && host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    }
+
+    pub async fn run(
+        &self,
+        reader: &PageReader,
+        searcher: &crate::aggregator::Searcher,
+        seed: &str,
+        limit: usize,
+    ) -> Result<MapReport, String> {
+        let mode = if self.mode.is_empty() {
+            "local"
+        } else {
+            &self.mode
+        };
+        if !matches!(self.sitemap.as_str(), "" | "only" | "include" | "skip")
+            || !crate::aggregator::valid_mode(mode)
+            || self.search.len() > 512
+        {
+            return Err("invalid sitemap, search or mode".into());
+        }
+        let start = std::time::Instant::now();
+        let base = reqwest::Url::parse(seed).map_err(|_| "invalid URL")?;
+        let domain = base.host_str().ok_or("missing host")?;
+        if !crate::fetch::is_fetchable(&base)
+            || !base.username().is_empty()
+            || base.password().is_some()
+        {
+            return Err("expected HTTP(S) URL without credentials".into());
+        }
+        let term = self.search.trim().to_lowercase();
+        let mut report = discover(
+            reader,
+            seed,
+            if term.is_empty() { limit } else { MAX_MAP_URLS },
+            self,
+        )
+        .await?;
+        let mut matches = BTreeSet::new();
+        if self.uses_search() {
+            let query = format!("site:{domain} {term}");
+            let mut request = crate::aggregator::SearchRequest::new(crate::query::Query::parse(
+                &query,
+                &searcher.registry,
+                &[],
+            ));
+            request.mode = mode.into();
+            request.include_domains = vec![domain.to_owned()];
+            request.max_results = Some(100);
+            let mut seen = report
+                .urls
+                .iter()
+                .map(|u| u.url.clone())
+                .collect::<BTreeSet<_>>();
+            let results = searcher.search(request).await;
+            report.fallback_used = results.fallback_used;
+            for hit in results.results {
+                let Some(url) = crate::crawl::normalize_url(&hit.url) else {
+                    continue;
+                };
+                if !self.accepts(&base, &url) {
+                    continue;
+                }
+                matches.insert(url.clone());
+                if seen.insert(url.clone()) {
+                    report.urls.push(MappedUrl {
+                        url,
+                        depth: 0,
+                        source: UrlSource::Search,
+                        lastmod: None,
+                    });
+                }
+            }
+        }
+        if !term.is_empty() {
+            report.urls.retain(|item| {
+                matches.contains(&item.url) || item.url.to_lowercase().contains(&term)
+            });
+            report.urls.sort_by_key(|item| !matches.contains(&item.url));
+        }
+        report.truncated |= report.urls.len() > limit;
+        report.urls.truncate(limit);
+        report.elapsed_ms = start.elapsed().as_millis() as u64;
+        Ok(report)
+    }
+}
+
 pub async fn map_site(
     reader: &PageReader,
     seed: &str,
     limit: usize,
     include_seed_links: bool,
+) -> Result<MapReport, String> {
+    let options = Discovery {
+        links: (!include_seed_links).then_some(false),
+        ..Default::default()
+    };
+    discover(reader, seed, limit, &options).await
+}
+
+async fn discover(
+    reader: &PageReader,
+    seed: &str,
+    limit: usize,
+    options: &Discovery,
 ) -> Result<MapReport, String> {
     let limit = limit.clamp(1, MAX_MAP_URLS);
     let seed_url = reqwest::Url::parse(seed).map_err(|_| "not a valid URL".to_string())?;
@@ -135,15 +266,17 @@ pub async fn map_site(
 
     let root = format!("{origin}/robots.txt");
     let mut queue: Vec<(String, u8, UrlSource)> = Vec::new();
-    match body(reader, &root).await {
-        Ok(text) => {
-            let robots = Robots::parse(&text, crate::crawl::PRODUCT);
-            for sitemap in robots.sitemaps().iter().take(MAX_SITEMAPS) {
-                queue.push((sitemap.clone(), 1, UrlSource::RobotsSitemap));
+    if options.sitemap != "skip" {
+        match body(reader, &root).await {
+            Ok(text) => {
+                let robots = Robots::parse(&text, crate::crawl::PRODUCT);
+                for sitemap in robots.sitemaps().iter().take(MAX_SITEMAPS) {
+                    queue.push((sitemap.clone(), 1, UrlSource::RobotsSitemap));
+                }
             }
+            // A missing robots.txt is not an error: the seed links still work.
+            Err(error) => errors.push(format!("robots.txt: {error}")),
         }
-        // A missing robots.txt is not an error: the seed links still work.
-        Err(error) => errors.push(format!("robots.txt: {error}")),
     }
 
     let started = std::time::Instant::now();
@@ -181,7 +314,7 @@ pub async fn map_site(
                     if urls.len() >= limit {
                         break;
                     }
-                    if !same_origin(&seed_url, &entry.url) {
+                    if !options.accepts(&seed_url, &entry.url) {
                         continue;
                     }
                     if seen.insert(entry.url.clone()) {
@@ -198,13 +331,9 @@ pub async fn map_site(
         }
     }
 
-    // No sitemap produced anything: read the links the seed page offers. A
-    // failure here used to vanish, so a caller saw an empty map with no
-    // reason; the reason now lands in the same list as the sitemap errors.
-    // Redirects matter: the page's links belong to the address that served
-    // it, so they resolve against the final URL — while the map itself
-    // still only lists URLs on the requested seed's origin.
-    let seed_body = if include_seed_links && urls.is_empty() && std::time::Instant::now() < deadline
+    let seed_body = if options.sitemap != "only"
+        && options.links.unwrap_or(urls.is_empty())
+        && std::time::Instant::now() < deadline
     {
         match body_resolved(reader, seed, &crate::fetch::AcceptLanguage::default()).await {
             Ok(resolved) => Some(resolved),
@@ -228,7 +357,7 @@ pub async fn map_site(
             .chain(page_links(&document, &base))
             .take(MAX_SEED_LINKS)
             .filter_map(|link| crate::crawl::normalize_url(&link))
-            .filter(|link| same_origin(&seed_url, link))
+            .filter(|link| options.accepts(&seed_url, link))
         {
             if urls.len() >= limit {
                 break;
@@ -249,6 +378,7 @@ pub async fn map_site(
         seed: crate::crawl::normalize_url(seed).unwrap_or_else(|| seed.to_string()),
         origin,
         used_sitemap,
+        fallback_used: false,
         truncated,
         urls,
         errors,
@@ -617,6 +747,24 @@ mod tests {
             "not a url",
         ] {
             assert!(!same_origin(&seed, candidate), "{candidate}");
+        }
+    }
+
+    #[test]
+    fn map_subdomains_require_matching_domain_suffix_scheme_and_port() {
+        let base = reqwest::Url::parse("https://example.org/").unwrap();
+        let options = Discovery {
+            include_subdomains: true,
+            ..Default::default()
+        };
+        assert!(options.accepts(&base, "https://docs.example.org/a"));
+        for url in [
+            "https://otherexample.org/",
+            "http://docs.example.org/",
+            "https://docs.example.org:81/",
+            "https://example.org.evil.test/",
+        ] {
+            assert!(!options.accepts(&base, url), "{url}");
         }
     }
 
