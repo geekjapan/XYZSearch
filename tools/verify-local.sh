@@ -18,6 +18,7 @@ python3 tools/test_access.py "$binary"
 python3 tools/test_v2.py "$binary"
 python3 tools/test_monitor.py "$binary"
 python3 tools/test_documents.py "$binary"
+python3 tools/test_documents.py "$binary" --missing-python
 if command -v tesseract >/dev/null && tesseract --list-langs 2>/dev/null | grep -qx eng; then
   python3 tools/test_documents.py "$binary" --ocr
 fi

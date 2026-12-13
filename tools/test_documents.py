@@ -77,13 +77,18 @@ def parse(content=None, fail=False, **args):
 
 with tempfile.TemporaryDirectory() as root, subprocess.Popen(
         [Path(sys.argv[1]).resolve(), "mcp", "--profile", "clean", "--tools", "full"],
-        cwd=root, env=dict(os.environ, XYZ_ALLOW_FETCH="1", XYZ_JOB_DIR=root),
+        cwd=root, env=dict(os.environ, XYZ_ALLOW_FETCH="1", XYZ_JOB_DIR=root,
+                           PATH=root if "--missing-python" in sys.argv else os.environ["PATH"]),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
     try:
         rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
                                clientInfo=dict(name="documents", version="1")), 1)
         rpc("notifications/initialized", {})
         doc = office({"word/document.xml": "<document><p><r><t>日本語</t></r></p></document>"})
+        if "--missing-python" in sys.argv:
+            parse(doc, fail=True)
+            print("Missing document reader refused")
+            sys.exit(0)
         assert parse(doc)["markdown"] == "日本語"
         sheet = office({"xl/sharedStrings.xml": "<sst><si><t>Title</t></si></sst>",
                         "xl/worksheets/sheet1.xml": '<s><row><c t="s"><v>0</v></c><c><v>45</v></c></row></s>'})
