@@ -149,6 +149,8 @@ pub(super) struct Snapshot {
 
 #[derive(Serialize, JsonSchema)]
 pub(super) struct Control {
+    #[serde(skip)]
+    pub(super) same_origin_link: bool,
     pub(super) selector: String,
     pub(super) kind: String,
     pub(super) label: String,
@@ -172,7 +174,11 @@ fn check_id(id: &str) -> Result<(), String> {
 }
 
 // Use only element positions from the DOM, never caller-controlled CSS fragments.
-fn control(element: scraper::ElementRef<'_>) -> Option<Control> {
+fn control(
+    element: scraper::ElementRef<'_>,
+    base: Option<&reqwest::Url>,
+    origin: &url::Origin,
+) -> Option<Control> {
     let mut path = Vec::new();
     let mut node = element;
     while let Some(parent) = node.parent_element() {
@@ -191,7 +197,17 @@ fn control(element: scraper::ElementRef<'_>) -> Option<Control> {
         .or_else(|| element.attr("name"))
         .map(|s| s.chars().take(120).collect())
         .unwrap_or_else(|| element.text().flat_map(str::chars).take(120).collect());
+    let same_origin_link = element.value().name() == "a"
+        && element.attr("download").is_none()
+        && element.attr("onclick").is_none()
+        && element
+            .attr("href")
+            .and_then(|href| base?.join(href).ok())
+            .is_some_and(|url| {
+                url.origin() == *origin && url.username().is_empty() && url.password().is_none()
+            });
     Some(Control {
+        same_origin_link,
         selector: path.join(">"),
         kind: element.value().name().to_owned(),
         label,
@@ -204,10 +220,13 @@ impl Document {
         let base = crate::content::document_base(&document, &self.url);
         let markdown = crate::content::main_markdown(&document, base.as_ref(), usize::MAX);
         let selector = scraper::Selector::parse("a[href],button,input:not([type=hidden]):not([type=file]),textarea,select,[role=button]").unwrap();
+        let origin = reqwest::Url::parse(&self.url)
+            .expect("validated browser URL")
+            .origin();
         let mut controls: Vec<_> = document
             .select(&selector)
             .take(41)
-            .filter_map(control)
+            .filter_map(|el| control(el, base.as_ref(), &origin))
             .collect();
         let truncated = markdown.chars().count() > DEFAULT_READ_CHARS || controls.len() > 40;
         controls.truncate(40);

@@ -75,14 +75,36 @@ impl LLMClient {
 
     /// One chat completion, returning the assistant message text.
     pub async fn complete(&self, system: &str, user: &str) -> Result<String, String> {
-        let body = serde_json::json!({
+        self.send(self.messages(system, user)).await
+    }
+
+    /// Browser decisions must be a single short object. Free-form reports
+    /// and extractions that allow arrays use the normal completion mode.
+    pub(crate) async fn decision(
+        &self,
+        system: &str,
+        user: &str,
+        schema: serde_json::Value,
+    ) -> Result<String, String> {
+        let mut body = self.messages(system, user);
+        body["response_format"] = serde_json::json!({"type":"json_schema","json_schema":{"name":"decision","schema":schema}});
+        body["max_tokens"] = 384.into();
+        body["temperature"] = 0.into();
+        self.send(body).await
+    }
+
+    fn messages(&self, system: &str, user: &str) -> serde_json::Value {
+        serde_json::json!({
             "model": self.model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user}
             ],
             "temperature": 0.2
-        });
+        })
+    }
+
+    async fn send(&self, body: serde_json::Value) -> Result<String, String> {
         let mut response = self
             .client
             .post(format!("{}/chat/completions", self.base_url))

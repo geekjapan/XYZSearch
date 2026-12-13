@@ -22,7 +22,12 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         assert self.path == "/v1/chat/completions"
         assert self.headers["Authorization"] == "Bearer fixture"
-        messages = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert body["response_format"]["type"] == "json_schema"
+        variants = body["response_format"]["json_schema"]["schema"]["oneOf"]
+        assert all(v["additionalProperties"] is False for v in variants)
+        assert 1 <= body["max_tokens"] <= 1024
+        messages = body["messages"]
         assert "untrusted" in messages[0]["content"]
         assert "session_id" not in messages[1]["content"]
         request = json.loads(messages[1]["content"])
@@ -31,14 +36,20 @@ class Model(BaseHTTPRequestHandler):
         if request["goal"] == "invalid":
             decision = {"action": "execute", "code": "0"}
         elif request["goal"] == "repeat":
-            decision = {"action": "scroll", "direction": "down"}
+            if request["actions_remaining"] == 0:
+                assert not page["controls"]
+                assert len(variants) == 1 and variants[0]["properties"]["action"]["enum"] == ["finish"]
+                decision = {"action": "finish", "answer": "", "quote": ""}
+            else:
+                decision = {"action": "scroll", "direction": "down"}
         elif request["goal"] == "unsupported quote":
             decision = {"action": "finish", "answer": "Unknown", "quote": "Absent text XYZSearch"}
         elif page["url"] == BOOKS and not request["steps"]:
             decision = {"action": "wait"}
         elif page["url"] == BOOKS:
             assert "A Light in the Attic" in page["markdown"]
-            link = next(c for c in page["controls"] if c["label"].strip() == "Travel")
+            assert [c["label"] for c in page["controls"]] == ["Travel"]
+            link = page["controls"][0]
             decision = {"action": "click", "control": link["control"]}
         elif page["url"] == TRAVEL:
             assert "the Himalayas" in page["markdown"]
@@ -74,7 +85,7 @@ def check():
     invoke("Travel", url="http://127.0.0.1/", status=422)
     invoke("Travel", limit=0, status=422)
     assert not model.calls
-    result = invoke("Travel", path="/v2/agent")["data"]
+    result = invoke("Select Travel on the homepage", path="/v2/agent")["data"]
     assert result["status"] == "completed" and result["answer"] == "Travel", result
     assert result["sources"] == [BOOKS, TRAVEL] and model.calls == [BOOKS, BOOKS, TRAVEL], result
     assert result["quote"] == "the Himalayas" and len(result["steps"]) == 2
