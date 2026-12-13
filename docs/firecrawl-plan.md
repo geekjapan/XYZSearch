@@ -59,7 +59,7 @@ scrape_page で操作列を適用した後のページを取得し、一時セ�
 
 画像PDFをOCRで読み、Word、Excel、PowerPoint文書からテキストと構造を抽出する。 対象は `src/mcp, deploy`。
 
-- [ ] 固定文書で読取結果、破損文書とサイズ制限、未設定時の挙動を確認する。
+- [x] 固定文書で読取結果、破損文書とサイズ制限、未設定時の挙動を確認する。
 
 ### P2 [#28](https://github.com/geekjapan/XYZSearch/issues/28) ブラウザ操作を含む自律型Agent
 

@@ -1057,18 +1057,56 @@ impl PageReader {
         crate::robots::Robots::from_response(status, &String::from_utf8_lossy(&body), "rustxng")
     }
 
-    /// `markup` widens the accepted media types for [`Self::raw`]: XML
-    /// documents (sitemaps) and untyped `octet-stream` bodies, which are
-    /// sniffed for the PDF magic below like any other response.
-    async fn fetch(
+    pub(crate) async fn document_bytes(&self, target: &str) -> Result<(String, Vec<u8>), String> {
+        let url = reqwest::Url::parse(target).map_err(|_| "invalid document URL")?;
+        if self.proxy_blocked || !url.username().is_empty() || url.password().is_some() {
+            return Err("document requires a direct public URL".into());
+        }
+        let (mut response, _, _) = self
+            .open_page(
+                url,
+                &AcceptLanguage::default(),
+                None,
+                &ConditionalHeaders::NONE,
+                false,
+            )
+            .await?;
+        if !response.status().is_success() {
+            return Err(format!("document answered {}", response.status()));
+        }
+        let source = response.url().to_string();
+        Ok((source, self.read_limited(&mut response).await?))
+    }
+
+    async fn read_limited(&self, response: &mut reqwest::Response) -> Result<Vec<u8>, String> {
+        // Read at most the configured decoded bytes, whatever Content-Length says.
+        let max_bytes = self.max_body_bytes;
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("the page could not be read: {error}"))?
+        {
+            let room = max_bytes.saturating_sub(body.len());
+            if chunk.len() > room {
+                return Err(format!(
+                    "page exceeds the {} decoded body limit",
+                    body_limit_label(max_bytes)
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
+    async fn open_page(
         &self,
         mut url: reqwest::Url,
         language: &AcceptLanguage,
-        markup: bool,
         origin: Option<&reqwest::Url>,
         conditional: &ConditionalHeaders,
         mut probe: bool,
-    ) -> Result<(PageBody, u16), String> {
+    ) -> Result<(reqwest::Response, u16, bool), String> {
         let mut redirects: u16 = 0;
         // One politeness retry when a site asks for it: a 429/503 carrying a
         // Retry-After gets one bounded wait, never an open-ended loop.
@@ -1080,7 +1118,7 @@ impl PageReader {
             return Err("the page could not be fetched: redirect to a non-public address".into());
         }
         let first_origin = url.origin();
-        let mut response = loop {
+        let response = loop {
             if !is_fetchable(&url) {
                 return Err(
                     "the page could not be fetched: redirect to a non-public address".into(),
@@ -1165,12 +1203,31 @@ impl PageReader {
             }
             break received;
         };
+        Ok((response, redirects, probe))
+    }
+
+    /// `markup` widens the accepted media types for [`Self::raw`]: XML
+    /// documents (sitemaps) and untyped `octet-stream` bodies, which are
+    /// sniffed for the PDF magic below like any other response.
+    async fn fetch(
+        &self,
+        url: reqwest::Url,
+        language: &AcceptLanguage,
+        markup: bool,
+        origin: Option<&reqwest::Url>,
+        conditional: &ConditionalHeaders,
+        probe: bool,
+    ) -> Result<(PageBody, u16), String> {
+        let first_origin = url.origin();
+        let (mut response, redirects, probe) = self
+            .open_page(url, language, origin, conditional, probe)
+            .await?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
             // A 304 is only a valid answer to the conditional request this
             // loop actually sent: an unconditional fetch, or a redirect
             // hop whose validators were stripped at the origin change,
             // must not take a foreign 304 as proof of freshness.
-            if conditional.is_unconditional() || url.origin() != first_origin {
+            if conditional.is_unconditional() || response.url().origin() != first_origin {
                 return Err("the page answered not-modified without being asked for it".into());
             }
             let take = |name: reqwest::header::HeaderName| {
@@ -1255,23 +1312,7 @@ impl PageReader {
                 .collect();
             (!values.is_empty()).then(|| values.join(", "))
         };
-        // Read at most the configured decoded bytes, whatever Content-Length says.
-        let max_bytes = self.max_body_bytes;
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| format!("the page could not be read: {error}"))?
-        {
-            let room = max_bytes.saturating_sub(body.len());
-            if chunk.len() > room {
-                return Err(format!(
-                    "page exceeds the {} decoded body limit",
-                    body_limit_label(max_bytes)
-                ));
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = self.read_limited(&mut response).await?;
         if body.starts_with(b"%PDF-") {
             Ok((
                 PageBody::Pdf {

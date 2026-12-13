@@ -9,7 +9,7 @@ RUN --mount=type=cache,target=/app/target \
     && mkdir /out && cp target/release/xyzsearch target/release/rustxng-index target/release/rustxng-wikidump /out/
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl bzip2 python3 poppler-utils poppler-data mecab mecab-ipadic-utf8 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl bzip2 python3 poppler-utils poppler-data tesseract-ocr tesseract-ocr-eng tesseract-ocr-jpn mecab mecab-ipadic-utf8 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home xyzsearch \
     && install -d -o xyzsearch /data

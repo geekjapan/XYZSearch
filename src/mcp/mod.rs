@@ -29,6 +29,7 @@ mod agent;
 mod benchmark;
 mod browser;
 mod budget;
+mod document;
 mod extraction;
 mod firecrawl;
 pub mod jobs;

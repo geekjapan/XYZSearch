@@ -158,6 +158,7 @@ impl McpServer {
         let mut router = Self::tool_router()
             + Self::agent_router()
             + Self::browser_router()
+            + Self::document_router()
             + Self::monitor_router()
             + Self::job_router()
             + Self::theme_router()
@@ -198,6 +199,7 @@ impl McpServer {
                                 | "get_site_graph"
                                 | "refresh_page"
                                 | "read_pdf"
+                                | "parse_document"
                                 | "get_screenshot"
                                 | "browser_create"
                                 | "interact"
