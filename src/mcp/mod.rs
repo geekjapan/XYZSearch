@@ -29,6 +29,7 @@ mod agent;
 mod benchmark;
 mod budget;
 mod extraction;
+mod firecrawl;
 pub mod jobs;
 mod media;
 mod recent;
@@ -283,6 +284,7 @@ pub struct ScrapePageOutput {
 #[derive(Clone)]
 pub struct McpServer {
     searcher: Arc<Searcher>,
+    firecrawl: Option<firecrawl::Endpoint>,
     /// URLs returned by recent searches, oldest first.
     seen: Arc<Mutex<VecDeque<String>>>,
     pages: crate::fetch::PageReader,
@@ -316,6 +318,7 @@ impl McpServer {
         );
         Ok(Self {
             searcher,
+            firecrawl: firecrawl::Endpoint::configured(),
             seen: Arc::new(Mutex::new(VecDeque::new())),
             pages,
             owner: String::new(),
