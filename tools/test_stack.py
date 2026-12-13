@@ -7,6 +7,7 @@ import os
 from time import perf_counter, sleep
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, ProxyHandler
+from mcp_http import mcp_client
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--port", type=int, default=8080)
@@ -35,44 +36,6 @@ def request(path, payload=None, *, tools=False, service=origin):
         return json.load(response)
 
 
-def mcp_client():
-    headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json",
-               "MCP-Protocol-Version": "2025-06-18",
-               "Authorization": "Bearer " + os.environ["XYZ_MCP_TOKEN"]}
-
-    def send(method, params):
-        body = dict(jsonrpc="2.0", method=method, params=params)
-        if not method.startswith("notifications/"):
-            body["id"] = 1
-        req = Request(origin + "/mcp", json.dumps(body).encode(), headers)
-        with opener.open(req, timeout=180) as response:
-            if response.status == 202:
-                return
-            if method == "initialize":
-                headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
-            for line in response:
-                text = line.decode().removeprefix("data: ").strip()
-                if text.startswith("{"):
-                    reply = json.loads(text)
-                    if "id" in reply:
-                        assert "result" in reply, reply
-                        return reply["result"]
-        raise RuntimeError("Missing MCP response")
-
-    send("initialize", dict(protocolVersion="2025-06-18", capabilities={},
-                            clientInfo={"name":"xyzsearch-check", "version":"1"}))
-    send("notifications/initialized", {})
-    names = {t["name"] for t in send("tools/list", {})["tools"]}
-    assert {"search","crawl_site","deep_research","read_page","extract_rows"} <= names
-
-    def call(name, **arguments):
-        reply = send("tools/call", dict(name=name, arguments=arguments))
-        assert not reply.get("isError"), reply
-        return reply["structuredContent"]
-
-    return call
-
-
 def query(i):
     return ("検索" if i % 2 == 0 else "retrieval") + f" topic{i}"
 
@@ -94,7 +57,7 @@ with ThreadPoolExecutor(max_workers=5) as pool:
 print(f"100 requests, concurrency 5, p50 {samples[49]:.2f} ms p95 {samples[94]:.2f} ms", flush=True)
 assert samples[94] < 500
 if args.firecrawl or args.extract or args.vectors or args.report:
-    call = mcp_client()
+    call = mcp_client(origin, os.environ["XYZ_MCP_TOKEN"])
     url = "https://quotes.toscrape.com/js/"
 if args.firecrawl:
     target = query(7)

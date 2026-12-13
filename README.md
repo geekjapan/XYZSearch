@@ -160,6 +160,8 @@ curl "$XYZ_SERVER_URL/api/v1/tools/search" \
 
 リクエストごとに新しいセッションを使います。過去の検索結果を引き継ぐにはMCP接続を維持するか、一括ツールを使用します。非同期ジョブは同じトークンで取得できます。
 
+[利用シナリオ別の試験結果と再実行手順](docs/scenarios.md)に、日英検索、ブラウザ操作、v2、文書解析、実モデルの回答と引用の確認方法をまとめています。
+
 一連の検証は `tools/verify-local.sh` から実行できます。追加オプションは負荷試験の `LOAD_TEST=1`、抽出ワーカーの依存を導入したPythonの `EXTRACT_PYTHON`、Compose v2の `COMPOSE_BIN` です。
 
 ブラウザ試験を含めるには Playwright for Python と Chromium をインストールした環境の Python を `BROWSER_PYTHON` に指定します。`tools/test_browser.py` は実際の検索画面とテーマ保存を操作し、ローカルの模擬 Firecrawl エンドポイントで Chromium が生成した本文を検証します。復元試験には curl と bzip2 が必要です。
