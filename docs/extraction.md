@@ -81,7 +81,7 @@ Validation checks the shape and types of values. It cannot verify the facts.
 - Supply one to five URLs from search results in the same MCP session, or
   enable direct access. Every URL uses the normal public-page reader.
   If any page fails, no pages are sent to the model.
-- Each page supplies up to 8,000 Markdown characters. The prompt limit is
+- Each page supplies the URL, up to 512 title characters and up to 8,000 Markdown characters. The prompt limit is
   4,096 UTF-8 bytes, the schema limit is 16 KiB and the model output limit
   is 64 KiB. The research deadline applies to the whole request.
 - Local schema references such as `#/$defs/book` are allowed. External

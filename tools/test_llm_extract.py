@@ -24,6 +24,7 @@ class Chat(BaseHTTPRequestHandler):
         assert body["schema"] == SCHEMA
         pages = body["pages"]
         assert [page["url"] for page in pages] == URLS
+        assert "Books to Scrape" in pages[0]["title"] and "Quotes to Scrape" in pages[1]["title"]
         assert "A Light in the Attic" in pages[0]["markdown"]
         assert "Albert Einstein" in pages[1]["markdown"]
         self.server.calls += 1

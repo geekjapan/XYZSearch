@@ -176,7 +176,8 @@ impl LlmRequest {
                 .filter(|text| !text.trim().is_empty())
                 .ok_or("No text to extract")?;
             truncated |= page.truncated;
-            pages.push(json!({"url":page.url,"markdown":markdown}));
+            let title = page.title.map(|t| t.chars().take(512).collect::<String>());
+            pages.push(json!({"url":page.url,"title":title,"markdown":markdown}));
             sources.push(page.url);
         }
         let request = json!({"prompt":self.prompt, "schema":self.schema, "pages":pages});
