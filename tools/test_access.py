@@ -88,7 +88,17 @@ tools=["list_jobs","get_job_status","get_capabilities"]
             assert not call("get_capabilities")["structuredContent"]["direct_fetch"]
             assert len(call("list_jobs")["structuredContent"]["jobs"])==int(name=="author")
             assert bool(call("get_job_status",job_id=jid).get("isError"))==(name=="reader")
-        print("per-agent HTTP MCP isolation OK")
+        def cli(token, tool, args):
+            return subprocess.run([binary,"call",tool,json.dumps(args)], env=dict(os.environ,
+                XYZ_SERVER_URL=addr,XYZ_MCP_TOKEN=token),text=True,capture_output=True,timeout=10)
+        caps=cli("reader-key","get_capabilities",{})
+        assert caps.returncode==0, caps.stderr
+        assert sorted(json.loads(caps.stdout)["tools"])==["get_capabilities","get_job_status","list_jobs","search"]
+        assert cli("reader-key","get_job_status",{"job_id":jid}).returncode!=0
+        assert cli("author-key","get_job_status",{"job_id":jid}).returncode==0
+        assert cli("reader-key","crawl_site",{"url":"https://example.org"}).returncode!=0
+        assert cli("invalid","get_capabilities",{}).returncode!=0
+        print("per-agent HTTP MCP and CLI/REST isolation OK")
     finally:
         proc.terminate()
         proc.wait(timeout=10)

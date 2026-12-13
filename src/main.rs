@@ -15,6 +15,7 @@ const HELP: &str = "XYZSearch - local-first search and crawling for agents
 
 USAGE:
     xyzsearch serve [OPTIONS]
+    xyzsearch call TOOL [JSON]      Use XYZ_SERVER_URL and XYZ_MCP_TOKEN
     rustxng --check-engines [--profile NAME] [--query TEXT] [--timeout SECS] [--json]
     xyzsearch mcp [--tools essential|full] [--profile NAME] [--config FILE]
                                    Serve MCP tools on stdin/stdout
@@ -158,6 +159,15 @@ fn parse_args() -> Result<Option<Args>, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("call") {
+        return match call_tool().await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let args = match parse_args() {
         Ok(Some(args)) => args,
         Ok(None) => return ExitCode::SUCCESS,
@@ -614,4 +624,43 @@ mod tests {
         assert!(profile_notice(Profile::Standard).is_none());
         assert!(profile_notice(Profile::Clean).is_none());
     }
+}
+
+async fn call_tool() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(2);
+    let name = args.next().ok_or("expected a tool name")?;
+    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || name.is_empty() {
+        return Err("invalid tool name".into());
+    }
+    let arguments = args.next().unwrap_or_else(|| "{}".into());
+    if args.next().is_some() {
+        return Err("expected one JSON object".into());
+    }
+    let data: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&arguments)?;
+    let base = std::env::var("XYZ_SERVER_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into());
+    let url = url::Url::parse(&base)?.join(&format!("/api/v1/tools/{name}"))?;
+    if url.scheme() != "https"
+        && !(url.scheme() == "http"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+    {
+        return Err("use https or a loopback server".into());
+    }
+    let token =
+        std::env::var("XYZ_MCP_TOKEN").map_err(|_| "set XYZ_MCP_TOKEN for the target server")?;
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(180))
+        .build()?
+        .post(url)
+        .bearer_auth(token)
+        .json(&data)
+        .send()
+        .await?;
+    let status = response.status();
+    let body = response.text().await?;
+    if !status.is_success() {
+        return Err(format!("{status} {body}").into());
+    }
+    println!("{body}");
+    Ok(())
 }

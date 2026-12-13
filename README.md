@@ -101,3 +101,22 @@ index = false
 - [ローカル検索結果の再順位付け](docs/ranking.md)
 - [Ollama と Qdrant による意味検索](docs/vectors.md)
 - エージェント分離のテストは `python3 tools/test_access.py target/debug/xyzsearch` です。
+
+## REST・CLI からのツール実行
+
+サーバーに `mcp.auth_token` またはエージェント別のトークンを設定した上で、同じツールを HTTP POST と CLI から実行できます。CLI は起動中のサーバーに接続します。以下の例はポート8080を指定して起動した場合です。
+
+```sh
+export XYZ_SERVER_URL=http://127.0.0.1:8080
+read -rs XYZ_MCP_TOKEN
+export XYZ_MCP_TOKEN
+xyzsearch call get_capabilities
+xyzsearch call search '{"query":"情報検索","mode":"local"}'
+curl "$XYZ_SERVER_URL/api/v1/tools/search" \
+  -H "Authorization: Bearer $XYZ_MCP_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"query":"情報検索","mode":"local"}'
+```
+
+リクエストごとに新しいセッションを使います。過去の検索結果を引き継ぐにはMCP接続を維持するか、一括ツールを使用します。非同期ジョブは同じトークンで取得できます。
+
+一連の検証は `tools/verify-local.sh` から実行できます。追加オプションは負荷試験の `LOAD_TEST=1`、抽出ワーカーの依存を導入したPythonの `EXTRACT_PYTHON`、Compose v2の `COMPOSE_BIN` です。
