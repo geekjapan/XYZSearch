@@ -12,17 +12,30 @@ class Extraction(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         server = Server(("127.0.0.1", 0), Handler)
-        cls.url = f"http://127.0.0.1:{server.server_port}/extract"
+        cls.url = f"http://127.0.0.1:{server.server_port}"
         process = get_context("fork").Process(target=server.serve_forever, daemon=True)
         process.start()
         cls.addClassCleanup(server.server_close)
         cls.addClassCleanup(process.join)
         cls.addClassCleanup(process.terminate)
 
-    def extract(self, **args):
-        request = Request(self.url, json.dumps(args).encode(), {"Content-Type": "application/json"})
+    def extract(self, path="/extract", **args):
+        request = Request(self.url + path, json.dumps(args).encode(),
+                          {"Content-Type": "application/json"})
         with urlopen(request, timeout=10) as response:
             return json.load(response)
+
+    def test_validate_arbitrary_nested_output_and_preflight_schema(self):
+        schema = {"type": "array", "items": {"$ref": "#/$defs/book"},
+                  "$defs": {"book": {"type": "object", "required": ["price"],
+                                     "properties": {"price": {"type": "number"}}}}}
+        self.assertTrue(self.extract("/validate", schema=schema)["valid"])
+        for value, valid in [([{"price": 2.5}], True), ([{"price": "2.5"}], False), (None, False)]:
+            self.assertEqual(self.extract("/validate", schema=schema, data=value)["valid"], valid)
+        for schema in [{"type": "typo"}, {"items": {"$ref": "https://example.invalid/book"}}]:
+            with self.assertRaises(HTTPError) as error:
+                self.extract("/validate", schema=schema)
+            self.assertEqual(error.exception.code, 400)
 
     def test_table_after_dom_change_and_missing_cell(self):
         for cell in ["Tea", "<span>Tea</span>"]:

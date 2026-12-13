@@ -47,7 +47,7 @@ scrape_page で操作列を適用した後のページを取得し、一時セ�
 
 取得した本文と依頼文から任意の構造を抽出し、指定したJSON Schemaで検証して出典と返す。 対象は `src/mcp, src/deep_research.rs`。
 
-- [ ] ローカル互換LLMの正常・不正出力、設定なし、取得権限を確認する。
+- [x] ローカル互換LLMの正常・不正出力、設定なし、取得権限を確認する。
 
 ### P1 [#26](https://github.com/geekjapan/XYZSearch/issues/26) Change Tracking・Monitor・Webhook
 

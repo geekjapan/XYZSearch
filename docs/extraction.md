@@ -37,6 +37,57 @@ The worker returns the first 50 matches and sets `truncated` when more exist.
 Requests exceeding 20 fields, 2 MB HTML, 16 KiB schema or 120,000 response
 bytes fail. The worker allows two simultaneous requests and eight seconds each.
 
+## Extract across pages using a configured LLM
+
+MCP `extract_llm` sends the prompt, schema, final URLs and extracted Markdown
+to the configured research model. Choose a trusted endpoint. To keep extraction
+local, use the Compose extractor and a model already installed in Ollama.
+
+```sh
+XYZ_ALLOW_FETCH=1 XYZ_EXTRACTOR_URL=http://extractor:8090 XYZ_LLM_MODEL=qwen3:4b \
+  docker compose --profile extraction --profile ai up -d --build xyzsearch extractor ollama
+```
+
+Outside Compose, run the worker as described below and configure the
+`[research]` section in the server TOML. Set `enabled = true`, `base_url`,
+`api_key` and `model` for an OpenAI-compatible chat endpoint. A local endpoint
+that ignores credentials can use `api_key = "local"`.
+
+Pass the same arguments to MCP or the authenticated
+`POST /api/v1/tools/extract_llm` endpoint.
+
+```json
+{
+  "urls": ["https://books.toscrape.com/"],
+  "prompt": "Return the first three book titles and prices in GBP.",
+  "schema": {
+    "type": "array",
+    "minItems": 3,
+    "maxItems": 3,
+    "items": {
+      "type": "object",
+      "required": ["title", "price"],
+      "properties": {"title": {"type": "string"}, "price": {"type": "number"}}
+    }
+  }
+}
+```
+
+The answer contains `data` validated against JSON Schema draft 2020-12,
+`sources` copied from the final fetched URLs in input order and `truncated`
+when the model saw a shortened page. Compare important facts with the sources.
+Validation checks the shape and types of values. It cannot verify the facts.
+
+- Supply one to five URLs from search results in the same MCP session, or
+  enable direct access. Every URL uses the normal public-page reader.
+  If any page fails, no pages are sent to the model.
+- Each page supplies up to 8,000 Markdown characters. The prompt limit is
+  4,096 UTF-8 bytes, the schema limit is 16 KiB and the model output limit
+  is 64 KiB. The research deadline applies to the whole request.
+- Local schema references such as `#/$defs/book` are allowed. External
+  references, invalid schemas, malformed JSON and invalid results fail
+  the request. The worker checks the schema before any page is fetched.
+
 ## Reproduce the worker HTTP tests on Linux
 
 ```sh
@@ -46,7 +97,7 @@ python3.12 -m venv /tmp/xyz-extractor
 /tmp/xyz-extractor/bin/python -m unittest -v
 ```
 
-Four tests passed on Python 3.12. Nested markup preserved the CSS table values.
+The Python 3.12 tests also cover nested array and object schemas. Nested markup preserved the CSS table values.
 The second row retained its position with a null price and failed validation.
 XPath retained an empty first list item, extracted Japanese text in the second
 and flagged truncation at 50. Invalid schemas and remote references returned
@@ -58,3 +109,8 @@ To run outside Compose, start the same interpreter with `worker.py` and set
 With `XYZ_ALLOW_FETCH` unset, the Rust test
 `cargo test --lib extract_rows_checks_session_before_using_worker` passed.
 The MCP handler rejected an unseen URL before contacting either service.
+
+To check MCP end to end, keep the local worker running on port 8090 and
+run `python3 tools/test_llm_extract.py target/debug/xyzsearch` from the
+repository root. It reads two public sample pages and starts a local chat
+fixture. No production model or external API key is required.

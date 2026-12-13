@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Parse a supplied HTML snapshot. No browser or URL fetcher is used."""
+"""Extract rows or validate JSON. No browser or URL fetcher is used."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -16,13 +16,36 @@ from scrapling import Selector
 import soupsieve
 
 
+def schema_validator(schema):
+    if not isinstance(schema, dict) or len(json.dumps(schema, ensure_ascii=False).encode()) > 16_384:
+        raise ValueError
+    Draft202012Validator.check_schema(schema)
+    # Preflight every branch, even if the model will not select it.
+    pending = [schema]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in ("$ref", "$dynamicRef", "$recursiveRef") and isinstance(value, str):
+                    if not value.startswith("#"):
+                        raise ValueError
+                pending.append(value)
+        elif isinstance(node, list):
+            pending.extend(node)
+    return Draft202012Validator(schema, registry=Registry())
+
+
+def validate(schema, data=...):
+    validator = schema_validator(schema)
+    return {"valid": data is ... or validator.is_valid(data)}
+
+
 def extract(html, syntax, selector, fields, schema):
     if not (1 <= len(fields) <= 20 and 1 <= len(selector) <= 512):
         raise ValueError
-    if len(html.encode()) > 2_000_000 or len(json.dumps(schema)) > 16384:
+    if len(html.encode()) > 2_000_000:
         raise ValueError
-    Draft202012Validator.check_schema(schema)
-    validator = Draft202012Validator(schema, registry=Registry())
+    validator = schema_validator(schema)
     document = Selector(html)
     if syntax == "css":
         elements = document.css(selector)
@@ -70,13 +93,15 @@ class Server(ForkingMixIn, HTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path != "/extract":
+        operation = {"/extract": extract, "/validate": validate}.get(self.path)
+        if not operation:
             return self.send_error(404)
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 4_500_000:
+            limit = 100_000 if operation is validate else 4_500_000
+            if not 0 < length <= limit:
                 return self.send_error(413)
-            result = extract(**json.loads(self.rfile.read(length)))
+            result = operation(**json.loads(self.rfile.read(length)))
             body = json.dumps(result, ensure_ascii=False).encode()
         except OverflowError:
             return self.send_error(413)
