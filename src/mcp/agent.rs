@@ -159,12 +159,14 @@ impl McpServer {
             + Self::theme_router()
             + Self::media_router()
             + Self::extraction_router()
+            + Self::firecrawl_router()
             + Self::recent_router()
             + Self::vector_router();
         for tool in router.list_all() {
             let name = tool.name.as_ref();
             let include = match profile {
                 "full" => true,
+                "crawler" | "research" if name == "search_firecrawl" => false,
                 "essential" => matches!(
                     name,
                     "search"

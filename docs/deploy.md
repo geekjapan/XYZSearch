@@ -47,6 +47,18 @@ FIRECRAWL_URL=https://firecrawl.example.org docker compose up -d --build xyzsear
 
 この方法は XYZSearch のみを起動する。撮影には別途 `capture` を起動するか、撮影対応の既存 Firecrawl を使う場合は `XYZ_SCREENSHOT_URL=` を明示的に空に設定する。既存 Firecrawl 側の検索先は別途、管理ネットワーク内で到達できる XYZSearch のベース URL を `SEARXNG_ENDPOINT` に、`local_index` を `SEARXNG_ENGINES` に設定する。
 
+## エージェントから Firecrawl の検索を指定する
+
+`search_firecrawl` は full または search プロファイルで使える。設定済みの `FIRECRAWL_URL` の `/v2/search` に検索語を送る。必要なら `FIRECRAWL_API_KEY` を設定する。明示的にこのツールを選んだときだけ使うため、通常の `search` の自前検索や外部フォールバックには影響しない。Compose 付属の Firecrawl からの検索先は引き続き `local_index` に限定する。
+
+```sh
+xyzsearch call search_firecrawl '{"query":"Python チュートリアル","limit":5}'
+xyzsearch call search_firecrawl '{"query":"Python tutorial","lang":"en","country":"GB"}'
+xyzsearch call search_firecrawl '{"query":"Rust","auto_locale":false}'
+```
+
+既定では、かなを含む語または漢字2文字以上を含む日英の検索語に `ja` と `JP`、漢字やかなを含まず英字2文字以上の語に `en` と `US` を補う。記号だけの語や「A本」など判定できない語は補完しない。この簡易判定は中国語などを誤判定する場合がある。明示した2文字の言語・国コードを優先し、`auto_locale=false` の場合は指定した項目だけを送る。出力の `lang` と `country` には実際の指定値が入り、未指定なら空文字になる。
+
 ## ローカル AI
 
 ```sh
