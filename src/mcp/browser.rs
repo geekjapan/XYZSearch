@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Only the sandbox keeps browser state. REST creates a new MCP server per
 //! request, so each operation supplies the authenticated owner and opaque ID.
+pub(super) mod facts;
+
 use super::*;
 use scraper::Element;
 use serde_json::{Value, json};
@@ -138,6 +140,8 @@ struct Document {
 
 #[derive(Serialize, JsonSchema)]
 pub(super) struct Snapshot {
+    #[serde(skip)]
+    pub(super) facts: Vec<facts::Fact>,
     pub(super) session_id: String,
     pub(super) url: String,
     pub(super) title: String,
@@ -231,6 +235,7 @@ impl Document {
         let truncated = markdown.chars().count() > DEFAULT_READ_CHARS || controls.len() > 40;
         controls.truncate(40);
         Snapshot {
+            facts: facts::extract(&document),
             session_id: self.id,
             url: self.url,
             title: self.title.chars().take(512).collect(),
@@ -520,6 +525,7 @@ mod tests {
             .structured_content
             .unwrap();
         assert_eq!(created["session_id"], ID);
+        assert!(created.get("facts").is_none());
         assert_eq!(created["controls"][0]["label"], "Save");
         let css = created["controls"][0]["selector"].as_str().unwrap();
         let selector = scraper::Selector::parse(css).unwrap();
