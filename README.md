@@ -12,6 +12,8 @@ export PATH="$PWD/target/debug:$PATH"
 xyzsearch serve --bind 127.0.0.1 --port 8080
 ```
 
+外部データベース用の検索エンジンが不要なら、ビルド時に `--no-default-features` を追加すると軽量版になります。Tantivy の自前索引と MCP は引き続き使えます。
+
 ブラウザで http://127.0.0.1:8080/ を開きます。初期索引は空です。公開URLを1行ずつ書いた seeds.txt から次のように索引を作れます。初回は作成後に検索サーバーを起動します。
 
 ```bash
@@ -96,7 +98,7 @@ index = false
 
 管理者は `/mcp`、この例の利用者は `/agents/researcher/mcp` に各自の Bearer トークンで接続します。全体のプロファイルで有効なツールから、指定したものと get_capabilities が使えます。fetch と index はサーバー側の許可も必要です。ジョブは名前ごとに分かれます。名前を再利用すると旧ジョブも読めるため、別人には別の名前を割り当ててください。list_jobs で直近50件を確認できます。テーマ巡回の開始は管理者専用です。
 
-この制御は MCP 用です。検索インデックスは共有です。Web の検索・取得 API や Firecrawl を含めて複数人で利用する場合は、リバースプロキシで公開パスを限定してください。
+この制御は MCP と `/api/v1/tools/{name}` に適用されます。検索インデックスは共有です。Web の検索・取得 API や Firecrawl を含めて複数人で利用する場合は、リバースプロキシで公開パスを限定してください。
 
 - [ローカル検索結果の再順位付け](docs/ranking.md)
 - [Ollama と Qdrant による意味検索](docs/vectors.md)

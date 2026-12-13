@@ -22,16 +22,23 @@ with tempfile.TemporaryDirectory() as tmp:
     binary = Path(sys.argv[1]).resolve()
     for permitted in ("0", "1"):
         with subprocess.Popen([binary, "mcp", "--profile", "clean", "--tools", "full"],
-                env=dict(os.environ, XYZ_ALLOW_FETCH=permitted, XYZ_JOB_DIR=tmp),
+                env=dict(os.environ, XYZ_ALLOW_FETCH=permitted, XYZ_JOB_DIR=tmp,
+                         XYZ_X_BEARER_TOKEN="", XYZ_REDDIT_TOKEN="", XYZ_YOUTUBE_API_KEY=""),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
             send("initialize", dict(protocolVersion="2025-06-18", capabilities={},
                 clientInfo=dict(name="test",version="1")), 1)
             send("notifications/initialized", {})
             names = {t["name"] for t in send("tools/list", {}, 2)["tools"]}
             print(sorted(names))
-            assert {"search","search_and_read","crawl_site","batch_scrape","get_job_results"} <= names
+            assert {"search","search_maps","search_and_read","crawl_site","batch_scrape","get_job_results"} <= names
             assert call("crawl_site",url="http://127.0.0.1/")["isError"]
             assert call("get_job_results",job_id="../../etc/passwd")["isError"]
             if permitted == "0":
                 assert call("crawl_site",url="https://example.org")["isError"]
+            sources = ["reddit", "youtube", "x"]
+            report = call("research_sources", query="Rust", mode="external",
+                          sources=sources)["structuredContent"]
+            assert report["insufficient_period"] and not report["timeline"]
+            for source in sources:
+                assert report["comparison"][source]["warning"] == "missing_credentials"
             client.stdin.close()

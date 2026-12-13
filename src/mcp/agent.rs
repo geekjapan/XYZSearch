@@ -337,6 +337,19 @@ impl McpServer {
     }
 
     #[tool(
+        description = "Search for places using enabled category engines.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn search_maps(
+        &self,
+        Parameters(args): Parameters<SearchArgs>,
+    ) -> Result<Json<SearchOutput>, String> {
+        let mut args = args;
+        args.categories = vec!["map".into()];
+        self.search(Parameters(args)).await
+    }
+
+    #[tool(
         description = "Search one or more sites specified in include_domains.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]

@@ -1,6 +1,6 @@
 FROM rust:1.95-bookworm AS build
 WORKDIR /app
-COPY Cargo.toml Cargo.lock build.rs settings*.toml ./
+COPY Cargo.toml Cargo.lock build.rs settings.toml settings.clean.toml settings.full.toml ./
 COPY src ./src
 COPY templates ./templates
 COPY static ./static

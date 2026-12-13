@@ -1,0 +1,21 @@
+# Only send files required by the Rust image. Keep .env, private settings,
+# crawl data, credentials and the local build cache out of the context.
+**
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!settings.toml
+!settings.clean.toml
+!settings.full.toml
+!src/
+!src/**
+!templates/
+!templates/**
+!static/
+!static/**
+!LICENSE
+!NOTICE
+!deploy/
+deploy/**
+!deploy/start.py
+!deploy/render.py

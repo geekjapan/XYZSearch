@@ -271,6 +271,20 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/themes", get(list).post(action))
 }
+fn due(hours: u32, age: Option<std::time::Duration>) -> bool {
+    hours > 0 && age.is_none_or(|a| a.as_secs() >= u64::from(hours) * 3600)
+}
+
+#[test]
+fn theme_refresh_respects_the_hourly_interval() {
+    use std::time::Duration;
+    assert!(!due(0, None));
+    assert!(due(1, None));
+    assert!(!due(1, Some(Duration::from_secs(3599))));
+    assert!(due(1, Some(Duration::from_secs(3600))));
+    assert!(!due(2, Some(Duration::from_secs(3600))));
+}
+
 pub fn schedule(s: &AppState) {
     if permission(true).is_err() || s.settings().mcp.auth_token.is_empty() {
         return;
@@ -288,7 +302,7 @@ pub fn schedule(s: &AppState) {
                     .ok()
                     .and_then(|m| m.modified().ok())
                     .and_then(|m| m.elapsed().ok());
-                if age.is_none_or(|a| a.as_secs() >= u64::from(t.interval_hours) * 3600) {
+                if due(t.interval_hours, age) {
                     if let Err(e) = t.run(&server) {
                         tracing::warn!(%e,"scheduled theme crawl failed")
                     }

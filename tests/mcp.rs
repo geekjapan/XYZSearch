@@ -43,6 +43,13 @@ async fn connect() -> Fixture {
 }
 
 async fn connect_with_page(page: String) -> Fixture {
+    connect_with_removal(page, Arc::default()).await
+}
+
+async fn connect_with_removal(
+    page: String,
+    removed: Arc<std::sync::atomic::AtomicBool>,
+) -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let origin = format!("http://example.com:{port}");
@@ -85,7 +92,12 @@ async fn connect_with_page(page: String) -> Fixture {
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("missing");
                     let page = page.replace("{{accept-language}}", language);
-                    async move { ([(header::CONTENT_TYPE, "text/html")], page) }
+                    let status = if removed.load(Ordering::SeqCst) {
+                        axum::http::StatusCode::GONE
+                    } else {
+                        axum::http::StatusCode::OK
+                    };
+                    async move { (status, [(header::CONTENT_TYPE, "text/html")], page) }
                 }),
             )
             .route(
@@ -844,9 +856,11 @@ fn full_profile_job_roundtrip() {
 #[ignore = "run through full_profile_job_roundtrip in a private process"]
 async fn job_worker() {
     assert!(std::env::var_os("XYZ_TEST_WORKER").is_some());
-    let Fixture { client, origin, .. } = connect_with_page(format!(
-        "{PAGE}<a href='/rust-book'>Book</a><a href='/rust-book'>duplicate</a>"
-    ))
+    let removed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let Fixture { client, origin, .. } = connect_with_removal(
+        format!("{PAGE}<a href='/rust-book'>Book</a><a href='/rust-book'>duplicate</a>"),
+        removed.clone(),
+    )
     .await;
     let result = call(
         &client,
@@ -916,5 +930,23 @@ async fn job_worker() {
         structured(&hit)["results"][0]["url"],
         format!("{origin}/rust")
     );
+    removed.store(true, Ordering::SeqCst);
+    let refresh = call(&client, "crawl_theme", json!({"name":"rust"})).await;
+    let refresh_id = &structured(&refresh)["job_id"];
+    assert_ne!(refresh_id, &id);
+    for _ in 0..100 {
+        let p = call(&client, "get_job_status", json!({"job_id":refresh_id})).await;
+        if structured(&p)["processed"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let hit = call(
+        &client,
+        "search_theme",
+        json!({"name":"rust","query":"所有権"}),
+    )
+    .await;
+    assert_eq!(structured(&hit)["results"], json!([]));
     client.cancel().await.unwrap();
 }
