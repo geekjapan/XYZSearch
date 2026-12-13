@@ -33,27 +33,39 @@ class Model(BaseHTTPRequestHandler):
         request = json.loads(messages[1]["content"])
         page = request["page"]
         self.server.calls.append(page["url"])
-        if request["goal"] == "invalid":
+        goal = request["goal"]
+        evidence = page["evidence"]
+        assert "markdown" not in page and len(evidence) <= 12
+        assert sum(len(e["text"]) for e in evidence) <= 2400
+        allowed = variants[0]["properties"]["evidence_id"]["enum"]
+        assert allowed == [e["id"] for e in evidence]
+        finish = {"action": "finish", "evidence_id": allowed[0]}
+        if goal == "invalid":
             decision = {"action": "execute", "code": "0"}
-        elif request["goal"] == "repeat":
+        elif goal in ("repeat", "loop"):
             if request["actions_remaining"] == 0:
                 assert not page["controls"]
-                assert len(variants) == 1 and variants[0]["properties"]["action"]["enum"] == ["finish"]
-                decision = {"action": "finish", "answer": "", "quote": ""}
+                decision = {"action": "abstain"}
             else:
-                decision = {"action": "scroll", "direction": "down"}
-        elif request["goal"] == "unsupported quote":
-            decision = {"action": "finish", "answer": "Unknown", "quote": "Absent text XYZSearch"}
+                decision = {"action": "scroll", "direction": "up" if request["steps"] else "down"}
+        elif goal in ("bad id", "wrong answer", "repair"):
+            if request.get("retry"):
+                assert not page["controls"] and len(evidence) <= 5
+                decision = finish if goal == "repair" else dict(finish, evidence_id=999999)
+            elif goal == "bad id":
+                decision = dict(finish, evidence_id=999999)
+            else:
+                decision = dict(finish, answer="Unrelated text XYZSearch")
         elif page["url"] == BOOKS and not request["steps"]:
             decision = {"action": "wait"}
         elif page["url"] == BOOKS:
-            assert "A Light in the Attic" in page["markdown"]
+            assert any("A Light in the Attic" in e["text"] for e in evidence)
             assert [c["label"] for c in page["controls"]] == ["Travel"]
             link = page["controls"][0]
             decision = {"action": "click", "control": link["control"]}
         elif page["url"] == TRAVEL:
-            assert "the Himalayas" in page["markdown"]
-            decision = {"action": "finish", "answer": "Travel", "quote": "the Himalayas"}
+            heading = next(e for e in evidence if e["kind"] == "heading")
+            decision = dict(finish, evidence_id=heading["id"])
         else:
             assert page["url"].startswith(DEMO)
             decision = {"action": "write", "control": 0, "text": "private"}
@@ -88,11 +100,27 @@ def check():
     result = invoke("Select Travel on the homepage", path="/v2/agent")["data"]
     assert result["status"] == "completed" and result["answer"] == "Travel", result
     assert result["sources"] == [BOOKS, TRAVEL] and model.calls == [BOOKS, BOOKS, TRAVEL], result
-    assert result["quote"] == "the Himalayas" and len(result["steps"]) == 2
+    assert result["quote"] == "Travel" and len(result["steps"]) == 2
+    assert result["evidence_id"] == result["evidence"][0]["id"]
     assert "session_id" not in result
     result = invoke("repeat", limit=1)
     assert result["status"] == "step_limit" and len(result["steps"]) == 1
-    invoke("unsupported quote", status=422)
+    result = invoke("loop", limit=6)
+    assert result["status"] == "unverified" and len(result["steps"]) == 1, result
+    for goal in ("bad id", "wrong answer"):
+        result = invoke(goal)
+        assert result["status"] == "unverified" and result["model_calls"] == 2, result
+        assert result["evidence"] and result["answer"] is None and result["quote"] is None
+    result = invoke("repair")
+    assert result["status"] == "completed" and result["model_calls"] == 2, result
+    assert result["answer"] == result["quote"] == result["evidence"][0]["text"]
+    calls = len(model.calls)
+    result = invoke("このページのタイトルを教えてください", url="https://example.org/")
+    assert result["answer"] == result["quote"] == "Example Domain" and result["model_calls"] == 0
+    result = invoke("Travel カテゴリーを開き、最初の書籍名を引用してください", limit=1)
+    assert result["source_url"] == TRAVEL and len(result["steps"]) == 1
+    assert result["answer"] == result["quote"] == "It's Only the Himalayas", result
+    assert result["model_calls"] == 0 and len(model.calls) == calls
     invoke("write", url=DEMO, status=422)
     invoke("invalid", status=422)
     assert invoke("Travel")["answer"] == "Travel"
