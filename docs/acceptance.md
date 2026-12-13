@@ -69,3 +69,47 @@ docker compose --profile ai --profile extraction down --volumes
 unset XYZ_ALLOW_INDEX XYZ_EMBED_MODEL XYZ_QDRANT_URL XYZ_LLM_MODEL
 unset COMPOSE_PROJECT_NAME XYZ_MCP_TOKEN XYZ_ALLOW_FETCH XYZ_TOOLS XYZ_EXTRACTOR_URL
 ```
+
+## 自前検索と Firecrawl の比較試験を再現する
+
+この試験では外部サイトにアクセスし、公開の検索語10問を Firecrawl に送信します。専用の空インデックスと、信頼できる Firecrawl v2 インスタンスを使います。標準の検索経路は変更しません。軽量版で実行する例です。FIRECRAWL_URL は実際のベース URL を設定してください。認証が必要なら FIRECRAWL_API_KEY をサーバー側と試験クライアント側に設定します。
+
+```sh
+cargo build --locked --release --no-default-features --bin xyzsearch --bin rustxng-index
+export PATH="$(realpath "${CARGO_TARGET_DIR:-target}/release"):$PATH"
+export XYZ_SERVER_URL=http://127.0.0.1:18481
+export FIRECRAWL_URL="${FIRECRAWL_URL:-http://127.0.0.1:3002}"
+export XYZ_TOOLS=full XYZ_ALLOW_FETCH=1
+export XYZ_RENDER=auto XYZ_RENDER_PREFIXES=https://quotes.toscrape.com/js/
+export XYZ_MCP_TOKEN="$(openssl rand -hex 32)"
+export XYZ_JOB_DIR="$(mktemp -d)"
+export XYZ_SCREENSHOT_URL=http://127.0.0.1:3100
+rustxng-index crawl --seeds tools/compare-seeds.txt --out "$XYZ_JOB_DIR/index" --max-depth 0 --max-pages 10
+(
+  umask 077
+  cat > "$XYZ_JOB_DIR/check.toml" <<TOML
+[mcp]
+auth_token = "$XYZ_MCP_TOKEN"
+[search]
+local_index_path = "$XYZ_JOB_DIR/index"
+page_renderer_command = ["python3", "$PWD/deploy/render.py"]
+page_renderer_fallback = "static"
+TOML
+)
+xyzsearch serve --bind 127.0.0.1 --port 18481 --config "$XYZ_JOB_DIR/check.toml" &
+pid=$!
+curl -fsS --retry 10 --retry-connrefused "$XYZ_SERVER_URL/healthz"
+python3 tools/check_firecrawl.py "$XYZ_JOB_DIR/results.jsonl" --capture
+kill "$pid"
+unlink "$XYZ_JOB_DIR/check.toml"
+unset XYZ_MCP_TOKEN
+```
+
+[撮影サービス](media.md)を起動していない場合は `--capture` を省略します。撮影試験は専用サービスの JPEG データ URL を前提に、バイト列と寸法を記録します。出力先は毎回新しいファイル名を指定します。
+
+- 事前収集した10ページを検索し、日英の Python チュートリアルが外部通信なしで両方見つかることを確認します。順位はホストとパスの一致またはその配下で判定します。
+- 書籍一覧と JS ページで XYZSearch と Firecrawl 直接取得を各3回試し、指定した3冊または3人が本文に含まれるかどうかを測ります。前者は Markdown の上限を20,000文字に設定し、後者はキャッシュの有効期間を0に指定します。
+- 書籍サイトの巡回で3 URL、2種類の本文、重複先を照合します。索引への書き込みは行いません。
+- `search_firecrawl` で日英各5問を実行します。同一の語について地域指定の有無を交互に切り替え、結果数、参照先の順位、言語・地域と応答時間を記録します。順位は検索元、時刻、キャッシュの影響を受けるため、固定の合否基準には使いません。
+
+外部サイトが変化した場合は、失敗した行と取得元を確認してください。継続的な回帰検証には固定 HTML と模擬 API を利用する `tools/verify-local.sh` を使います。

@@ -1,0 +1,10 @@
+https://docs.python.org/ja/3/tutorial/index.html
+https://www.rust-lang.org/ja/
+https://developer.mozilla.org/ja/docs/Web/JavaScript/Guide
+https://ja.wikipedia.org/wiki/情報検索
+https://docs.python.org/3/tutorial/index.html
+https://doc.rust-lang.org/book/
+https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide
+https://en.wikipedia.org/wiki/Information_retrieval
+https://quotes.toscrape.com/
+https://books.toscrape.com/
