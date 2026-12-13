@@ -24,6 +24,21 @@ curl -G http://127.0.0.1:8080/api/v1/search --data-urlencode q=Rust -d mode=loca
 
 既定の auto は自前検索が0件、タイムアウト、障害のときに検索語を外部検索元へ送ります。local は索引限定、external は外部のみ、hybrid は両方です。外部検索元を一切読み込まない運用には `--profile clean` を追加します。ページ取得と巡回は指定サイトにアクセスします。
 
+### 日英ページの正規URLと既存索引
+
+`rustxng-index crawl` は同じ canonical URL を宣言するページを言語ごとにまとめます。日本語版が英語版を canonical に指定していても、両方の本文と原文 URL を検索できます。同じ言語の別名 URL は1件にまとめます。
+
+`rustxng-index stats --index index-docs` でスキーマを確認できます。既存の v3 は引き続き読み書きできます。過去に上書きされた翻訳を復元し、巡回をまたいで言語ごとに別名をまとめるには、両言語の起点を含む `seeds.txt` から新しい空のディレクトリに v4 索引を構築してください。
+
+```sh
+rustxng-index crawl --seeds seeds.txt --out index-docs-v4 --max-pages 100 --max-depth 2 --sitemaps
+rustxng-index stats --index index-docs-v4
+rustxng-index search --index index-docs-v4 "Python チュートリアル"
+rustxng-index search --index index-docs-v4 "Python tutorial"
+```
+
+件数と日英の結果を確認後、サーバー設定の `[search]` に `local_index_path = "index-docs-v4"` を指定して再起動します。旧ディレクトリを残すと設定を戻して復旧できます。上限や深さは従来の収集範囲に合わせます。
+
 ## MCP
 
 stdio 対応クライアントの設定例です。作業ディレクトリで索引とジョブの保存先が変わるため、複数のクライアントから使う場合は絶対パスを指定してください。

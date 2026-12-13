@@ -292,6 +292,7 @@ fn search(options: &Options) -> Result<(), String> {
 fn stats(options: &Options) -> Result<(), String> {
     let index = LocalIndex::open(&options.index)?;
     println!("documents: {}", index.document_count());
+    println!("schema: {}", index.schema_version());
     Ok(())
 }
 
@@ -423,8 +424,9 @@ fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Option<Ve
 
 /// What a worker hands back to the writer.
 struct Fetched {
-    /// The canonical address the page is indexed under.
+    /// The final source URL after redirects.
     url: String,
+    canonical: String,
     aliases: Vec<String>,
     title: String,
     body: String,
@@ -1049,6 +1051,11 @@ fn crawl_seeds(
     }
 
     let index = LocalIndex::open_for_write(&options.index)?;
+    if index.schema_version() < 4 {
+        eprintln!(
+            "schema 3: recrawl into a new --out directory to group canonical aliases by language across runs"
+        );
+    }
     let crawl = state;
     let (sender, receiver) = std::sync::mpsc::sync_channel(options.workers);
     let max_depth = options.max_depth;
@@ -1147,16 +1154,37 @@ fn crawl_seeds(
     let mut truncated = false;
     let writing = (|| -> Result<(), String> {
         let mut fingerprints = HashSet::new();
-        let mut content_hashes = HashMap::new();
+        let mut aliases_by_language = HashMap::new();
+        let mut content_hashes = HashMap::<String, (String, u64)>::new();
         for update in &receiver {
             let (page, removals) = match update {
                 IndexUpdate::Page(mut page) => {
+                    // Prefer the declared URL only when its language is known
+                    // to match. A shared canonical can point to a translation.
+                    if page.url != page.canonical {
+                        let same_lang = match content_hashes.get(&page.canonical) {
+                            Some((lang, _)) => *lang == page.lang,
+                            None if index.schema_version() >= 4 => {
+                                index.language(&page.canonical)?.as_ref() == Some(&page.lang)
+                            }
+                            None => false,
+                        };
+                        if same_lang {
+                            page.url.clone_from(&page.canonical);
+                        }
+                    }
                     let mut aliases = std::mem::take(&mut page.aliases);
+                    // Retire the previous alias before content deduplication,
+                    // even if the canonical page arrived last.
+                    let key = (page.canonical.clone(), page.lang.clone());
+                    if let Some(previous) = aliases_by_language.remove(&key) {
+                        aliases.push(previous);
+                    }
+                    if page.url != page.canonical {
+                        aliases_by_language.insert(key, page.url.clone());
+                    }
                     aliases.retain(|url| url != &page.url);
-                    // The index stores a page under its canonical address,
-                    // which a redirect or a canonical link can make different
-                    // from the requested one. The deletion pass compares this
-                    // set with the stored URLs, so both have to be in it.
+                    // Pruning compares the visited addresses with stored URLs.
                     crawl.mark_seen(&page.url);
                     for url in &aliases {
                         crawl.mark_seen(url);
@@ -1179,8 +1207,8 @@ fn crawl_seeds(
             if let Some(hash) = content_hashes.remove(&page.url) {
                 fingerprints.remove(&hash);
             }
-            let fingerprint = crawl::content_fingerprint(&page.body);
-            if !fingerprints.insert(fingerprint) {
+            let fingerprint = (page.lang.clone(), crawl::content_fingerprint(&page.body));
+            if !fingerprints.insert(fingerprint.clone()) {
                 if !options.dry_run {
                     index.remove(&page.url)?;
                 }
@@ -1189,13 +1217,16 @@ fn crawl_seeds(
             }
             content_hashes.insert(page.url.clone(), fingerprint);
             if !options.dry_run {
-                index.add(&Page {
-                    url: &page.url,
-                    title: &page.title,
-                    body: &page.body,
-                    lang: &page.lang,
-                    snippet: "",
-                })?;
+                index.add_crawled(
+                    &Page {
+                        url: &page.url,
+                        title: &page.title,
+                        body: &page.body,
+                        lang: &page.lang,
+                        snippet: "",
+                    },
+                    &page.canonical,
+                )?;
             }
             indexed += 1;
             if indexed % 50 == 0 {
@@ -1657,12 +1688,12 @@ fn fetch(
     if title.is_empty() && text.is_empty() {
         return Fetch::Links(found);
     }
-    let canonical = crawl::canonical_url(&html, &base)
-        .or_else(|| crawl::normalize_url(base.as_str()))
-        .unwrap_or_else(|| base.to_string());
+    let source = crawl::normalize_url(base.as_str()).unwrap_or_else(|| base.to_string());
+    let canonical = crawl::canonical_url(&html, &base).unwrap_or_else(|| source.clone());
     let lang = page_language(&html, &title, &text);
     Fetch::Page(Fetched {
-        url: canonical,
+        url: source,
+        canonical,
         aliases,
         title,
         body: text,
@@ -2179,6 +2210,58 @@ mod tests {
             assert_eq!(index.search("Tutorial", 10).unwrap()[0].url, english);
             assert_eq!(index.search("更新教材", 10).unwrap()[0].url, japanese);
             assert!(index.search("入門", 10).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn aliases_collapse_only_within_their_language() {
+        let server = TestServer::new(|_, path, _| {
+            let lang = match path {
+                "/robots.txt" => return reply(200, "", ""),
+                "/guide" | "/print" => "en",
+                "/translated" | "/mobile" => "ja",
+                _ => panic!("unexpected request: {path}"),
+            };
+            reply(
+                200,
+                "Content-Type: text/html\r\n",
+                &format!(
+                    "<html lang='{lang}'><link rel='canonical' href='/guide'><body><p>Same content</p></body></html>"
+                ),
+            )
+        });
+        for order in [["/print", "/guide"], ["/guide", "/print"]] {
+            let directory = tempfile::tempdir().unwrap();
+            let options = crawl_options(
+                &directory,
+                &format!(
+                    "{}\n{}\n{}",
+                    server.url(order[0]),
+                    server.url("/translated"),
+                    server.url(order[1])
+                ),
+            );
+            crawl_with_client(&options, server.client()).unwrap();
+            let index = LocalIndex::open(&options.index).unwrap();
+            assert_eq!(
+                index.urls().unwrap(),
+                [
+                    server.url("/guide").to_string(),
+                    server.url("/translated").to_string()
+                ]
+            );
+            for path in ["/translated", "/mobile", "/translated"] {
+                let options = crawl_options(&directory, server.url(path).as_str());
+                crawl_with_client(&options, server.client()).unwrap();
+                let index = LocalIndex::open(&options.index).unwrap();
+                assert_eq!(
+                    index.urls().unwrap(),
+                    [
+                        server.url("/guide").to_string(),
+                        server.url(path).to_string()
+                    ]
+                );
+            }
         }
     }
 

@@ -54,10 +54,12 @@ const PHRASE_BOOST: f32 = 2.0;
 /// Longest stored snippet, in characters.
 const SNIPPET_CHARS: usize = 300;
 pub(crate) const MAX_SEARCH_WINDOW: usize = 10_000;
-/// Bumped whenever the schema changes; an older index must be rebuilt.
+/// New writers emit this schema. Readers also accept v3.
 ///
 /// 3 added `indexed_at`, the time each document was indexed.
-pub const SCHEMA_VERSION: u32 = 3;
+/// 4 groups crawled aliases by canonical URL and language.
+pub const SCHEMA_VERSION: u32 = 4;
+const CANONICAL_LANG: &str = "canonical_lang";
 /// Seconds since the Unix epoch when a document was written.
 const INDEXED_AT: &str = "indexed_at";
 
@@ -72,6 +74,7 @@ struct Fields {
     title_ja: Field,
     body_ja: Field,
     lang: Field,
+    canonical_lang: Option<Field>,
     url_text: Field,
     snippet: Field,
     indexed_at: Field,
@@ -118,6 +121,7 @@ fn build_schema() -> Schema {
     builder.add_text_field("snippet", STORED);
     // Not indexed: only read back when a crawl asks how old a page is.
     builder.add_u64_field(INDEXED_AT, STORED);
+    builder.add_text_field(CANONICAL_LANG, STRING);
     builder.build()
 }
 
@@ -206,7 +210,7 @@ impl LocalIndex {
             || schema.get_field(INDEXED_AT).is_err()
         {
             return Err(format!(
-                "the index at {path:?} was built by an older version (schema < {SCHEMA_VERSION}); rebuild it with `rustxng-index crawl`"
+                "the index at {path:?} was built by an older version (schema < 3); rebuild it with `rustxng-index crawl`"
             ));
         }
         let fields = Fields {
@@ -226,6 +230,7 @@ impl LocalIndex {
             lang: schema
                 .get_field("lang")
                 .map_err(|error| error.to_string())?,
+            canonical_lang: schema.get_field(CANONICAL_LANG).ok(),
             url_text: schema
                 .get_field("url_text")
                 .map_err(|error| error.to_string())?,
@@ -243,6 +248,15 @@ impl LocalIndex {
             fields,
             writer: writer.map(std::sync::Mutex::new),
         })
+    }
+
+    /// Existing directories keep their original schema until rebuilt.
+    pub fn schema_version(&self) -> u32 {
+        if self.fields.canonical_lang.is_some() {
+            SCHEMA_VERSION
+        } else {
+            3
+        }
     }
 
     /// Number of indexed documents.
@@ -312,14 +326,34 @@ impl LocalIndex {
             .map_err(|error| format!("doc: {error}"))
     }
 
+    /// Language of a committed page, for resolving same-language aliases.
+    pub fn language(&self, url: &str) -> Result<Option<String>, String> {
+        Ok(self.stored_document(url)?.and_then(|document| {
+            document
+                .get_first(self.fields.lang)
+                .and_then(|v| v.as_str().map(str::to_owned))
+        }))
+    }
+
     /// Replace this URL's page. Changes become visible after commit.
     pub fn add(&self, page: &Page<'_>) -> Result<(), String> {
-        self.add_at(page, indexed_now())
+        self.add_at(page, indexed_now(), None)
+    }
+
+    /// A translated page keeps its own URL. Only an alias in the same
+    /// language can replace it through a shared canonical link.
+    pub fn add_crawled(&self, page: &Page<'_>, canonical: &str) -> Result<(), String> {
+        self.add_at(page, indexed_now(), Some(canonical))
     }
 
     /// Add a page with a given index time. Tests pin the stamp; production
     /// goes through [`add`](Self::add).
-    fn add_at(&self, page: &Page<'_>, indexed_at: u64) -> Result<(), String> {
+    fn add_at(
+        &self,
+        page: &Page<'_>,
+        indexed_at: u64,
+        canonical: Option<&str>,
+    ) -> Result<(), String> {
         let writer = self.writer.as_ref().ok_or("index opened read-only")?;
         let writer = writer.lock().map_err(|_| "writer poisoned")?;
         let snippet = if page.snippet.is_empty() {
@@ -327,7 +361,7 @@ impl LocalIndex {
         } else {
             page.snippet.to_string()
         };
-        let document = doc!(
+        let mut document = doc!(
             self.fields.url_text => url_words(page.url),
             self.fields.snippet => snippet,
             self.fields.url => page.url.to_string(),
@@ -338,11 +372,20 @@ impl LocalIndex {
             self.fields.lang => page.lang.to_string(),
             self.fields.indexed_at => indexed_at,
         );
+        let mut updates = vec![UserOperation::Delete(Term::from_field_text(
+            self.fields.url,
+            page.url,
+        ))];
+        if let (Some(field), Some(url)) = (self.fields.canonical_lang, canonical) {
+            let key = format!("{}\0{url}", page.lang);
+            if page.url != url {
+                document.add_text(field, &key);
+            }
+            updates.push(UserOperation::Delete(Term::from_field_text(field, &key)));
+        }
+        updates.push(UserOperation::Add(document));
         writer
-            .run([
-                UserOperation::Delete(Term::from_field_text(self.fields.url, page.url)),
-                UserOperation::Add(document),
-            ])
+            .run(updates)
             .map_err(|error| format!("replace document: {error}"))?;
         Ok(())
     }
@@ -997,6 +1040,25 @@ mod tests {
     }
 
     #[test]
+    fn v3_indexes_remain_readable_and_writable() {
+        let dir = TempDir::new().unwrap();
+        let mut schema = serde_json::to_value(build_schema()).unwrap();
+        schema
+            .as_array_mut()
+            .unwrap()
+            .retain(|f| f["name"] != CANONICAL_LANG);
+        Index::create_in_dir(dir.path(), serde_json::from_value(schema).unwrap()).unwrap();
+        let writer = LocalIndex::open_for_write(dir.path()).unwrap();
+        assert_eq!(writer.schema_version(), 3);
+        let doc = page("https://example.com/guide", "Tutorial", "Introduction");
+        writer.add_crawled(&doc, doc.url).unwrap();
+        writer.commit().unwrap();
+        drop(writer);
+        let reader = LocalIndex::open(dir.path()).unwrap();
+        assert_eq!(reader.search("tutorial", 5).unwrap()[0].url, doc.url);
+    }
+
+    #[test]
     fn an_index_from_an_older_schema_is_reported_clearly() {
         let dir = TempDir::new().unwrap();
         let mut builder = Schema::builder();
@@ -1013,12 +1075,14 @@ mod tests {
             .add_at(
                 &page("https://b.example/two", "Two", "second"),
                 1_700_000_200,
+                None,
             )
             .unwrap();
         index
             .add_at(
                 &page("https://a.example/one", "One", "first"),
                 1_700_000_100,
+                None,
             )
             .unwrap();
         index.commit().unwrap();
