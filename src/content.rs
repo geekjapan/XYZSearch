@@ -1742,6 +1742,24 @@ mod tests {
     }
 
     #[test]
+    fn markdown_preserves_sibling_cards_without_picking_up_surrounding_text() {
+        let html = Html::parse_document(
+            r#"<aside>Sidebar</aside><div>
+                <article><a href="/a">Pen</a></article>
+                <article hidden><a href="/x">Hidden</a></article>
+                <article><a href="/b">Pencil</a></article>
+            </div><p>Unrelated</p>"#,
+        );
+        let base = url::Url::parse("https://example.com/").unwrap();
+        assert_eq!(
+            main_markdown(&html, Some(&base), 128),
+            "[Pen](https://example.com/a)\n\n[Pencil](https://example.com/b)"
+        );
+        let limited = main_markdown(&html, Some(&base), 35);
+        assert!(limited.starts_with("[Pen]") && limited.chars().count() <= 35);
+    }
+
+    #[test]
     fn markdown_keeps_headings_links_lists_and_code() {
         let base = url::Url::parse("https://example.com/docs/").unwrap();
         let html = Html::parse_document(
