@@ -290,6 +290,8 @@ async fn raw_content_honors_a_configured_limit_above_eight_thousand_characters()
             r#"use_default_settings = false
 [search]
 raw_content_chars = 20000
+local_index_path = ""
+wikipedia_index_path = ""
 [[engines]]
 name = "mwmbl"
 engine = "mwmbl"
