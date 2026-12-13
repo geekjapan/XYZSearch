@@ -5,7 +5,7 @@ pub mod themes;
 use crate::localindex::{LocalIndex, Page};
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     path::{Path, PathBuf},
     time::Duration,
@@ -66,6 +66,10 @@ struct Progress {
     status: Phase,
     processed: usize,
     errors: usize,
+    #[serde(default)]
+    unique_bodies: usize,
+    #[serde(default)]
+    duplicates: usize,
     indexed: usize,
     message: String,
 }
@@ -85,10 +89,29 @@ struct Checkpoint {
     progress: Progress,
     frontier: VecDeque<(String, usize)>,
     seen: BTreeSet<String>,
+    // Scoped to this job. URL discovery and body admission have distinct keys.
+    #[serde(default)]
+    bodies: BTreeMap<String, Body>,
     depth: usize,
     limit: usize,
     paths: Vec<String>,
     index: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Body {
+    first_url: String,
+    // A noindex or irrelevant first copy must not suppress a later eligible one.
+    indexed: bool,
+}
+
+#[derive(Serialize)]
+struct JobPage<'a> {
+    #[serde(flatten)]
+    page: &'a crate::web::crawl_api::CrawledPage,
+    requested_url: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duplicate_of: Option<&'a str>,
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -195,6 +218,8 @@ impl Checkpoint {
             status: Phase::Queued,
             processed: 0,
             errors: 0,
+            unique_bodies: 0,
+            duplicates: 0,
             indexed: 0,
             message: String::new(),
         };
@@ -204,6 +229,7 @@ impl Checkpoint {
             progress,
             frontier,
             seen,
+            bodies: BTreeMap::new(),
             depth: walk.max_depth,
             limit: walk.max_pages,
             paths: walk.include_paths,
@@ -259,9 +285,21 @@ impl Checkpoint {
                 crate::web::crawl_api::job_page(reader, &url, depth, topic, &self.paths).await?;
             let relevant = self.theme.as_ref().is_none_or(|t| t.matches(&page));
             let pos = self.progress.processed;
-            save(&folder.join(pos.to_string()), &page)?;
+            let digest = page.digest.as_ref().filter(|_| page.status == "ok");
+            let previous = digest.and_then(|key| self.bodies.get(key));
+            save(
+                &folder.join(pos.to_string()),
+                &JobPage {
+                    page: &page,
+                    requested_url: &url,
+                    duplicate_of: previous.map(|body| body.first_url.as_str()),
+                },
+            )?;
+            let mut indexed = false;
+            let skip_insert = previous.is_some_and(|body| body.indexed)
+                && !page.robots.as_deref().unwrap_or("").contains("noindex");
             if self.index
-                && (page.status == "ok"
+                && ((page.status == "ok" && !skip_insert)
                     || page.error.as_ref().is_some_and(|e| {
                         e.starts_with("the page answered 404")
                             || e.starts_with("the page answered 410")
@@ -301,6 +339,7 @@ impl Checkpoint {
                 .await
                 .map_err(err)??;
                 drop(_guard);
+                indexed = added;
                 self.progress.indexed += usize::from(added);
                 if (added
                     || for_vectors.status != "ok"
@@ -312,6 +351,23 @@ impl Checkpoint {
                     && let Err(error) = super::vectors::sync(&for_vectors, added).await
                 {
                     self.progress.message = format!("Vector update failed: {error}");
+                }
+            }
+            // Only commit the digest together with the cursor, so retrying a
+            // failed index write never classifies a page as its own duplicate.
+            if let Some(digest) = digest {
+                if let Some(body) = self.bodies.get_mut(digest) {
+                    body.indexed |= indexed;
+                    self.progress.duplicates += 1;
+                } else {
+                    self.bodies.insert(
+                        digest.clone(),
+                        Body {
+                            first_url: url.clone(),
+                            indexed,
+                        },
+                    );
+                    self.progress.unique_bodies += 1;
                 }
             }
             self.frontier.pop_front();
