@@ -526,30 +526,167 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn public_tools_paginate_and_preserve_sources() {
-        use rmcp::model::CallToolRequestParams;
+    async fn call(
+        client: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
+        name: &'static str,
+        args: Value,
+    ) -> Value {
+        let reply = client
+            .call_tool(
+                rmcp::model::CallToolRequestParams::new(name)
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_ne!(reply.is_error, Some(true), "{name}: {reply:?}");
+        reply.structured_content.unwrap()
+    }
+
+    async fn connect(server: McpServer) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
+        let (tx, rx) = tokio::io::duplex(65536);
+        tokio::spawn(async move {
+            let _ = server.serve(tx).await.unwrap().waiting().await;
+        });
+        ().serve(rx).await.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn screenshot_uses_the_resolved_source_and_returns_the_service_result() {
+        use axum::{
+            Router,
+            response::{Html, Redirect},
+            routing::{get, post},
+        };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let url = format!("http://example.com:{}/page", addr.port());
-        let app = axum::Router::new().route(
-            "/page",
-            axum::routing::get(|| async {
-                axum::response::Html("<ul><li>first</li><li>second</li></ul>")
-            }),
-        );
+        let capture = move |axum::Json(request): axum::Json<Value>| async move {
+            assert_eq!(
+                request["url"],
+                format!("http://example.com:{}/final", addr.port())
+            );
+            assert_eq!(request["formats"], json!(["screenshot"]));
+            axum::Json(json!({
+                "success": true, "data": {"screenshot": "https://example.org/screen.png"}
+            }))
+        };
+        let app = Router::new()
+            .route("/original", get(|| async { Redirect::temporary("/final") }))
+            .route("/final", get(|| async { Html("<h1>Test page</h1>") }))
+            .route("/v2/scrape", post(capture));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let worker = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "mcp::media::tests::screenshot_worker",
+            ])
+            .env("XYZ_SCREENSHOT_TEST_ADDR", addr.to_string())
+            .env("FIRECRAWL_URL", format!("http://{addr}"))
+            .env_remove("FIRECRAWL_API_KEY")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&worker.stdout);
+        assert!(
+            worker.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&worker.stderr)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "run by screenshot_uses_the_resolved_source_and_returns_the_service_result with isolated environment"]
+    async fn screenshot_worker() {
+        let addr: std::net::SocketAddr = std::env::var("XYZ_SCREENSHOT_TEST_ADDR")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(addr.ip().is_loopback());
         let searcher = Searcher::new(crate::settings::Settings::defaults()).unwrap();
         let mut server =
             McpServer::with_page_overrides(Arc::new(searcher), &[("example.com".into(), addr)])
                 .unwrap();
         server.tool_router = McpServer::profile_router("full").unwrap();
+        let url = format!("http://example.com:{}/original", addr.port());
         server.remember(std::iter::once(url.clone()));
-        let (tx, rx) = tokio::io::duplex(65536);
-        tokio::spawn(async move {
-            let _ = server.serve(tx).await.unwrap().waiting().await;
-        });
-        let client = ().serve(rx).await.unwrap();
+        let client = connect(server).await;
+        let result = call(&client, "get_screenshot", json!({"url":url})).await;
+        assert_eq!(
+            result["source"],
+            format!("http://example.com:{}/final", addr.port())
+        );
+        assert_eq!(
+            result["data"][0]["screenshot"],
+            "https://example.org/screen.png"
+        );
+    }
+
+    #[tokio::test]
+    async fn public_tools_paginate_and_preserve_sources() {
+        use axum::{
+            Router,
+            response::{Html, Redirect},
+            routing::get,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://example.com:{}", addr.port());
+        let app = Router::new()
+            .route("/page", get(|| async {
+                Html("<title>Doc</title><ul><li>first</li><li>second</li></ul>")
+            }))
+            .route("/feed", get(|| async { Redirect::temporary("/updates/feed.xml") }))
+            .route("/updates/feed.xml", get(|| async {
+                let feed = "<rss><channel><item><link>first</link></item><item><link>second</link></item></channel></rss>";
+                ([("Content-Type", "application/rss+xml")], feed)
+            }))
+            .route("/sitemap.xml", get(|| async {
+                let xml = "<urlset><url><loc>https://example.org/first</loc></url><url><loc>https://example.org/second</loc></url></urlset>";
+                ([("Content-Type", "application/xml")], xml)
+            }))
+            .route("/document.pdf", get(|| async {
+                let pdf = include_bytes!("../../tests/fixtures/japanese.pdf");
+                ([("Content-Type", "application/pdf")], pdf.as_slice())
+            }))
+            .route("/engine/{category}", get(|axum::extract::Path(category): axum::extract::Path<String>| async move {
+                axum::Json(json!([
+                    {"title":"Rust One","url":format!("https://example.org/{category}/first")},
+                    {"title":"Rust Two","url":format!("https://example.org/{category}/second")}
+                ]))
+            }));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut settings = crate::settings::Settings::defaults();
+        settings.search.local_index_path.clear();
+        settings.search.wikipedia_index_path.clear();
+        settings.engines = ["images", "videos", "map", "general"]
+            .into_iter()
+            .map(|category| {
+                let mut engine = crate::settings::EngineConfig::new(
+                    category,
+                    "json_engine",
+                    category,
+                    &[category],
+                );
+                engine.search_url = Some(format!("http://{addr}/engine/{category}?q={{query}}"));
+                for key in ["title", "url"] {
+                    engine
+                        .extra
+                        .insert(format!("{key}_query"), toml::Value::String(key.into()));
+                }
+                engine
+            })
+            .collect();
+        settings.search.autocomplete.clear();
+        let searcher = Searcher::new(settings).unwrap();
+        let mut server =
+            McpServer::with_page_overrides(Arc::new(searcher), &[("example.com".into(), addr)])
+                .unwrap();
+        server.tool_router = McpServer::profile_router("full").unwrap();
+        server.remember(
+            ["page", "feed", "sitemap.xml", "document.pdf"]
+                .into_iter()
+                .map(|path| format!("{origin}/{path}")),
+        );
+        let client = connect(server).await;
         let tools = client.list_all_tools().await.unwrap();
         for name in [
             "search_suggest",
@@ -558,26 +695,99 @@ mod tests {
             "map_site",
             "search_site",
             "extract_lists",
+            "get_feed",
+            "get_sitemap",
+            "read_pdf",
+            "search_images",
+            "search_videos",
+            "search_maps",
         ] {
             assert!(tools.iter().any(|tool| tool.name == name), "{name}");
         }
         for (offset, expected) in ["first", "second"].into_iter().enumerate() {
-            let args = json!({"url":url,"offset":offset,"limit":1});
-            let reply = client
-                .call_tool(
-                    CallToolRequestParams::new("extract_lists")
-                        .with_arguments(args.as_object().unwrap().clone()),
+            for (name, path, source, value) in [
+                ("extract_lists", "page", "page", json!(expected)),
+                (
+                    "get_feed",
+                    "feed",
+                    "updates/feed.xml",
+                    json!(format!("{origin}/updates/{expected}")),
+                ),
+                (
+                    "get_sitemap",
+                    "sitemap.xml",
+                    "sitemap.xml",
+                    json!(format!("https://example.org/{expected}")),
+                ),
+            ] {
+                let result = call(
+                    &client,
+                    name,
+                    json!({"url":format!("{origin}/{path}"),"offset":offset,"limit":1}),
                 )
-                .await
-                .unwrap();
-            assert_ne!(reply.is_error, Some(true), "{reply:?}");
-            let result = reply.structured_content.unwrap();
-            assert_eq!(result["source"], url);
-            assert_eq!(result["data"][0], expected);
+                .await;
+                assert_eq!(result["source"], format!("{origin}/{source}"));
+                let row = &result["data"][0];
+                assert_eq!(row.get("url").unwrap_or(row), &value, "{name}");
+                assert_eq!(
+                    result["next_offset"],
+                    if offset == 0 { json!(1) } else { Value::Null }
+                );
+            }
+        }
+        for (tool, category) in [
+            ("search_images", "images"),
+            ("search_videos", "videos"),
+            ("search_maps", "map"),
+            ("search_site", "general"),
+        ] {
+            let mut sources = Vec::new();
+            for offset in 0..2 {
+                let args = json!({
+                    "query": "Rust", "include_domains": ["example.org"],
+                    "offset": offset, "limit": 1, "mode": "external"
+                });
+                let output = call(&client, tool, args).await;
+                assert_eq!(
+                    output["results"].as_array().unwrap().len(),
+                    1,
+                    "{tool}: {output}"
+                );
+                let hit = &output["results"][0];
+                assert_eq!(hit["engines"], json!([category]), "{output}");
+                sources.push(hit["url"].as_str().unwrap().to_string());
+                assert_eq!(
+                    output["next_offset"],
+                    if offset == 0 { json!(1) } else { Value::Null }
+                );
+            }
+            sources.sort();
             assert_eq!(
-                result["next_offset"],
-                if offset == 0 { json!(1) } else { Value::Null }
+                sources,
+                [
+                    format!("https://example.org/{category}/first"),
+                    format!("https://example.org/{category}/second")
+                ]
             );
         }
+        let pdf = format!("{origin}/document.pdf");
+        for (offset, expected) in [(0, "日本語"), (3, "の政策")] {
+            let result = call(
+                &client,
+                "read_pdf",
+                json!({"url":pdf,"offset":offset,"max_chars":3}),
+            )
+            .await;
+            assert_eq!(result["url"], pdf);
+            assert_eq!(result["text"], expected);
+            assert_eq!(result["next_offset"], offset + 3);
+        }
+        let page = format!("{origin}/page");
+        let meta = call(&client, "get_metadata", json!({"url":page})).await;
+        assert_eq!(meta["url"], page, "{meta}");
+        assert_eq!(meta["title"], "Doc");
+        assert!(meta["markdown"].is_null());
+        let suggestions = call(&client, "search_suggest", json!({"query":"Rust"})).await;
+        assert_eq!(suggestions["data"], json!([]));
     }
 }

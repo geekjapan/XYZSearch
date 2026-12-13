@@ -4,6 +4,9 @@
 
 | ツール | 入力と結果 |
 | --- | --- |
+| `search_images`、`search_videos` | `query` を画像・動画のカテゴリで検索する。結果の `url` と `engines` から出典を確認できる。続きは `next_offset` を `offset` に指定する。 |
+| `search_site` | `query` と対象のドメイン一覧 `include_domains` を渡す。 |
+| `get_metadata` | `url` を渡すと、本文を除いたタイトルや説明などを返す。 |
 | `search_maps` | 地名などを `query` に渡す。`map` カテゴリを使う。外部検索を許可する場合は地図検索エンジンを有効にする。 |
 | `search_suggest` | `query` と任意の `locale`、`limit`（最大10）。設定済みの補完サービスに入力を送る。最初に候補を返したサービス名を `source` に記す。 |
 | `find_similar` | `url` のタイトルの語で検索し、元の URL を除く。外部検索を避けるには `mode` を `local` にする。検索結果から元ページを除く前の順位でページを区切る。 |
@@ -20,6 +23,12 @@
 
 ## ローカルでの検証
 
-`cargo test --locked --lib mcp::media` を実行する。RSS と Atom の相対リンク、応答のサイズ上限、ページ送りを検証する。`public_tools_paginate_and_preserve_sources` は MCP クライアントでツール一覧を取得し、テスト用の example.com をループバックに固定して `extract_lists` を2回呼ぶ。各応答の出典と項目、続きの位置を確認する。外部の検索サービスや Firecrawl は呼び出さない。
+Poppler の `pdftotext` をインストールし、`cargo test --locked --lib mcp::media` を実行する。MCP クライアントからループバック上の模擬サイトを使って次の動作を検証する。
 
-ローカル検証では既定機能を無効にしたテストバイナリで上記3件が成功した。再現コマンドは `cargo test --locked --no-default-features --lib mcp::media`。実際の Firecrawl による撮影と外部サービスの応答は未検証。
+- 画像・動画・地図・サイト内検索の各カテゴリから、出典と検索エンジン名を確認しながら2件を1件ずつ読む。
+- リダイレクト後の RSS の相対 URL、サイトマップ、HTML リストの出典とページ送りを確認する。
+- 日本語 PDF を3文字ずつ読み、続きの位置と取得元を確認する。
+- メタ情報に本文が混ざらないことと、候補サービスが未設定なら検索候補が空になることを確認する。
+- スクリーンショットの試験では専用の子プロセスで `FIRECRAWL_URL` を模擬サーバーに設定し、リダイレクト先の URL と `formats` の送信、結果の画像 URL を確認する。`screenshot_worker` は親テストから自動実行される。
+
+実際のブラウザによる撮影や外部検索サービスへの接続はこの試験の範囲外。
