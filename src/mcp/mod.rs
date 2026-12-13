@@ -33,6 +33,7 @@ mod extraction;
 mod firecrawl;
 pub mod jobs;
 mod media;
+pub mod monitor;
 mod recent;
 mod vectors;
 use budget::TokenBudget;

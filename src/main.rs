@@ -369,6 +369,7 @@ async fn main() -> ExitCode {
     let activity = std::sync::Arc::new(AtomicU64::new(unix_now()));
     let touched = activity.clone();
     rustxng::mcp::jobs::themes::schedule(&state);
+    rustxng::mcp::monitor::schedule(&state);
     let app = web::router(state)
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(

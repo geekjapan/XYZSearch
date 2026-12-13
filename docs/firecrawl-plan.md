@@ -53,7 +53,7 @@ scrape_page で操作列を適用した後のページを取得し、一時セ�
 
 定期取得、履歴と差分、変更時のWebhook通知を提供する。 対象は `src/mcp, src/web`。
 
-- [ ] 初回と無変化を区別し、変更時のみ通知する。再起動、停止、送信失敗と権限を検証する。
+- [x] 初回と無変化を区別し、変更時のみ通知する。再起動、停止、送信失敗と権限を検証する。
 
 ### P2 [#27](https://github.com/geekjapan/XYZSearch/issues/27) PDF OCR とOffice文書解析
 
