@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && install -d -o xyzsearch /data
 WORKDIR /app
 COPY --from=build /app/target/release/xyzsearch /app/target/release/rustxng-index /app/target/release/rustxng-wikidump /usr/local/bin/
-COPY LICENSE NOTICE LICENSE-MIT deploy/start.py deploy/render.py ./
+COPY LICENSE NOTICE deploy/start.py deploy/render.py ./
 USER xyzsearch
 EXPOSE 8080
 ENTRYPOINT ["python3","/app/start.py"]

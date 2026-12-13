@@ -63,7 +63,7 @@ Issueの受入条件をローカルで検証し、確認した変更を main に
 
 ## License
 
-AGPL-3.0-or-later. Based on [geekjapan/RustXNG at 86d190c](https://github.com/geekjapan/RustXNG/tree/86d190c3d956c2b5ab81e5633f5ef0bb1716af40). See [NOTICE](NOTICE), [LICENSE](LICENSE) and the original [MIT notice](LICENSE-MIT).
+AGPL-3.0-or-later. Based on [geekjapan/RustXNG at 86d190c](https://github.com/geekjapan/RustXNG/tree/86d190c3d956c2b5ab81e5633f5ef0bb1716af40). See [NOTICE](NOTICE) and [LICENSE](LICENSE).
 
 ## テーマ管理と追加ツール
 
