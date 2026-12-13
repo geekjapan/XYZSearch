@@ -439,8 +439,17 @@ impl McpServer {
         Parameters(a): Parameters<Source>,
     ) -> Result<Json<Items>, String> {
         self.media_permission(&a.url)?;
-        let endpoint = std::env::var("FIRECRAWL_URL")
-            .map_err(|_| "set FIRECRAWL_URL to enable screenshots")?;
+        let capture = std::env::var("XYZ_SCREENSHOT_URL")
+            .ok()
+            .filter(|v| !v.is_empty());
+        let (endpoint, token) = match capture {
+            Some(endpoint) => (endpoint, None),
+            None => (
+                std::env::var("FIRECRAWL_URL")
+                    .map_err(|_| "set FIRECRAWL_URL or XYZ_SCREENSHOT_URL to enable screenshots")?,
+                std::env::var("FIRECRAWL_API_KEY").ok(),
+            ),
+        };
         let (_, base) = self.media_body(&a.url).await?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -453,7 +462,7 @@ impl McpServer {
             "url":base.as_str(), "formats":["screenshot"],
             "skipTlsVerification":false,"maxAge":0,"timeout":20000
         }));
-        if let Ok(key) = std::env::var("FIRECRAWL_API_KEY") {
+        if let Some(key) = token {
             request = request.bearer_auth(key)
         }
         let mut response = request
@@ -559,7 +568,9 @@ mod tests {
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let capture = move |axum::Json(request): axum::Json<Value>| async move {
+        let capture = move |headers: axum::http::HeaderMap,
+                            axum::Json(request): axum::Json<Value>| async move {
+            assert!(!headers.contains_key("authorization"));
             assert_eq!(
                 request["url"],
                 format!("http://example.com:{}/final", addr.port())
@@ -581,8 +592,8 @@ mod tests {
                 "mcp::media::tests::screenshot_worker",
             ])
             .env("XYZ_SCREENSHOT_TEST_ADDR", addr.to_string())
-            .env("FIRECRAWL_URL", format!("http://{addr}"))
-            .env_remove("FIRECRAWL_API_KEY")
+            .env("XYZ_SCREENSHOT_URL", format!("http://{addr}"))
+            .env("FIRECRAWL_API_KEY", "private-fixture")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&worker.stdout);

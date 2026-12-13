@@ -1,6 +1,6 @@
 # XYZSearch と Firecrawl の起動
 
-Docker Compose v2 と BuildKit を使う。初回は GitHub 上の Firecrawl v2.11.162 と依存物を取得してビルドする。検索・巡回に外部 API キーは不要。
+Docker Compose v2.39.4 と BuildKit を使う。Firecrawl API は公式の v2.11.162 イメージをダイジェストで固定し、Playwright と NuQ PostgreSQL は対応するコミットからビルドする。検索・巡回に外部 API キーは不要。
 
 ```sh
 docker compose config -q
@@ -10,6 +10,7 @@ docker compose logs -f xyzsearch firecrawl
 
 - 検索画面は http://127.0.0.1:8080/ 、Streamable HTTP の MCP は http://127.0.0.1:8080/mcp で利用する。
 - Firecrawl の API は http://127.0.0.1:3002/v2/ 以下で使える。検索先を XYZSearch の `local_index` に固定し、結果がない場合は Firecrawl 標準の DuckDuckGo 検索に移る。検索語を外部に送らずに検索するには XYZSearch の `mode=local` を使う。
+- [撮影用サービス](media.md)は同じ Playwright イメージをベースにビルドする。
 - 初期索引は空。Tantivy の索引とジョブは `xyz-data`、Firecrawl の NuQ PostgreSQL は `nuq-data` に保存する。
 
 ```sh
@@ -36,7 +37,7 @@ curl http://127.0.0.1:3002/v2/search -H 'Content-Type: application/json' -d '{"q
 FIRECRAWL_URL=https://firecrawl.example.org docker compose up -d --build xyzsearch
 ```
 
-この方法は XYZSearch のみを起動する。既存 Firecrawl 側の検索先は別途、管理ネットワーク内で到達できる XYZSearch のベース URL を `SEARXNG_ENDPOINT` に、`local_index` を `SEARXNG_ENGINES` に設定する。
+この方法は XYZSearch のみを起動する。撮影には別途 `capture` を起動するか、撮影対応の既存 Firecrawl を使う場合は `XYZ_SCREENSHOT_URL=` を明示的に空に設定する。既存 Firecrawl 側の検索先は別途、管理ネットワーク内で到達できる XYZSearch のベース URL を `SEARXNG_ENDPOINT` に、`local_index` を `SEARXNG_ENGINES` に設定する。
 
 ## ローカル AI
 

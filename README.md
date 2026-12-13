@@ -44,6 +44,7 @@ stdio 対応クライアントの設定例です。作業ディレクトリで�
 - `search` から `read_page`、`scrape_page` と進むか、`search_and_read` で上位の本文を一度に取得します。検索結果以外のURLからの取得とジョブ実行には XYZ_ALLOW_FETCH=1 が必要です。
 - `search_and_extract` は JSON-LD、表、定義リストのフィールドを object スキーマの properties で絞ります。任意のJSON Schemaを検証する機能は未実装です。
 - `deep_research` はLLM未設定時に根拠資料を返します。LLMを設定した場合、検索語や取得した本文が設定先に送られることがあります。レポートの引用番号を検証し、取得済みの URL から出典一覧を生成します。番号の欠落・範囲外などでレポートを採用できないときは根拠資料を返します。引用先が主張を裏付けるかどうかは確認してください。
+- 直近30日の出典付きレポートには `research_recent` に `{"question":"Rustの最近のリリース","mode":"auto","output":"report"}` を渡します。日付不明の結果は除外します。`mode=local` は設定済みのLLMも呼び出さず、根拠資料を返します。SNSを指定して反響や記事数を比較するには、別途 [research_sources と compare_sources](docs/recent.md) を使います。
 - `crawl_site` の入力例は `{"url":"https://example.org/","max_depth":2,"max_pages":25,"index":true}` です。同一オリジン内で最大100ページ、深さ5まで巡回します。複数URLの個別取得には `batch_scrape` を使います。索引書き込みは XYZ_ALLOW_INDEX=1 と index=true の両方が必要です。
 - `get_job_status` と `get_job_results` に job_id を渡し、cursor=0 から1件ずつ取得します。キャンセルは `cancel_job`、再開は `resume_job` です。stdio終了時に中断されたジョブも同じ保存先とIDで再開できます。
 - ジョブは XYZ_JOB_DIR（既定 .xyz-jobs）に保存されます。同じ管理者トークンや保存先を共有すると互いのジョブを読めます。チームで使う場合は下記のエージェント別トークンを設定し、保存先へのアクセスを制限してください。
@@ -130,3 +131,5 @@ curl "$XYZ_SERVER_URL/api/v1/tools/search" \
 一連の検証は `tools/verify-local.sh` から実行できます。追加オプションは負荷試験の `LOAD_TEST=1`、抽出ワーカーの依存を導入したPythonの `EXTRACT_PYTHON`、Compose v2の `COMPOSE_BIN` です。
 
 ブラウザ試験を含めるには Playwright for Python と Chromium をインストールした環境の Python を `BROWSER_PYTHON` に指定します。`tools/test_browser.py` は実際の検索画面とテーマ保存を操作し、ローカルの模擬 Firecrawl エンドポイントで Chromium が生成した本文を検証します。復元試験には curl と bzip2 が必要です。
+
+[軽量版と Compose 版を同じ10万文書で検証する手順](docs/acceptance.md)

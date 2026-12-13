@@ -2060,6 +2060,12 @@ async fn local_search_100k() {
         "100k documents, 100 queries, 5 concurrent, p50 {:.2}ms p95 {:.2}ms",
         times[49], times[94]
     );
+    if let Some(parent) = std::env::var_os("XYZ_BENCH_PARENT") {
+        drop(app);
+        let target = tempfile::tempdir_in(parent).unwrap().keep();
+        std::fs::rename(dir.path(), target.join("index-docs")).unwrap();
+        eprintln!("Retained benchmark under {}", target.display());
+    }
     assert!(times[94] < 500.0);
 }
 

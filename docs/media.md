@@ -15,11 +15,13 @@
 | `get_site_graph` | ページから同じオリジンへの直接リンクを `from` と `to` で返す。 |
 | `extract_tables`、`extract_lists`、`extract_schema` | HTML の表の行、リスト項目、有効な JSON-LD ブロックをそれぞれ文書順に返す。 |
 | `extract_content`、`refresh_page`、`read_pdf` | `read_page` と同じ文字単位の `offset` と `max_chars` を使う。`refresh_page` はセッションの本文キャッシュを使わず再取得する。PDF は Poppler の `pdftotext` が必要で、OCR は行わない。 |
-| `get_screenshot` | `url` の取得可否を確認し、[セルフホスト版 Firecrawl](deploy.md) の `/v2/scrape` に最終 URL を送る。`data[0].screenshot` はサービスの応答値。応答が 2 MB を超える場合はエラーになる。 |
+| `get_screenshot` | `url` の最終 URL を確認し、`data[0].screenshot` に撮影結果を返す。Compose 標準の出力は 1280 × 800 の JPEG データ URL。応答全体の上限は 2 MB。 |
 
 フィード、サイトマップ、グラフ、表、リスト、JSON-LD では、例えば `{"url":"https://example.org/feed.xml","limit":5,"offset":0}` を渡す。`source` はリダイレクト後の取得元。`next_offset` に数値があれば次回の `offset` に使う。1回につき最大50件、24,000バイト、対象は先頭1,000件まで。各回に再取得するため更新で順序が変わる場合がある。
 
-スクリーンショットには `FIRECRAWL_URL` と、必要に応じて `FIRECRAWL_API_KEY` を設定する。Firecrawl が独自にアドレスを解決し、ブラウザがページ内のリソースを読み込むため、Firecrawl 側でも内部ネットワークへの通信を制限する。
+Compose では `capture` サービスが Firecrawl の Playwright 実装を拡張し、撮影ごとに新しいブラウザーコンテキストを使用する。取得元のページが外部リソースを読み込むため、運用時に内部ネットワークへの送信を制限する。
+
+Rust 単体版の撮影には `XYZ_SCREENSHOT_URL` に互換サービスのベース URL を指定する。未設定または空の場合は `FIRECRAWL_URL` と任意の `FIRECRAWL_API_KEY` を使う。この場合は撮影形式に対応する Firecrawl が必要。セルフホスト版 2.11.162 の標準構成は撮影に対応するエンジンを持たない。専用の撮影サービスには Firecrawl の認証情報を送らない。
 
 ## ローカルでの検証
 
@@ -29,6 +31,6 @@ Poppler の `pdftotext` をインストールし、`cargo test --locked --lib mc
 - リダイレクト後の RSS の相対 URL、サイトマップ、HTML リストの出典とページ送りを確認する。
 - 日本語 PDF を3文字ずつ読み、続きの位置と取得元を確認する。
 - メタ情報に本文が混ざらないことと、候補サービスが未設定なら検索候補が空になることを確認する。
-- スクリーンショットの試験では専用の子プロセスで `FIRECRAWL_URL` を模擬サーバーに設定し、リダイレクト先の URL と `formats` の送信、結果の画像 URL を確認する。`screenshot_worker` は親テストから自動実行される。
+- スクリーンショットの試験では専用の子プロセスで `XYZ_SCREENSHOT_URL` を模擬サーバーに設定し、リダイレクト先の URL と `formats` の送信、認証情報が送られないこと、結果の画像 URL を確認する。`screenshot_worker` は親テストから自動実行される。
 
 実際のブラウザによる撮影や外部検索サービスへの接続はこの試験の範囲外。

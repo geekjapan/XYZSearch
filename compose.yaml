@@ -13,6 +13,7 @@ services:
       XYZ_MCP_TOKEN: ${XYZ_MCP_TOKEN:-}
       XYZ_EXTRACTOR_URL: ${XYZ_EXTRACTOR_URL:-}
       XYZ_RENDER: ${XYZ_RENDER:-auto}
+      XYZ_SCREENSHOT_URL: ${XYZ_SCREENSHOT_URL-http://capture:3000}
       FIRECRAWL_URL: ${FIRECRAWL_URL:-http://firecrawl:3002}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       XYZ_LLM_MODEL: ${XYZ_LLM_MODEL:-}
@@ -41,7 +42,7 @@ services:
   # Firecrawl v2.11.162 (peeled commit), NuQ PostgreSQL backend
   firecrawl:
     networks: [default, render]
-    build: https://github.com/firecrawl/firecrawl.git#7666c1f9ae8720a6bba271e0f60b6a217f8a5210:apps/api
+    image: ghcr.io/firecrawl/firecrawl:2.11.162@sha256:1b223ef18d410f67615f32ccaa3dcedfc26af4286f096247bddca3b624545e63
     command: node dist/src/harness.js --start-docker
     ports: ["127.0.0.1:3002:3002"]
     depends_on:
@@ -83,6 +84,19 @@ services:
     cap_drop: [ALL]
     tmpfs: ["/tmp/.cache:noexec,nosuid,size=1g"]
     networks: [render]
+  capture:
+    build:
+      context: ./deploy/capture
+      additional_contexts:
+        renderer: service:playwright-service
+    environment:
+      PORT: "3000"
+      MAX_CONCURRENT_PAGES: "2"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 1g
+    pids_limit: 256
+    networks: [default]
   redis:
     image: redis:7-alpine
   rabbitmq:
