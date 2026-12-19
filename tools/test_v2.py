@@ -13,7 +13,7 @@ from test_restore import fixture
 
 
 def request(path, data=None, *, token="admin", method=None, status=200):
-    url = path if path.startswith(base + "/v2/") else base + "/v2/" + path
+    url = path if path.startswith((base + "/v2/", base + "/v1/")) else base + "/v2/" + path
     body = None if data is None else json.dumps(data).encode()
     req = Request(url, body, {"Content-Type": "application/json",
                               "Authorization": "Bearer " + token}, method=method)
@@ -41,6 +41,26 @@ def check():
     request("agent", dict(urls=["https://example.org/"], prompt="title"), token="reader", status=400)
     public = "https://books.toscrape.com/"
     private = "http://127.0.0.1/"
+    legacy = base + "/v1/scrape"
+    request(legacy, dict(url=public), token="invalid", status=401)
+    request(legacy, dict(url=public), token="reader", status=400)
+    request(legacy, dict(url=private), status=422)
+    sdk = dict(onlyMainContent=True, removeBase64Images=True, fastMode=False,
+               blockAds=True, storeInCache=True, maxAge=14400000,
+               formats=["markdown"], mobile=False)
+    request("scrape", dict(sdk, url=public), token="reader", status=400)
+    request("scrape", dict(sdk, url=public, storeInCache=False), token="reader", status=400)
+    empty = dict(query, query="unindexedtestxyz", scrapeOptions=sdk)
+    assert request("search", empty)["data"]["web"] == []
+    for key in ("removeBase64Images", "fastMode", "blockAds", "mobile"):
+        changed = dict(sdk, **{key: not sdk[key]})
+        request("scrape", dict(changed, url=public), token="reader", status=422)
+        request("search", dict(empty, scrapeOptions=changed), status=422)
+    render = dict(url=public, formats=["rawHtml"], onlyMainContent=False,
+                  timeout=11000, maxAge=0, skipTlsVerification=False)
+    request("scrape", render, token="reader", status=400)
+    for forbidden in [dict(maxAge=-1), dict(timeout=0), dict(skipTlsVerification=True)]:
+        request("scrape", dict(render, **forbidden), status=422)
     request("scrape", dict(url=public), token="reader", status=400)
     request("scrape", dict(url=public, unknown=True), status=422)
     request("scrape", dict(url=private), status=422)
@@ -69,6 +89,16 @@ def check():
     assert page["data"][0]["metadata"]["sourceURL"] == public+"1" and "next" not in page
     request("crawl/" + job, method="DELETE")
     if "--live" in sys.argv:
+        assert "A Light in the Attic" in request("scrape", dict(sdk, url=public))["data"]["markdown"]
+        raw = request("scrape", render)["data"]
+        assert "A Light in the Attic" in raw["rawHtml"]
+        metadata = raw["metadata"]
+        assert metadata["url"] == public and metadata["statusCode"] == 200
+        assert metadata["contentType"].lower().startswith("text/html")
+        old = request(legacy, dict(url=public, maxAge=3600000))["data"]
+        assert "A Light in the Attic" in old["markdown"]
+        assert metadata["scrapeId"] and metadata["scrapeId"] != old["metadata"]["scrapeId"]
+        request("scrape", dict(render, timeout=1), status=504)
         page = request("scrape", dict(url=public, formats=["markdown","rawHtml","links"]))["data"]
         assert "A Light in the Attic" in page["markdown"] and "<html" in page["rawHtml"]
         assert page["metadata"]["sourceURL"] == public and len(page["links"]) > 1

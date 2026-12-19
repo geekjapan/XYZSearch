@@ -98,6 +98,8 @@ pub(crate) fn formats<'a>(names: impl Iterator<Item = &'a str>) -> Result<Vec<Fo
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ScrapeResult {
     pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http: Option<crate::fetch::HttpMetadata>,
     /// `ok` when the page was fetched and parsed, `error` otherwise.
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,6 +207,7 @@ impl ScrapeResult {
         let retry_after_secs = crate::crawl::retry_after_secs(&message);
         Self {
             url: url.to_string(),
+            http: None,
             status: "error",
             error: Some(message),
             error_kind,
@@ -281,6 +284,7 @@ pub(crate) async fn scrape_one(
         {
             return ScrapeResult {
                 url: final_url,
+                http: None,
                 status: "not_modified",
                 error: None,
                 error_kind: None,
@@ -313,6 +317,7 @@ pub(crate) async fn scrape_one(
             };
         }
         if let crate::fetch::ServedBody::Pdf {
+            http,
             bytes,
             last_modified,
             etag,
@@ -326,6 +331,7 @@ pub(crate) async fn scrape_one(
                     let truncated = text.chars().count() > max_chars;
                     ScrapeResult {
                         url: final_url,
+                        http: Some(http),
                         status: "ok",
                         error: None,
                         error_kind: None,
@@ -413,6 +419,7 @@ pub(crate) async fn scrape_markup(
     include_fingerprint: bool,
 ) -> Result<(ScrapeResult, Option<String>), tokio::task::JoinError> {
     let crate::fetch::ServedBody::Markup {
+        http,
         body,
         x_robots_tag,
         last_modified,
@@ -446,6 +453,7 @@ pub(crate) async fn scrape_markup(
         let refresh = crate::content::meta_refresh_target(&document, base.as_ref());
         let mut result = ScrapeResult {
             url: owned_url,
+            http,
             status: "ok",
             error: None,
             error_kind: None,
@@ -880,6 +888,7 @@ mod tests {
     fn a_result_carries_only_the_requested_formats() {
         let result = ScrapeResult {
             url: "https://example.com/".into(),
+            http: None,
             status: "ok",
             error: None,
             error_kind: None,

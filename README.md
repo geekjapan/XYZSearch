@@ -46,7 +46,7 @@ rustxng-index search --index index-docs-v4 "Python tutorial"
 |目的|入口|追加の設定|
 |---|---|---|
 |[ブラウザの継続操作と取得前の操作](docs/browser.md)|browser_create、interact、browser_close、scrape_page の actions|capture と直接取得権限|
-|[Firecrawl v2 互換 API](docs/v2.md)|8080 番の /v2/search、/v2/scrape、/v2/crawl など|Bearer トークン、対応するツールの権限|
+|[Firecrawl 互換 API](docs/v2.md)|8080 番の /v1/scrape、/v2/search、/v2/scrape、/v2/crawl など|Bearer トークン、対応するツールの権限|
 |[サイト内の URL 探索](docs/map.md)|map_site|検索補完の既定はローカル索引|
 |[LLM による構造化抽出](docs/extraction.md)|extract_llm|設定済みのモデルと検証ワーカー|
 |[定期監視と変更通知](docs/monitor.md)|monitor_create、monitor_check、monitor_history、monitor_list、monitor_stop|自動実行には serve、通知には Webhook|

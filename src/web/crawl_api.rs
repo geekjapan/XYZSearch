@@ -567,6 +567,7 @@ async fn fetch_page(
         bytes,
         last_modified,
         etag,
+        ..
     } = served_body
     {
         // A PDF is a leaf: its text fills `markdown` and it has no links to
@@ -628,6 +629,7 @@ async fn fetch_page(
         last_modified,
         etag,
         link_header,
+        ..
     } = served_body
     else {
         // Unreachable while Pdf and NotModified are handled above — keep

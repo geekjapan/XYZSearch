@@ -27,9 +27,25 @@ curl http://127.0.0.1:3002/v2/search -H 'Content-Type: application/json' -d '{"q
 
 個人が管理するホストでの利用を想定する。ポートはループバック限定。既定では Firecrawl と Web API に認証がなく、MCP の公開 URL 直接取得と索引登録は無効。共有前に認証付きリバースプロキシと送信先の制限を設ける。MCP に Bearer 認証を設定するには、`.env` に `XYZ_MCP_TOKEN` を設定してコンテナを再作成する。権限はサーバー単位で `XYZ_ALLOW_FETCH=1`、`XYZ_ALLOW_INDEX=1` に変更できる。NuQ 用には初回起動前に `NUQ_PASSWORD` を設定できる。
 
+## Firecrawl サーバーを起動せずに描画する
+
+同梱の Playwright をベースにした `capture` へ直接接続できる。試験用の独立したプロジェクトで、空きポートと専用のデータ領域を使う。既定の 8080 番を使う場合は、既存環境との競合を先に確認する。
+
+```sh
+export XYZ_MCP_TOKEN="$(openssl rand -hex 32)"
+export XYZ_ALLOW_FETCH=1 XYZ_RENDER=auto
+export XYZ_RENDER_URL=http://capture:3000 FIRECRAWL_URL=
+export SEARXNG_BASE_URL=http://127.0.0.1:8080
+docker compose -p xyztrial up -d --build --no-deps capture xyzsearch
+```
+
+`XYZ_RENDER_URL` は内部サービスのベース URL。設定すると描画は `/session/scrape` を使い、Firecrawl の鍵を送らない。描画先と API の双方を同じ版に更新する。描画後の URL の変更、HTTP エラー、サイズ超過は拒否する。描画失敗時は従来どおり静的 HTML を返す場合がある。描画の成否は本文や DOM で確認する。
+
+`FIRECRAWL_URL` を明示的に空にすると `search_firecrawl` の接続先もなくなる。未設定なら従来どおり `http://firecrawl:3002` を使う。自分自身の XYZSearch API を描画先に指定しない。通常の検索の外部フォールバックは独立した設定で、索引に限定するには `mode=local` を指定する。
+
 ## ブラウザ描画
 
-ページリーダーの `XYZ_RENDER=auto` はスクリプトがあり、静的本文が 200 文字未満の HTML を Firecrawl の `/v2/scrape` に再取得させる。`off` は描画を無効化する。描画が必要と分かっているパスを指定すると、静的本文の先行ダウンロードを省ける。
+`XYZ_RENDER_URL` が未設定の場合、ページリーダーの `XYZ_RENDER=auto` はスクリプトがあり、静的本文が 200 文字未満の HTML を Firecrawl の `/v2/scrape` に再取得させる。`off` は描画を無効化する。描画が必要と分かっているパスを指定すると、静的本文の先行ダウンロードを省ける。
 
 ```sh
 XYZ_RENDER_PREFIXES=https://quotes.toscrape.com/js/ docker compose up -d xyzsearch

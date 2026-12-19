@@ -2,6 +2,23 @@
 use super::*;
 use axum::extract::Path;
 
+// firecrawl-py 4.63 sends these defaults even for a plain Markdown scrape.
+// They select our existing behavior, not an ad blocker or image filter.
+#[derive(Default)]
+struct SdkDefault<const VALUE: bool>;
+
+impl<'de, const VALUE: bool> Deserialize<'de> for SdkDefault<VALUE> {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        if bool::deserialize(input)? == VALUE {
+            Ok(Self)
+        } else {
+            Err(serde::de::Error::custom(
+                "Unsupported non-default scrape option",
+            ))
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Options {
@@ -10,6 +27,19 @@ pub(super) struct Options {
     actions: Vec<Value>,
     wait_for: Option<u32>,
     only_main_content: Option<bool>,
+    #[serde(default, rename = "blockAds")]
+    _block_ads: SdkDefault<true>,
+    #[serde(default, rename = "removeBase64Images")]
+    _remove_base64_images: SdkDefault<true>,
+    #[serde(default, rename = "fastMode")]
+    _fast_mode: SdkDefault<false>,
+    #[serde(default, rename = "mobile")]
+    _mobile: SdkDefault<false>,
+    // Scrapes always fetch fresh, regardless of the permitted cache age.
+    #[serde(default, rename = "maxAge")]
+    _max_age: u64,
+    #[serde(default, rename = "storeInCache")]
+    _store_in_cache: bool,
 }
 
 impl Options {
@@ -27,6 +57,9 @@ impl Options {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Scrape {
     url: String,
+    timeout: Option<std::num::NonZeroU32>,
+    #[serde(default)]
+    skip_tls_verification: bool,
     #[serde(default)]
     keep_session: bool,
     #[serde(flatten)]
@@ -35,6 +68,12 @@ pub(super) struct Scrape {
 
 pub(super) fn document(mut page: Value) -> Value {
     let mut metadata = json!({"sourceURL":page["url"],"url":page["url"]});
+    if let Some(http) = page.get_mut("http") {
+        metadata["statusCode"] = http["status_code"].take();
+        if !http["content_type"].is_null() {
+            metadata["contentType"] = http["content_type"].take();
+        }
+    }
     for key in [
         "title",
         "description",
@@ -59,6 +98,23 @@ pub(super) fn document(mut page: Value) -> Value {
 }
 
 pub(super) async fn scrape(session: Session, Input(input): Input<Scrape>) -> Answer {
+    if input.skip_tls_verification {
+        return Err(invalid("TLS certificate verification is required"));
+    }
+    let Some(ms) = input.timeout else {
+        return scrape_document(session, input).await;
+    };
+    let deadline = session.started + std::time::Duration::from_millis(ms.get().into());
+    let expired = || Error(StatusCode::GATEWAY_TIMEOUT, "Scrape timed out".into());
+    if deadline <= tokio::time::Instant::now() {
+        return Err(expired());
+    }
+    tokio::time::timeout_at(deadline, scrape_document(session, input))
+        .await
+        .map_err(|_| expired())?
+}
+
+async fn scrape_document(session: Session, input: Scrape) -> Answer {
     let url = input.url;
     let mut options = input.options;
     if input.keep_session {
@@ -124,6 +180,7 @@ pub(super) async fn scrape(session: Session, Input(input): Input<Scrape>) -> Ans
         let result = session.call("get_screenshot", json!({"url":url})).await?;
         data["screenshot"] = result["data"][0]["screenshot"].clone();
     }
+    data["metadata"]["scrapeId"] = request_id()?.into();
     Ok(Json(json!({"success":true,"data":data})))
 }
 

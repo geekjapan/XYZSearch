@@ -397,6 +397,7 @@ impl McpServer {
             .browser_document("scrape", json!({"url":args.url,"actions":actions}))
             .await?;
         let served = crate::fetch::ServedBody::Markup {
+            http: None,
             body: page.html,
             x_robots_tag: None,
             last_modified: None,

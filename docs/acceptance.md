@@ -113,3 +113,44 @@ unset XYZ_MCP_TOKEN
 - `search_firecrawl` で日英各5問を実行します。同一の語について地域指定の有無を交互に切り替え、結果数、参照先の順位、言語・地域と応答時間を記録します。順位は検索元、時刻、キャッシュの影響を受けるため、固定の合否基準には使いません。
 
 外部サイトが変化した場合は、失敗した行と取得元を確認してください。継続的な回帰検証には固定 HTML と模擬 API を利用する `tools/verify-local.sh` を使います。
+
+## 旧 Firecrawl と XYZSearch の HTTP 応答を比較する
+
+`tools/compare_firecrawl.py` は2台へ同じ公開サンプルを送る。候補側には `tools/compare-seeds.txt` の10件を収集した試験索引、取得権限と[独立した描画サービス](deploy.md)が必要。旧機の検索は公開の例題を外部に送る場合がある。候補の検索には `mode=local` を付ける。
+
+接続先は信頼するサーバーのルート URL を指定する。候補の鍵は `XYZ_MCP_TOKEN`、旧機の鍵が必要なときは `FIRECRAWL_API_KEY` を環境変数に設定する。SSH トンネルを使う場合も、候補の `SEARXNG_BASE_URL` と利用者から見える URL を一致させる。
+
+```sh
+python3 tools/test_compare_firecrawl.py
+python3 tools/compare_firecrawl.py --baseline http://firecrawl:3002 \
+  --candidate http://127.0.0.1:18080 > comparison.json
+```
+
+既定では匿名取得、認証付き取得、v1 取得、オプション付き取得、JS 描画、検索、Map を確認する。旧機が匿名で応答しても、候補には 401 を要求する。JS はスクリプト中の人名を除き、描画された著者要素と URL、HTTP 状態を検査する。旧機の Map は警告付き0件も記録対象とし、候補には有効なリンクを要求する。
+
+`--jobs` を追加すると各サーバーで Crawl と Batch を各1回開始し、同じサーバーで完了まで照会する。ジョブが保存されるので実運用の要求を流用しない。応答で指定された URL には追従せず、照会 URL の不一致は不合格とする。時刻3項目の有無を `timing_fields` に記録し、処理完了の判定と分ける。
+
+出力は判定と件数、応答時間などの JSON。鍵、本文、検索語、ジョブ ID は出力しない。いずれかのケースが失敗した場合も JSON を出して終了コード1を返す。各時間は1回の観測で、外部サイトの状態やキャッシュ、ポーリングの待ち時間も含む。
+
+## Python SDK で取得結果を検証する
+
+上記と同じ試験索引・取得権限・描画サービスを用意し、信頼できる XYZSearch に対して実施する。SDK の検索には XYZSearch 独自の `mode` を付けないため、索引が空だと公開の試験語が外部に送られる可能性がある。認証には環境変数 `XYZ_MCP_TOKEN` を使う。次の例では比較用に転送したポートを指定している。
+
+```sh
+python3 -m venv /tmp/xyz-sdk-check
+/tmp/xyz-sdk-check/bin/python -m pip install firecrawl-py==4.63.0
+/tmp/xyz-sdk-check/bin/python tools/check_firecrawl_sdk.py --candidate http://127.0.0.1:18080
+```
+
+v2 の取得メタデータ、描画後の本文、Map、検索、本文付き検索、v1 取得、非公開 URL に対する例外を SDK の返すオブジェクトで確認する。通常の回帰試験では SDK をインストールせず、同じ既定値を含むリクエストを `tools/test_v2.py` で検証する。
+
+## 自前検索の改修前後を反復測定する
+
+同じ10件の試験索引を持つ隔離した XYZSearch を2つ用意する。改修前の鍵は `XYZ_PREVIOUS_TOKEN`、候補の鍵は `XYZ_MCP_TOKEN` に設定する。旧 Firecrawl や本番には実行しない。
+
+```sh
+python3 tools/compare_local_search.py --previous http://127.0.0.1:18081 \
+  --candidate http://127.0.0.1:18080
+```
+
+各サーバーに同時数1と5で100件ずつ、先に測る側を入れ替えながら5回実行する。日英の検索で期待言語の公式チュートリアルが上位2件に入ることと `fallbackUsed=false` を確認し、失敗したら停止する。全2,000件が成功すると各回の p95 とその中央値をミリ秒で出力する。

@@ -405,8 +405,18 @@ struct CachedPage {
     content: PageContent,
 }
 
+/// Headers from the final successful HTTP response, before extraction.
+#[derive(Debug, Clone, serde::Serialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct HttpMetadata {
+    pub status_code: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
 enum PageBody {
     Text {
+        http: HttpMetadata,
         url: reqwest::Url,
         content: String,
         html_media_type: Option<&'static str>,
@@ -423,6 +433,7 @@ enum PageBody {
         link_header: Option<String>,
     },
     Pdf {
+        http: HttpMetadata,
         bytes: Vec<u8>,
         url: reqwest::Url,
         last_modified: Option<String>,
@@ -440,6 +451,7 @@ enum PageBody {
 /// text: markup it parses itself, or PDF bytes it extracts.
 pub enum ServedBody {
     Markup {
+        http: Option<HttpMetadata>,
         body: String,
         x_robots_tag: Option<String>,
         last_modified: Option<String>,
@@ -448,6 +460,7 @@ pub enum ServedBody {
         link_header: Option<String>,
     },
     Pdf {
+        http: HttpMetadata,
         bytes: Vec<u8>,
         last_modified: Option<String>,
         etag: Option<String>,
@@ -813,6 +826,7 @@ impl PageReader {
                 PageBody::Text {
                     content,
                     url: final_url,
+                    http,
                     x_robots_tag,
                     last_modified,
                     etag,
@@ -823,6 +837,7 @@ impl PageReader {
                 hops,
             ) => Ok((
                 ServedBody::Markup {
+                    http: Some(http),
                     body: content,
                     x_robots_tag,
                     last_modified,
@@ -834,6 +849,7 @@ impl PageReader {
             )),
             (
                 PageBody::Pdf {
+                    http,
                     bytes,
                     url,
                     last_modified,
@@ -843,6 +859,7 @@ impl PageReader {
                 hops,
             ) => Ok((
                 ServedBody::Pdf {
+                    http,
                     bytes,
                     last_modified,
                     etag,
@@ -1262,12 +1279,15 @@ impl PageReader {
                 response.status()
             ));
         }
-        let content_type = response
+        let declared = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("text/html")
-            .to_ascii_lowercase();
+            .and_then(|value| value.to_str().ok());
+        let http = HttpMetadata {
+            status_code: response.status().as_u16(),
+            content_type: declared.filter(|s| s.len() <= 512).map(str::to_owned),
+        };
+        let content_type = declared.unwrap_or("text/html").to_ascii_lowercase();
         let media_type = content_type.split(';').next().unwrap_or_default().trim();
         let is_text = media_type.starts_with("text/") || media_type.contains("xhtml");
         let is_markup = markup
@@ -1316,6 +1336,7 @@ impl PageReader {
         if body.starts_with(b"%PDF-") {
             Ok((
                 PageBody::Pdf {
+                    http,
                     bytes: body,
                     url: response.url().clone(),
                     last_modified,
@@ -1328,6 +1349,7 @@ impl PageReader {
         } else if is_text || is_markup {
             Ok((
                 PageBody::Text {
+                    http,
                     url: response.url().clone(),
                     content: decode_text(&body, &content_type),
                     html_media_type,

@@ -16,6 +16,7 @@ python3 tools/test_agent.py "$binary"
 python3 tools/test_themes.py "$binary"
 python3 tools/test_access.py "$binary"
 python3 tools/test_v2.py "$binary"
+python3 tools/test_compare_firecrawl.py
 python3 tools/test_monitor.py "$binary"
 python3 tools/test_documents.py "$binary"
 python3 tools/test_documents.py "$binary" --missing-python

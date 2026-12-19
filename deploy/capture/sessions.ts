@@ -24,6 +24,7 @@ const lifetime = Math.min(600000, Math.max(1000, Number(process.env.XYZ_BROWSER_
 type Session = {
   owner: string;
   page: Page;
+  initialStatus: number;
   security: ContextSecurityState;
   state: 'idle' | 'busy' | 'closed';
   expire: NodeJS.Timeout;
@@ -40,7 +41,7 @@ async function dispose(id: string) {
   pageSemaphore.release();
 }
 
-async function createSession(owner: string, url: string) {
+async function createSession(owner: string, url: string, renderOnly: boolean) {
   await assertSafeTargetUrl(url);
   if (new URL(url).username || new URL(url).password) throw new InsecureConnectionError(url, 'credentials');
   if (pageSemaphore.getAvailablePermits() === 0) return;
@@ -53,11 +54,14 @@ async function createSession(owner: string, url: string) {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     context.on('page', popup => void popup.close().catch(() => {}));
-    const response = await page.goto(url, { waitUntil: 'load', timeout: 15000 });
+    const response = await page.goto(url, { waitUntil: 'load', timeout: renderOnly ? 11000 : 15000 });
     if (!response?.ok() || securityState.blockedNavigationRequestUrl) throw new Error('Navigation failed');
+    if (renderOnly && (response.request().redirectedFrom() || response.url() !== url)) {
+      throw new Error('Render target changed');
+    }
     const id = randomBytes(16).toString('hex');
     const session: Session = {
-      owner, page, security: securityState, state: 'idle',
+      owner, page, initialStatus: response.status(), security: securityState, state: 'idle',
       expire: setTimeout(() => void dispose(id), lifetime),
     };
     sessions.set(id, session);
@@ -144,6 +148,7 @@ async function execute(session: Session, actions: BrowserAction[]) {
 app.post('/session/:operation', async (req: Request, res: Response) => {
   const { owner, url } = req.body ?? {};
   const operation = req.params.operation;
+  const renderOnly = operation === 'scrape' && req.body?.renderOnly === true;
   const opening = operation === 'create' || operation === 'scrape';
   const actions = operation === 'interact' || operation === 'scrape' ? req.body?.actions : [];
   if (typeof operation !== 'string' || typeof owner !== 'string' || owner.length > 256 ||
@@ -154,7 +159,7 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
   }
   let id: string | undefined;
   try {
-    id = opening ? await createSession(owner, url) : req.body.id;
+    id = opening ? await createSession(owner, url, renderOnly) : req.body.id;
     if (opening && !id) {
       res.status(503).json({ error: 'Browser busy' });
       return;
@@ -180,7 +185,12 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
       const result = await execute(session, actions);
       if (operation === 'scrape' || res.destroyed) await dispose(id);
       else session.state = 'idle';
-      res.json(operation === 'scrape' ? result : { id, ...result });
+      if (renderOnly) {
+        if (result.url !== url) throw new Error('Render target changed');
+        res.json({ ...result, statusCode: session.initialStatus });
+      } else {
+        res.json(operation === 'scrape' ? result : { id, ...result });
+      }
     } finally {
       clearTimeout(timer);
     }

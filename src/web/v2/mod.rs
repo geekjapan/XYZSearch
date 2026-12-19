@@ -14,6 +14,10 @@ use axum::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+pub(super) fn legacy_routes() -> Router<AppState> {
+    Router::new().route("/scrape", post(pages::scrape))
+}
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/search", post(search))
@@ -73,6 +77,7 @@ fn invalid(message: impl Into<String>) -> Error {
 type Answer = Result<Json<Value>, Error>;
 
 struct Session {
+    started: tokio::time::Instant,
     client: tools::Client,
     base: String,
 }
@@ -82,6 +87,7 @@ impl FromRequestParts<AppState> for Session {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Error> {
         Ok(Self {
+            started: tokio::time::Instant::now(),
             client: tools::connect(state, &parts.headers).await?,
             base: state.base_url().trim_end_matches('/').to_owned(),
         })

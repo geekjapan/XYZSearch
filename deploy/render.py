@@ -1,4 +1,4 @@
-"""RustXNG page renderer protocol to Firecrawl v2. Input URLs already passed the native page reader."""
+"""Render an HTML page checked by the native reader via capture or Firecrawl v2."""
 import base64
 import json
 import os
@@ -12,6 +12,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def post(endpoint, params, max_bytes, key=None):
+    request = urllib.request.Request(endpoint, data=json.dumps(params).encode(),
+                                     headers={"Content-Type": "application/json"})
+    if key:
+        request.add_header("Authorization", "Bearer " + key)
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with client.open(request, timeout=13) as response:
+        return json.loads(response.read(max_bytes * 3))
+
+
 def render(page, env):
     html = page["html"]
     mode = env.get("XYZ_RENDER", "auto")
@@ -23,27 +33,30 @@ def render(page, env):
         visible = re.sub(r"<(head|script|style|noscript)\b[^>]*>.*?</\1\s*>", "", html, flags=re.I | re.S)
         if len("".join(re.sub(r"<[^>]*>", "", visible).split())) >= 200:
             return html
-    endpoint = env["FIRECRAWL_URL"].rstrip("/") + "/v2/scrape"
-    params = {"url": page["url"], "formats": ["rawHtml"], "timeout": 11000,
-              "onlyMainContent": False, "skipTlsVerification": False}
-    if html is None:
-        params["maxAge"] = 0
+    if env.get("XYZ_RENDER_URL"):
+        endpoint = env["XYZ_RENDER_URL"].rstrip("/") + "/session/scrape"
+        params = {"url": page["url"], "owner": "renderer", "renderOnly": True,
+                  "actions": [{"type": "wait", "milliseconds": 500}]}
+        reply = post(endpoint, params, page["max_bytes"])
+        if reply["url"] != page["url"] or not 200 <= reply["statusCode"] < 300:
+            raise ValueError("Capture did not serve the checked URL")
+        rendered = reply["html"]
     else:
-        params["waitFor"] = 500
-    request = urllib.request.Request(endpoint, data=json.dumps(params).encode(),
-                                     headers={"Content-Type": "application/json"})
-    if env.get("FIRECRAWL_API_KEY"):
-        request.add_header("Authorization", "Bearer " + env["FIRECRAWL_API_KEY"])
-    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with client.open(request, timeout=13) as response:
-        reply = json.loads(response.read(page["max_bytes"] * 3))
-    if html is None:
-        metadata = reply["data"]["metadata"]
-        if metadata["url"] != page["url"] or not 200 <= metadata["statusCode"] < 300:
-            raise ValueError("Firecrawl did not serve the checked URL")
-    rendered = reply["data"]["rawHtml"]
-    if not reply["success"] or not rendered or len(rendered.encode()) > page["max_bytes"]:
-        raise ValueError("invalid Firecrawl response")
+        endpoint = env["FIRECRAWL_URL"].rstrip("/") + "/v2/scrape"
+        params = {"url": page["url"], "formats": ["rawHtml"], "timeout": 11000, "maxAge": 0,
+                  "onlyMainContent": False, "skipTlsVerification": False}
+        if html is not None:
+            params["waitFor"] = 500
+        reply = post(endpoint, params, page["max_bytes"], env.get("FIRECRAWL_API_KEY"))
+        if not reply["success"]:
+            raise ValueError("Firecrawl rendering failed")
+        if html is None:
+            metadata = reply["data"]["metadata"]
+            if metadata["url"] != page["url"] or not 200 <= metadata["statusCode"] < 300:
+                raise ValueError("Firecrawl did not serve the checked URL")
+        rendered = reply["data"]["rawHtml"]
+    if not rendered or len(rendered.encode()) > page["max_bytes"]:
+        raise ValueError("invalid renderer response")
     return rendered
 
 
@@ -52,4 +65,5 @@ if __name__ == "__main__":
         body = render(json.loads(sys.stdin.readline()), os.environ)
         print(json.dumps({"type": "html", "body": base64.b64encode(body.encode()).decode()}))
     except Exception:
-        print(json.dumps({"type": "error", "message": "Firecrawl rendering failed"}))
+        backend = "Capture" if os.environ.get("XYZ_RENDER_URL") else "Firecrawl"
+        print(json.dumps({"type": "error", "message": backend + " rendering failed"}))
