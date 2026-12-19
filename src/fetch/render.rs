@@ -12,11 +12,38 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::AcceptLanguage;
 use super::direct::{MAX_BODY_BYTES, is_fetchable};
+use crate::network::{CappedReadError, read_capped_body};
 
 const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REQUESTS: usize = 64;
 const MAX_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
 static RENDERERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+fn bridge_vars(command: &[String], capture: bool) -> &'static [&'static str] {
+    let [python, script] = command else {
+        return &[];
+    };
+    let interpreter = std::path::Path::new(python)
+        .file_name()
+        .and_then(|s| s.to_str());
+    let path = std::path::Path::new(script);
+    let bundled = include_bytes!("../../deploy/render.py");
+    if !matches!(interpreter, Some("python" | "python3" | "python.exe"))
+        || !path.is_absolute()
+        || !path.ends_with("render.py")
+        || !path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == bundled.len() as u64)
+        || !std::fs::read(path).is_ok_and(|bytes| bytes == bundled.as_slice())
+    {
+        return &[];
+    }
+    if capture {
+        &["XYZ_RENDER", "XYZ_RENDER_URL"]
+    } else {
+        &["XYZ_RENDER", "FIRECRAWL_URL", "FIRECRAWL_API_KEY"]
+    }
+}
 
 #[derive(Clone)]
 pub(super) enum Route {
@@ -142,7 +169,14 @@ async fn run(
         max_bytes,
     } = job;
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let mut child = tokio::process::Command::new(&command[0])
+    let mut process = tokio::process::Command::new(&command[0]);
+    let capture = std::env::var_os("XYZ_RENDER_URL").is_some_and(|url| !url.is_empty());
+    let mut child = super::pdf::safe_child_env(&mut process)
+        .envs(
+            bridge_vars(&command, capture)
+                .iter()
+                .filter_map(|&name| std::env::var_os(name).map(|value| (name, value))),
+        )
         .args(&command[1..])
         .env("TMPDIR", directory.path())
         .env("TEMP", directory.path())
@@ -304,13 +338,14 @@ async fn resource(
         })
         .collect();
     let limit = MAX_BODY_BYTES.min(remaining);
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        if chunk.len() > limit - body.len() {
-            return Err("page rendering exceeds its decoded resource byte limit".into());
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = read_capped_body(&mut response, limit)
+        .await
+        .map_err(|error| match error {
+            CappedReadError::Transport(error) => error.to_string(),
+            CappedReadError::TooLarge => {
+                "page rendering exceeds its decoded resource byte limit".to_string()
+            }
+        })?;
     Ok((status, headers, body))
 }
 
@@ -321,6 +356,20 @@ mod tests {
 
     use axum::http::{HeaderMap, header};
     use axum::{Router, routing::get};
+
+    #[test]
+    fn only_the_firecrawl_bridge_receives_its_api_key() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("render.py");
+        std::fs::write(&path, include_bytes!("../../deploy/render.py")).unwrap();
+        let bridge = ["/usr/bin/python3".to_owned(), path.display().to_string()];
+        assert!(bridge_vars(&bridge, false).contains(&"FIRECRAWL_API_KEY"));
+        assert_eq!(bridge_vars(&bridge, true), ["XYZ_RENDER", "XYZ_RENDER_URL"]);
+        assert!(bridge_vars(&["python3".into(), "/other/render.py".into()], false).is_empty());
+        assert!(bridge_vars(&["custom".into(), bridge[1].clone()], false).is_empty());
+        std::fs::write(&path, b"print('different script')").unwrap();
+        assert!(bridge_vars(&bridge, false).is_empty());
+    }
 
     #[tokio::test]
     async fn broker_applies_the_explicit_language_without_weakening_destination_checks() {

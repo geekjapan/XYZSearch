@@ -35,6 +35,12 @@ def check():
     result = request("search", query, token="reader")
     assert result["data"]["web"][0]["url"].endswith("/wiki/Recovery") and result["creditsUsed"] == 0
     assert request("search", dict(query, lang="en", country="US"))["data"]["web"]
+    for mode in ("local", "local_only", "auto"):
+        mixed = request("search", dict(query, mode=mode, sources=["web", "news", "images"]))
+        assert mixed["data"]["web"] == result["data"]["web"], mixed
+        assert mixed["data"]["news"] == mixed["data"]["images"] == [], mixed
+        assert mixed["fallbackUsed"] is False, mixed
+    request("search", dict(query, sources=["news"]), token="reader", status=400)
     request("search", dict(query, unsupported=True), status=422)
     request("search", dict(query, scrapeOptions={"formats":["unsupported"]}), status=422)
     request("extract", dict(urls=["https://example.org/"], prompt="title", schema={}), token="reader", status=400)

@@ -34,7 +34,7 @@ fn timestamp(value: &str) -> Option<i64> {
         })
 }
 
-const DIRECTORY: &str = "link-graph";
+pub(crate) const DIRECTORY: &str = "link-graph";
 /// Replace a source's outbound links, or forget it on removal.
 pub fn record(path: &str, page: &CrawledPage, links: &[String]) -> Result<(), String> {
     static ANCHOR: LazyLock<regex::Regex> =
@@ -235,6 +235,8 @@ mod tests {
         CrawledPage {
             url: url.into(),
             depth: 0,
+            fetched_at: None,
+            chunks: None,
             status: "ok",
             error: None,
             error_kind: None,

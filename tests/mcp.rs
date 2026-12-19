@@ -11,8 +11,8 @@ use axum::Router;
 use axum::http::header;
 use axum::response::Redirect;
 use axum::routing::get;
-use rmcp::model::{CallToolRequestParams, CallToolResult};
-use rmcp::service::RunningService;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorCode};
+use rmcp::service::{RunningService, ServiceError};
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
@@ -174,7 +174,7 @@ async fn connect_with_removal(
             settings.search.local_index_path = format!("{root}/index");
         }
     }
-    let searcher = Searcher::new(settings).expect("searcher");
+    let mut searcher = Searcher::new(settings).expect("searcher");
 
     let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
     let overrides = [(
@@ -185,6 +185,9 @@ async fn connect_with_removal(
         overrides[0].clone(),
         ("docs.example.com".into(), overrides[0].1),
     ];
+    // `research` reads pages through the searcher's own reader.
+    searcher.page_reader =
+        rustxng::fetch::PageReader::new(&searcher.settings.outgoing, &overrides).unwrap();
     let server = McpServer::with_page_overrides(Arc::new(searcher), &overrides).unwrap();
     tokio::spawn(async move {
         let running = server.serve(server_transport).await.expect("server");
@@ -241,6 +244,7 @@ async fn tools_are_listed_read_only_with_schemas() {
             "get_job_results",
             "get_job_status",
             "read_page",
+            "research",
             "scrape_page",
             "search",
             "search_and_read"
@@ -252,12 +256,156 @@ async fn tools_are_listed_read_only_with_schemas() {
         assert!(tool.output_schema.is_some(), "{}", tool.name);
         let input = serde_json::to_value(&*tool.input_schema).unwrap();
         assert_eq!(input["additionalProperties"], json!(false), "{}", tool.name);
+        if ["search", "read_page"].contains(&tool.name.as_ref()) {
+            assert_eq!(input["properties"]["query"]["maxLength"], 2048);
+        }
         // No nullable types: strict tool-calling clients reject them.
         assert!(
             !input.to_string().contains("null"),
             "{}: {input}",
             tool.name
         );
+    }
+    let tool = |name: &str| tools.iter().find(|tool| tool.name == name).unwrap();
+    let research = serde_json::to_value(&*tool("research").input_schema).unwrap();
+    assert_eq!(research["required"], json!(["query"]));
+    for (name, default, minimum, maximum) in [
+        ("depth", 1, Some(1), 3),
+        ("max_queries", 3, Some(1), 10),
+        ("max_sources", 8, Some(1), 20),
+    ] {
+        let property = &research["properties"][name];
+        assert_eq!(property["default"], default, "{property}");
+        assert_eq!(property["minimum"].as_i64(), minimum, "{property}");
+        assert_eq!(property["maximum"], maximum, "{property}");
+    }
+    for name in ["research", "scrape_page"] {
+        let input = serde_json::to_value(&*tool(name).input_schema).unwrap();
+        let budget = &input["properties"]["max_tokens"];
+        assert_eq!(budget["type"], "integer", "{name}: {budget}");
+        assert_eq!(budget["default"], 0, "{name}: {budget}");
+        assert_eq!(
+            budget["anyOf"],
+            json!([{"const": 0}, {"minimum": 256, "maximum": 64000}]),
+            "{name}: {budget}"
+        );
+        let description = budget["description"].as_str().unwrap();
+        assert!(description.contains("0 (default"), "{name}: {description}");
+        assert!(description.contains("256..=64000"), "{name}: {description}");
+    }
+    let output = |name: &str| serde_json::to_value(tool(name).output_schema.as_deref()).unwrap();
+    assert!(output("research")["properties"]["budget_usage"].is_object());
+    let scrape = output("scrape_page");
+    assert_eq!(scrape["properties"]["chunks"]["type"], "array");
+    let required = scrape["required"].as_array().unwrap();
+    assert!(!required.contains(&json!("chunks")), "{required:?}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn scrape_page_budgets_and_chunks_are_exact() {
+    let sections: String = (0..20)
+        .map(|index| {
+            format!("<h2>Part {index}</h2><p>所有権 \"rule\" {index}. Owners drop values.</p>")
+        })
+        .collect();
+    let Fixture { client, origin, .. } =
+        connect_with_page(format!("<article><h1>Guide</h1>{sections}</article>")).await;
+    call(&client, "search", json!({"query": "rust", "limit": 1})).await;
+    let url = format!("{origin}/rust");
+    let whole = call(
+        &client,
+        "scrape_page",
+        json!({"url": url, "formats": "markdown,chunks"}),
+    )
+    .await;
+    let whole = structured(&whole);
+    let markdown = whole["markdown"].as_str().unwrap();
+    assert!(whole["fetched_at"].is_string());
+    for chunk in whole["chunks"].as_array().unwrap() {
+        let bounds = ["char_start", "char_end"].map(|name| chunk[name].as_u64().unwrap() as usize);
+        let span: String = markdown
+            .chars()
+            .skip(bounds[0])
+            .take(bounds[1] - bounds[0])
+            .collect();
+        assert_eq!(chunk["text"], span);
+    }
+    for encoding in ["cl100k_base", "o200k_base"] {
+        let args = json!({
+            "url": url, "formats": "markdown,chunks", "tokenizer": encoding, "max_tokens": 400,
+        });
+        let cut = call(&client, "scrape_page", args).await;
+        let cut = structured(&cut);
+        let tokenizer = tiktoken::get_encoding(encoding).unwrap();
+        assert!(tokenizer.count(&cut.to_string()) <= 400);
+        assert_eq!(cut["truncated_by_budget"], true);
+        assert_eq!(cut["token_budget"]["tokenizer"], encoding);
+        assert!(!cut["chunks"].as_array().unwrap().is_empty());
+    }
+    for (args, reason) in [
+        (json!({"url": url, "max_tokens": 255}), "between 256 and"),
+        (json!({"url": url, "tokenizer": "guess"}), "cl100k_base or"),
+    ] {
+        let refused = call(&client, "scrape_page", args).await;
+        assert!(error_text(&refused).contains(reason), "{refused:?}");
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn read_page_grounds_passages_only_for_a_query() {
+    let page = "<article><p>An opening line.</p><p>所有権 is unique. Other text.</p></article>";
+    let Fixture { client, origin, .. } = connect_with_page(page.into()).await;
+    call(&client, "search", json!({"query": "rust", "limit": 1})).await;
+    let url = format!("{origin}/rust");
+    let read = call(
+        &client,
+        "read_page",
+        json!({"url": url, "query": "所有権 unique"}),
+    )
+    .await;
+    let read = structured(&read);
+    assert_eq!(read["passages"], json!(["所有権 is unique"]));
+    let grounded = read["grounded_passages"].as_array().unwrap();
+    assert_eq!(grounded.len(), 1, "{read}");
+    assert_eq!(grounded[0]["quote"], "所有権 is unique.");
+    assert_eq!(grounded[0]["paragraph_id"], "page:p1");
+    assert_eq!(grounded[0]["char_start"], 17);
+    assert_eq!(grounded[0]["char_end"], 31);
+    assert_eq!(grounded[0]["verified"], true);
+    assert!(grounded[0]["timestamps"]["fetched_at"].is_string());
+
+    let plain = call(&client, "read_page", json!({"url": url})).await;
+    assert!(structured(&plain).get("grounded_passages").is_none());
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn research_gathers_sources_within_its_budget() {
+    let Fixture { client, origin, .. } = connect().await;
+    let args = json!({
+        "query": "rust ownership", "depth": 2, "max_queries": 2, "max_sources": 2,
+        "max_tokens": 2000, "tokenizer": "o200k_base",
+    });
+    let report = call(&client, "research", args).await;
+    let report = structured(&report);
+    let tokenizer = tiktoken::get_encoding("o200k_base").unwrap();
+    assert!(tokenizer.count(&report.to_string()) <= 2000, "{report}");
+    let sources = report["sources"].as_array().unwrap();
+    assert!((1..=2).contains(&sources.len()), "{report}");
+    let read = sources
+        .iter()
+        .find(|source| source["url"] == format!("{origin}/rust"))
+        .expect("the readable page is a source");
+    assert!(read["content"].as_str().unwrap().contains("所有権"));
+    assert_eq!(report["budget_usage"]["max_tokens"], 2000);
+    for args in [
+        json!({"query": "rust", "depth": 4}),
+        json!({"query": "rust", "max_queries": 0}),
+        json!({"query": "rust", "max_tokens": 1}),
+    ] {
+        error_text(&call(&client, "research", args).await);
     }
     client.cancel().await.unwrap();
 }
@@ -379,6 +527,88 @@ async fn read_page_uses_explicit_language_and_separates_cached_variants() {
     assert_eq!(page_fetches.load(Ordering::Relaxed), 3);
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn search_explains_the_ranking_only_on_request() {
+    let Fixture { client, .. } = connect().await;
+    let plain = call(&client, "search", json!({"query": "latest rust"})).await;
+    let declined = call(
+        &client,
+        "search",
+        json!({"query": "latest rust", "explain": false}),
+    )
+    .await;
+    assert_eq!(structured(&plain), structured(&declined));
+    let plain = structured(&plain);
+    assert!(plain.get("query_understanding").is_none());
+    for result in plain["results"].as_array().unwrap() {
+        assert!(result.get("score").is_none());
+        assert!(result.get("score_breakdown").is_none());
+    }
+
+    let explained = call(
+        &client,
+        "search",
+        json!({"query": "latest rust", "explain": true}),
+    )
+    .await;
+    let explained = structured(&explained);
+    assert_eq!(explained["query_understanding"]["intent"], "news");
+    assert_eq!(explained["query_understanding"]["intent_confidence"], 1);
+    let results = explained["results"].as_array().unwrap();
+    assert_eq!(results.len(), plain["results"].as_array().unwrap().len());
+    for (result, plain) in results.iter().zip(plain["results"].as_array().unwrap()) {
+        assert_eq!(result["url"], plain["url"]);
+        let breakdown: rustxng::results::ScoreBreakdown =
+            serde_json::from_value(result["score_breakdown"].clone()).unwrap();
+        assert!((breakdown.total() - result["score"].as_f64().unwrap()).abs() < 1e-9);
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn search_restores_snippets_when_explanations_do_not_fit() {
+    let Fixture { client, .. } = connect().await;
+    for (budget, query, offset, limit) in [(780, "latest rust", 0, 3), (350, "rust", 5, 1)] {
+        let mut args = json!({
+            "query": query, "offset": offset, "limit": limit, "max_payload_chars": budget
+        });
+        let plain = call(&client, "search", args.clone()).await;
+        args["explain"] = true.into();
+        let explained = call(&client, "search", args).await;
+        assert_ne!(plain.is_error, Some(true), "{budget} plain: {plain:?}");
+        assert_ne!(
+            explained.is_error,
+            Some(true),
+            "{budget} explained: {explained:?}"
+        );
+        let plain = structured(&plain);
+        assert_eq!(structured(&explained), plain, "{budget} characters");
+        assert!(!plain["results"][0]["snippet"].as_str().unwrap().is_empty());
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn search_rejects_queries_above_the_character_limit() {
+    let Fixture { client, .. } = connect().await;
+    let Value::Object(arguments) = json!({"query": "語".repeat(2049)}) else {
+        unreachable!()
+    };
+    let error = client
+        .call_tool(CallToolRequestParams::new("search").with_arguments(arguments))
+        .await
+        .unwrap_err();
+    let ServiceError::McpError(error) = error else {
+        panic!("expected invalid params, got {error:?}");
+    };
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    assert!(error.message.contains("2048 characters"), "{error:?}");
+    let accepted = call(&client, "search", json!({"query": "語".repeat(2048)})).await;
+    assert_eq!(structured(&accepted)["query"], "語".repeat(2048));
+    client.cancel().await.unwrap();
+}
+
 #[tokio::test]
 async fn search_returns_ranked_snippets_without_page_text() {
     let Fixture { client, origin, .. } = connect().await;
@@ -856,7 +1086,7 @@ fn the_binary_serves_mcp_on_stdio() {
     let listed = receive();
     assert_eq!(listed["id"], 2);
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     drop(stdin);
     let status = child.wait().unwrap();
     let logs = logs.join().unwrap();
@@ -924,7 +1154,7 @@ async fn job_worker() {
         let args = &args;
         async move {
             for _ in 0..150 {
-                let p = call(&client, "get_job_status", args.clone()).await;
+                let p = call(client, "get_job_status", args.clone()).await;
                 if structured(&p)["status"] == wanted {
                     return p;
                 }

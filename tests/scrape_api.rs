@@ -599,7 +599,7 @@ async fn scrape_extracts_text_from_a_pdf() {
     let (status, json) = get_uri(
         &app,
         &format!(
-            "/scrape?url={}&formats=markdown,links&include_fingerprint=1",
+            "/scrape?url={}&formats=markdown,links,chunks&include_fingerprint=1",
             encoded(&pdf)
         ),
     )
@@ -614,6 +614,9 @@ async fn scrape_extracts_text_from_a_pdf() {
     assert_eq!(json["fingerprint"].as_str().unwrap().len(), 16);
     assert!(json.get("title").is_none(), "{json}");
     assert_eq!(json["media_type"], "pdf", "{json}");
+    assert_eq!(json["chunks"][0]["char_start"], 0, "{json}");
+    let chunk = json["chunks"][0]["text"].as_str().unwrap();
+    assert!(markdown.starts_with(chunk), "{json}");
 }
 
 #[tokio::test]
@@ -1174,6 +1177,9 @@ async fn map_can_filter_seed_links_and_disable_sources() {
         ("sitemap=skip&search=LINKED&limit=1", 1),
         ("sitemap=only", 0),
         ("sitemap=skip&links=false", 0),
+        ("sitemap=skip&include_seed_links=0", 0),
+        ("sitemap=skip&links=true&include_seed_links=0", 0),
+        ("sitemap=skip&include_seed_links=1", 1),
     ] {
         let (status, json) = get_uri(&app, &format!("{base}&{options}")).await;
         assert_eq!(status, StatusCode::OK, "{json}");
@@ -1185,4 +1191,18 @@ async fn map_can_filter_seed_links_and_disable_sources() {
     }
     let (status, _) = get_uri(&app, &format!("{base}&mode=typo")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_cached_scrape_keeps_the_original_http_metadata() {
+    let (address, fetches) = start_fixture().await;
+    let app = scrape_app(address);
+    let uri = format!("/scrape?url={}", encoded(&page_url(address, "/page")));
+    for _ in 0..2 {
+        let (status, page) = get_uri(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["http"]["status_code"], 200);
+        assert_eq!(page["http"]["content_type"], "text/html");
+    }
+    assert_eq!(fetches.load(Ordering::Relaxed), 1);
 }

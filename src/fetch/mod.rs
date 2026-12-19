@@ -4,12 +4,14 @@
 //! [`deepseek`] is an optional external backend selected by `[fetch]`, so
 //! provider-specific code stays out of the MCP and search layers.
 
+pub mod cache;
 pub mod deepseek;
 mod direct;
 mod language;
-pub(crate) mod pdf;
+pub mod pdf;
 mod render;
 
+pub use cache::{PageCache, ServedPage, ServedPageBody};
 #[cfg(test)]
 pub(crate) use direct::test_public_client;
 pub use direct::{
@@ -35,6 +37,9 @@ pub struct FetchedPage {
     pub status: Option<String>,
     /// Optional short reader message behind [`FetchedPage::status`].
     pub error: Option<String>,
+    /// When the page left its origin or was last revalidated (RFC 3339 UTC).
+    /// [`PageReader`] fills it in for sources that leave it empty.
+    pub fetched_at: Option<String>,
 }
 
 /// An object-safe page source. The direct fetcher lives in [`direct`]; this

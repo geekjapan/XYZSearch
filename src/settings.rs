@@ -17,6 +17,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::locales;
 
+/// Largest configurable timeout, one year; far larger values overflow clocks.
+pub const MAX_TIMEOUT_SECONDS: u64 = 365 * 24 * 60 * 60;
+
+/// Converts configured seconds, rejecting negative, non-finite and huge values.
+pub fn timeout_from_secs(seconds: f64) -> Option<std::time::Duration> {
+    std::time::Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|duration| *duration <= std::time::Duration::from_secs(MAX_TIMEOUT_SECONDS))
+}
+
 /// Default seconds the server drains in-flight requests after a stop signal.
 fn default_shutdown_grace() -> u64 {
     10
@@ -28,6 +38,12 @@ fn default_shutdown_grace() -> u64 {
 /// multiplies the page number into an offset, so the entry point clamps to
 /// this value. Kept here so diagnostics and the web layer share one number.
 pub const MAX_PAGENO: u32 = 1000;
+
+/// Largest configurable per-domain allowance.
+pub const MAX_RESULTS_PER_DOMAIN: usize = 200;
+
+/// Largest `search.local_first_min_results`.
+pub const MAX_LOCAL_FIRST_RESULTS: usize = 40;
 
 /// The built-in defaults, embedded at compile time.
 pub const DEFAULT_SETTINGS: &str = include_str!("../settings.toml");
@@ -70,16 +86,35 @@ pub enum SettingsError {
         #[source]
         source: std::io::Error,
     },
-    #[error("invalid settings file: {0}")]
+    #[error("invalid settings file{}", toml_error_location(.0))]
     Parse(#[from] toml::de::Error),
     #[error("invalid settings: {0}")]
     Validation(String),
 }
 
+fn toml_error_location(error: &toml::de::Error) -> String {
+    // Both the source excerpt and the parser message can include config values.
+    let diagnostic = error.to_string();
+    let location = diagnostic
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("TOML parse error at line "))
+        .and_then(|line| line.split_once(", column "))
+        .and_then(|(line, column)| {
+            Some((line.parse::<usize>().ok()?, column.parse::<usize>().ok()?))
+        });
+    location.map_or_else(String::new, |(line, column)| {
+        format!(" at line {line}, column {column}")
+    })
+}
+
+const SETTINGS_SCHEMA_VERSION: u32 = 1;
+
 /// Top level settings object.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
+    pub settings_schema_version: u32,
     /// When true the engines of the defaults and of the user file are merged.
     pub use_default_settings: Option<bool>,
     pub general: General,
@@ -107,6 +142,30 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doi_resolvers: Option<toml::Table>,
 }
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            settings_schema_version: SETTINGS_SCHEMA_VERSION,
+            use_default_settings: None,
+            general: General::default(),
+            server: Server::default(),
+            search: Search::default(),
+            ui: Ui::default(),
+            outgoing: Outgoing::default(),
+            engines: Vec::new(),
+            plugins: Plugins::default(),
+            cache: CacheSettings::default(),
+            research: ResearchSettings::default(),
+            fetch: FetchSettings::default(),
+            mcp: McpSettings::default(),
+            categories_as_tabs: Vec::new(),
+            doi_resolvers: None,
+        }
+    }
+}
+
+pub(crate) const MAX_RESEARCH_DEADLINE: u64 = 3600;
 
 /// Deep research configuration. `enabled` requires an OpenAI-compatible
 /// `base_url` and `api_key`; without them the /research endpoint still returns
@@ -589,6 +648,10 @@ pub struct Search {
     /// and body are nearly identical. The rules are deliberately strict, so a
     /// false positive (merging two different pages) is unlikely.
     pub dedup_fuzzy: bool,
+    /// Results one site may place in a general search before its further pages
+    /// move behind the other sites. Nothing is dropped. 0 disables the pass;
+    /// a query that names a site or domain is not spread.
+    pub max_results_per_domain: usize,
     /// OpenAI-compatible embeddings endpoint for semantic re-ranking
     /// (e.g. the bundled tools/embed_server.py, or any cloud embeddings API).
     /// Empty disables semantic re-ranking.
@@ -600,6 +663,18 @@ pub struct Search {
     pub local_index_path: String,
     /// Set false to keep the index on disk but out of the ranking.
     pub local_index_merge: bool,
+    /// How local indexes and external engines share a search. Unset follows
+    /// `local_index_merge`. `local_only` is binding: no request can widen it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<SearchMode>,
+    /// Distinct local results required to skip external engines, from 1 to 40.
+    pub local_first_min_results: usize,
+    /// BM25 score the best local hit needs for the same decision.
+    pub local_first_min_score: f64,
+    /// Merge weight of `local_index` hits, like an engine's `weight`.
+    pub local_index_weight: f64,
+    /// Merge weight of `wikipedia_index` hits.
+    pub wikipedia_index_weight: f64,
     /// EXPERIMENTAL: directory of an index built by `rustxng-wikidump` (the
     /// opening of every Wikipedia article). Empty keeps it off. It is matched
     /// loosely (one content word is enough, ranking decides) and merged like
@@ -670,6 +745,93 @@ pub enum SearchStrategy {
     Staged,
 }
 
+/// Which sources answer a search: local indexes, external engines or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(crate = "rmcp::schemars")]
+pub enum SearchMode {
+    /// Prefer any local match. Fall back only for an empty or unavailable index.
+    Auto,
+    /// Local indexes and external engines together.
+    Hybrid,
+    /// External engines only when the local indexes do not answer well enough.
+    LocalFirst,
+    /// Local indexes only, without any external request.
+    #[serde(alias = "local")]
+    LocalOnly,
+    /// External engines only, unless the request names a local index.
+    #[serde(alias = "external")]
+    ExternalOnly,
+}
+
+impl SearchMode {
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Hybrid,
+        Self::LocalFirst,
+        Self::LocalOnly,
+        Self::ExternalOnly,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Hybrid => "hybrid",
+            Self::LocalFirst => "local_first",
+            Self::LocalOnly => "local_only",
+            Self::ExternalOnly => "external_only",
+        }
+    }
+}
+
+impl std::fmt::Display for SearchMode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for SearchMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let value = match value {
+            "local" => "local_only",
+            "external" => "external_only",
+            value => value,
+        };
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.as_str() == value)
+            .ok_or_else(|| {
+                format!(
+                    "unknown search mode {value:?} (allowed: {})",
+                    Self::ALL.map(Self::as_str).join(", ")
+                )
+            })
+    }
+}
+
+impl Search {
+    /// The default for XYZSearch entry points. Preserve the library default
+    /// for callers that embed RustXNG without a source preference.
+    pub fn xyz_mode(&self) -> SearchMode {
+        self.mode.unwrap_or(if self.local_index_merge {
+            SearchMode::Auto
+        } else {
+            SearchMode::ExternalOnly
+        })
+    }
+
+    /// The mode of a request that does not choose one.
+    pub fn default_mode(&self) -> SearchMode {
+        self.mode.unwrap_or(if self.local_index_merge {
+            SearchMode::Hybrid
+        } else {
+            SearchMode::ExternalOnly
+        })
+    }
+}
+
 impl Default for Search {
     fn default() -> Self {
         // First suspension of a hard block. Repeats escalate in
@@ -712,10 +874,16 @@ impl Default for Search {
             consensus_weight: 0.5,
             text_match_weight: 0.1,
             dedup_fuzzy: true,
+            max_results_per_domain: 3,
             embedding_url: String::new(),
             embedding_model: "BAAI/bge-small-en-v1.5".into(),
             local_index_path: String::new(),
             local_index_merge: true,
+            mode: None,
+            local_first_min_results: 5,
+            local_first_min_score: 1.0,
+            local_index_weight: 1.0,
+            wikipedia_index_weight: 1.0,
             wikipedia_index_path: String::new(),
             official_sites: true,
             official_sites_weight: 1.0,
@@ -1008,7 +1176,7 @@ impl Settings {
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes)
                 .map_err(|error| format!("cannot generate a proxy signing key: {error}"))?;
-            self.server.secret_key = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            self.server.secret_key = crate::engine::util::hex_encode(&bytes);
         }
         Ok(())
     }
@@ -1200,6 +1368,16 @@ impl Settings {
 
     /// Validate the settings the way upstream does before starting.
     pub fn validate(&self) -> Result<(), SettingsError> {
+        if self.settings_schema_version != SETTINGS_SCHEMA_VERSION {
+            return Err(SettingsError::Validation(format!(
+                "settings_schema_version must be {SETTINGS_SCHEMA_VERSION}"
+            )));
+        }
+        if std::time::Duration::try_from_secs_f64(self.outgoing.keepalive_expiry).is_err() {
+            return Err(SettingsError::Validation(
+                "outgoing.keepalive_expiry must be a finite, nonnegative duration".into(),
+            ));
+        }
         let mut names = std::collections::HashSet::new();
         let mut tokens = std::collections::HashSet::from([self.mcp.auth_token.as_str()]);
         for agent in &self.mcp.agents {
@@ -1225,6 +1403,11 @@ impl Settings {
             return Err(SettingsError::Validation(format!(
                 "engine {:?} needs `engine` (only entries that override a default engine by name may leave it out)",
                 engine.name
+            )));
+        }
+        if self.server.shutdown_grace > MAX_TIMEOUT_SECONDS {
+            return Err(SettingsError::Validation(format!(
+                "server.shutdown_grace must be at most {MAX_TIMEOUT_SECONDS} seconds"
             )));
         }
         if self.server.port == 0 {
@@ -1257,34 +1440,32 @@ impl Settings {
                 "search.safe_search must be 0, 1 or 2".into(),
             ));
         }
-        if !self.fetch.timeout.is_finite()
-            || self.fetch.timeout <= 0.0
-            || std::time::Duration::try_from_secs_f64(self.fetch.timeout).is_err()
-        {
+        if self.fetch.timeout <= 0.0 || timeout_from_secs(self.fetch.timeout).is_none() {
             return Err(SettingsError::Validation(
                 "fetch.timeout must be a finite positive duration".into(),
             ));
         }
-        if !self.search.timeout_limit.is_finite()
-            || self.search.timeout_limit <= 0.0
-            || std::time::Duration::try_from_secs_f64(self.search.timeout_limit).is_err()
+        if self.search.timeout_limit <= 0.0
+            || timeout_from_secs(self.search.timeout_limit).is_none()
         {
             return Err(SettingsError::Validation(
                 "search.timeout_limit must be a finite positive duration".into(),
             ));
         }
-        if !self.search.early_stop_grace.is_finite()
-            || self.search.early_stop_grace < 0.0
-            || std::time::Duration::try_from_secs_f64(self.search.early_stop_grace).is_err()
-        {
+        if timeout_from_secs(self.search.early_stop_grace).is_none() {
             return Err(SettingsError::Validation(
                 "search.early_stop_grace must be a finite non-negative duration".into(),
             ));
         }
-        if self.outgoing.request_timeout <= 0.0 || self.outgoing.max_request_timeout <= 0.0 {
-            return Err(SettingsError::Validation(
-                "outgoing timeouts must be positive".into(),
-            ));
+        for seconds in [
+            self.outgoing.request_timeout,
+            self.outgoing.max_request_timeout,
+        ] {
+            if seconds <= 0.0 || timeout_from_secs(seconds).is_none() {
+                return Err(SettingsError::Validation(
+                    "outgoing timeouts must be positive finite durations".into(),
+                ));
+            }
         }
         if self.outgoing.max_request_timeout < self.outgoing.request_timeout {
             return Err(SettingsError::Validation(
@@ -1316,6 +1497,15 @@ impl Settings {
             if engine.engine.trim().is_empty() {
                 return Err(SettingsError::Validation(format!(
                     "engine {:?} needs an engine type",
+                    engine.name
+                )));
+            }
+            // Zero and negative values are clamped when the engine is built.
+            if let Some(seconds) = engine.timeout
+                && (!seconds.is_finite() || seconds > MAX_TIMEOUT_SECONDS as f64)
+            {
+                return Err(SettingsError::Validation(format!(
+                    "engine {:?}: timeout must be a finite duration in seconds",
                     engine.name
                 )));
             }
@@ -1354,15 +1544,80 @@ impl Settings {
     /// The ranking coefficients are added to the position-fusion score, so a
     /// non-finite or negative value would make comparisons meaningless.
     fn validate_ranking(&self) -> Result<(), SettingsError> {
-        for (name, value) in [
-            ("search.consensus_weight", self.search.consensus_weight),
-            ("search.text_match_weight", self.search.text_match_weight),
+        for (name, value, max) in [
+            (
+                "search.relevance_weight",
+                self.search.relevance_weight,
+                1000.0,
+            ),
+            (
+                "search.consensus_weight",
+                self.search.consensus_weight,
+                100.0,
+            ),
+            (
+                "search.text_match_weight",
+                self.search.text_match_weight,
+                100.0,
+            ),
+            (
+                "search.official_sites_weight",
+                self.search.official_sites_weight,
+                1000.0,
+            ),
+            (
+                "search.authority_weight",
+                self.search.authority_weight,
+                1000.0,
+            ),
+            (
+                "search.embedding_weight",
+                self.search.embedding_weight,
+                1000.0,
+            ),
+            (
+                "search.local_index_weight",
+                self.search.local_index_weight,
+                100.0,
+            ),
+            (
+                "search.wikipedia_index_weight",
+                self.search.wikipedia_index_weight,
+                100.0,
+            ),
+            (
+                "search.local_first_min_score",
+                self.search.local_first_min_score,
+                1000.0,
+            ),
         ] {
-            if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+            if !(0.0..=max).contains(&value) {
                 return Err(SettingsError::Validation(format!(
-                    "{name} must be a finite number between 0 and 100, got {value}"
+                    "{name} must be a finite number between 0 and {max}, got {value}"
                 )));
             }
+        }
+        if !(1..=MAX_LOCAL_FIRST_RESULTS).contains(&self.search.local_first_min_results) {
+            return Err(SettingsError::Validation(format!(
+                "search.local_first_min_results must be 1-{MAX_LOCAL_FIRST_RESULTS}, got {}",
+                self.search.local_first_min_results
+            )));
+        }
+        for engine in &self.engines {
+            if let Some(weight) = engine.weight
+                && !(0.0..=1000.0).contains(&weight)
+            {
+                return Err(SettingsError::Validation(format!(
+                    "engine {:?} weight must be a finite number between 0 and 1000, got {weight}",
+                    engine.name
+                )));
+            }
+        }
+        if self.search.max_results_per_domain > MAX_RESULTS_PER_DOMAIN {
+            return Err(SettingsError::Validation(format!(
+                "search.max_results_per_domain must be 0-{MAX_RESULTS_PER_DOMAIN}, got {}",
+                self.search.max_results_per_domain
+            )));
         }
         Ok(())
     }
@@ -1377,6 +1632,11 @@ impl Settings {
                     "search.suspended_times.{reason} must be at most {MAX_SUSPENSION_SECONDS} seconds"
                 )));
             }
+        }
+        if self.search.max_ban_time_on_fail > MAX_SUSPENSION_SECONDS {
+            return Err(SettingsError::Validation(format!(
+                "search.max_ban_time_on_fail must be at most {MAX_SUSPENSION_SECONDS} seconds"
+            )));
         }
         if self.search.empty_result_cooldown > MAX_SUSPENSION_SECONDS {
             return Err(SettingsError::Validation(format!(
@@ -1459,9 +1719,10 @@ impl Settings {
                 }
                 let url = self.cache.url.trim();
                 if !(url.starts_with("redis://") || url.starts_with("valkey://")) {
-                    return Err(SettingsError::Validation(format!(
-                        "cache.url must start with redis:// or valkey://, got {url:?}"
-                    )));
+                    // The URL may carry credentials; never echo it.
+                    return Err(SettingsError::Validation(
+                        "cache.url must start with redis:// or valkey://".into(),
+                    ));
                 }
             }
             other => {
@@ -1486,10 +1747,17 @@ impl Settings {
                 )));
             }
         }
-        if self.research.deadline == 0 {
-            return Err(SettingsError::Validation(
-                "research.deadline must be greater than 0".into(),
-            ));
+        // `Semaphore::new` panics above this.
+        let max_permits = tokio::sync::Semaphore::MAX_PERMITS;
+        if self.research.max_concurrency > max_permits {
+            return Err(SettingsError::Validation(format!(
+                "research.max_concurrency must be at most {max_permits}"
+            )));
+        }
+        if !(1..=MAX_RESEARCH_DEADLINE).contains(&self.research.deadline) {
+            return Err(SettingsError::Validation(format!(
+                "research.deadline must be between 1 and {MAX_RESEARCH_DEADLINE} seconds"
+            )));
         }
         Ok(())
     }
@@ -1574,9 +1842,6 @@ impl Settings {
         // the built-in default is called out instead of silently doing nothing.
         let unimplemented =
             |key: &str| format!("{key} is accepted for compatibility but not implemented");
-        if self.general.debug {
-            warnings.push(unimplemented("general.debug"));
-        }
         if self
             .server
             .http_protocol_version
@@ -1584,13 +1849,6 @@ impl Settings {
             .is_some_and(|value| !value.is_empty())
         {
             warnings.push(unimplemented("server.http_protocol_version"));
-        }
-        let outgoing = Outgoing::default();
-        if self.outgoing.pool_connections != outgoing.pool_connections {
-            warnings.push(unimplemented("outgoing.pool_connections"));
-        }
-        if self.outgoing.keepalive_expiry != outgoing.keepalive_expiry {
-            warnings.push(unimplemented("outgoing.keepalive_expiry"));
         }
         if self.ui.search_on_category_select != Ui::default().search_on_category_select {
             warnings.push(unimplemented("ui.search_on_category_select"));
@@ -1633,16 +1891,17 @@ impl Settings {
         self.search.languages.clone()
     }
 
-    /// The base URL used for absolute links in feeds/opensearch.
+    /// The base URL of absolute links, without a trailing slash.
     pub fn base_url(&self) -> String {
-        self.server.base_url.clone().unwrap_or_else(|| {
+        let base = self.server.base_url.clone().unwrap_or_else(|| {
             let host = if self.server.bind_address == "0.0.0.0" {
                 "localhost"
             } else {
                 self.server.bind_address.as_str()
             };
             format!("http://{host}:{}", self.server.port)
-        })
+        });
+        base.trim_end_matches('/').to_string()
     }
 }
 
@@ -2427,6 +2686,12 @@ engines:
         settings.cache.backend = "valkey".into();
         settings.cache.url = "http://127.0.0.1:6379".into();
         assert!(settings.validate().is_err(), "valkey needs a redis URL");
+        settings.cache.url = "rediss://cache-user:cache-password@cache.example:6379".into();
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(error.contains("cache.url must start with"), "{error}");
+        for secret in ["cache-user", "cache-password", "cache.example"] {
+            assert!(!error.contains(secret), "{error}");
+        }
         settings.cache.url = "redis://127.0.0.1:6379/0".into();
         settings.validate().expect("a redis URL is accepted");
         settings.cache.ttl = 0;
@@ -2463,11 +2728,60 @@ engines:
     fn ranking_weights_are_finite_and_bounded() {
         let mut settings = Settings::defaults();
         settings.validate().expect("the shipped weights are valid");
-        for value in [-1.0, 100.5, f64::NAN, f64::INFINITY] {
-            settings.search.consensus_weight = value;
+        type WeightField = fn(&mut Search) -> &mut f64;
+        let fields: [(&str, WeightField, f64); 9] = [
+            ("relevance_weight", |s| &mut s.relevance_weight, 1000.0),
+            ("consensus_weight", |s| &mut s.consensus_weight, 100.0),
+            ("text_match_weight", |s| &mut s.text_match_weight, 100.0),
+            (
+                "official_sites_weight",
+                |s| &mut s.official_sites_weight,
+                1000.0,
+            ),
+            ("authority_weight", |s| &mut s.authority_weight, 1000.0),
+            ("embedding_weight", |s| &mut s.embedding_weight, 1000.0),
+            ("local_index_weight", |s| &mut s.local_index_weight, 100.0),
+            (
+                "wikipedia_index_weight",
+                |s| &mut s.wikipedia_index_weight,
+                100.0,
+            ),
+            (
+                "local_first_min_score",
+                |s| &mut s.local_first_min_score,
+                1000.0,
+            ),
+        ];
+        for (name, field, max) in fields {
+            let original = *field(&mut settings.search);
+            for value in [
+                -1.0,
+                max + 0.5,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                1e18,
+            ] {
+                *field(&mut settings.search) = value;
+                let error = settings.validate().unwrap_err();
+                assert!(
+                    error.to_string().contains(name),
+                    "{name} = {value}: {error}"
+                );
+            }
+            *field(&mut settings.search) = max;
+            settings.validate().expect("the upper bound is allowed");
+            *field(&mut settings.search) = original;
+        }
+        for value in [-1.0, f64::NAN, f64::INFINITY, 1e18] {
+            let mut invalid = settings.clone();
+            invalid.engines[0].weight = Some(value);
             assert!(
-                settings.validate().is_err(),
-                "consensus_weight = {value} must be rejected"
+                invalid
+                    .validate()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("weight")
             );
         }
         settings.search.consensus_weight = 20.0;
@@ -2488,6 +2802,52 @@ engines:
                 .any(|warning| warning.contains("consensus_weight")),
             "a weight that can override fusion is explained"
         );
+    }
+
+    #[test]
+    fn the_per_domain_allowance_is_bounded_and_can_be_disabled() {
+        let mut settings = Settings::defaults();
+        assert_eq!(settings.search.max_results_per_domain, 3);
+        for value in [0, 1, MAX_RESULTS_PER_DOMAIN] {
+            settings.search.max_results_per_domain = value;
+            settings.validate().expect("an allowed value");
+        }
+        settings.search.max_results_per_domain = MAX_RESULTS_PER_DOMAIN + 1;
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn the_default_search_mode_follows_the_merge_switch() {
+        let mut settings = Settings::defaults();
+        assert_eq!(settings.search.mode, None);
+        assert_eq!(settings.search.default_mode(), SearchMode::Hybrid);
+        settings.search.local_index_merge = false;
+        assert_eq!(settings.search.default_mode(), SearchMode::ExternalOnly);
+        settings.search.mode = Some(SearchMode::LocalFirst);
+        assert_eq!(settings.search.default_mode(), SearchMode::LocalFirst);
+    }
+
+    #[test]
+    fn search_modes_parse_print_and_deserialize_alike() {
+        for mode in SearchMode::ALL {
+            assert_eq!(mode.to_string().parse(), Ok(mode));
+            let search: Search = toml::from_str(&format!("mode = \"{mode}\"")).unwrap();
+            assert_eq!(search.mode, Some(mode));
+        }
+        for invalid in ["", "Hybrid", "local-first", "bogus"] {
+            assert!(invalid.parse::<SearchMode>().is_err(), "{invalid}");
+        }
+        assert!(toml::from_str::<Search>("mode = \"bogus\"").is_err());
+    }
+
+    #[test]
+    fn the_local_first_result_threshold_is_bounded() {
+        let mut settings = Settings::defaults();
+        assert_eq!(settings.search.local_first_min_results, 5);
+        for (value, valid) in [(0, false), (1, true), (40, true), (41, false)] {
+            settings.search.local_first_min_results = value;
+            assert_eq!(settings.validate().is_ok(), valid, "{value}");
+        }
     }
 
     #[test]
@@ -2638,9 +2998,16 @@ engines:
         let warnings = settings.warnings();
         for key in [
             "general.debug",
-            "server.http_protocol_version",
             "outgoing.pool_connections",
             "outgoing.keepalive_expiry",
+        ] {
+            assert!(
+                !warnings.iter().any(|warning| warning.contains(key)),
+                "{key}: {warnings:?}"
+            );
+        }
+        for key in [
+            "server.http_protocol_version",
             "ui.search_on_category_select",
             "ui.hotkeys",
             "doi_resolvers",
@@ -2668,6 +3035,15 @@ engines:
     }
 
     #[test]
+    fn research_deadline_is_bounded() {
+        let mut settings = Settings::defaults();
+        settings.research.deadline = MAX_RESEARCH_DEADLINE;
+        assert!(settings.validate().is_ok());
+        settings.research.deadline = u64::MAX;
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
     fn research_limits_must_be_positive() {
         let mut settings = Settings::defaults();
         settings.research.deadline = 0;
@@ -2680,6 +3056,18 @@ engines:
         assert!(settings.validate().is_err());
         settings.research.max_queries = 5;
         settings.validate().expect("the defaults are valid");
+    }
+
+    #[test]
+    fn research_concurrency_is_bounded_by_the_semaphore() {
+        let mut settings = Settings::defaults();
+        settings.research.max_concurrency = tokio::sync::Semaphore::MAX_PERMITS;
+        settings.validate().expect("the semaphore limit is valid");
+        for value in [tokio::sync::Semaphore::MAX_PERMITS + 1, usize::MAX] {
+            settings.research.max_concurrency = value;
+            let error = settings.validate().unwrap_err().to_string();
+            assert!(error.contains("research.max_concurrency"), "{error}");
+        }
     }
 
     #[test]

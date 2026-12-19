@@ -101,7 +101,7 @@ pub struct EngineResponse {
     pub status: u16,
     pub final_url: String,
     pub headers: BTreeMap<String, String>,
-    pub body: Vec<u8>,
+    pub body: Arc<Vec<u8>>,
 }
 
 impl EngineResponse {
@@ -110,8 +110,13 @@ impl EngineResponse {
             status,
             final_url: final_url.into(),
             headers: BTreeMap::new(),
-            body,
+            body: Arc::new(body),
         }
+    }
+
+    /// Return the response body as an owned `Vec<u8>` without copying when unshared.
+    pub fn into_body_vec(self) -> Vec<u8> {
+        Arc::try_unwrap(self.body).unwrap_or_else(|shared| (*shared).clone())
     }
 
     /// The body as UTF-8 (lossy, like upstream's response text).
@@ -125,7 +130,7 @@ impl EngineResponse {
     }
 
     pub fn html(&self) -> Result<Html, EngineError> {
-        Ok(Html::parse_document(&self.text()))
+        crate::content::parse_html(&self.text()).map_err(EngineError::Parse)
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -169,6 +174,17 @@ pub enum EngineError {
     Message(String),
     #[error("engine response could not be parsed: {0}")]
     Parse(String),
+    #[error("engine request failed: {message}")]
+    Network { kind: FailureKind, message: String },
+}
+
+impl From<crate::network::NetworkError> for EngineError {
+    fn from(error: crate::network::NetworkError) -> Self {
+        Self::Network {
+            kind: error.failure_kind(),
+            message: error.to_string(),
+        }
+    }
 }
 
 /// The failure categories the framework tracks per engine.
@@ -239,6 +255,7 @@ impl From<&EngineError> for FailureKind {
             EngineError::TooManyRequests => Self::TooManyRequests,
             EngineError::Parse(_) => Self::Parse,
             EngineError::Message(_) => Self::Other,
+            EngineError::Network { kind, .. } => *kind,
         }
     }
 }
@@ -319,7 +336,11 @@ impl EngineMeta {
             safesearch: config.safesearch.unwrap_or(defaults.safesearch),
             language_support: config.language_support.unwrap_or(defaults.language_support),
             weight: config.weight.unwrap_or(defaults.weight),
-            timeout: Duration::from_secs_f64(config.timeout.unwrap_or(defaults.timeout).max(0.1)),
+            // Embedders can skip validation, so an unusable value falls back.
+            timeout: crate::settings::timeout_from_secs(
+                config.timeout.unwrap_or(defaults.timeout).max(0.1),
+            )
+            .unwrap_or_else(|| Duration::from_secs_f64(defaults.timeout)),
             base_url: config
                 .base_url
                 .clone()

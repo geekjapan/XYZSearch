@@ -3,10 +3,22 @@
 
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use serde_json::Value;
 
+use super::scrape_api::largest_fit;
 use super::{AppState, SuspendedEngineView};
 use crate::aggregator::SearchResponse;
+use crate::budget::TokenBudget;
+use crate::content::truncate;
 use crate::engine::util::encode;
+use crate::evidence::{SourceDocument, SourceTimestamps, build_evidence_bundle};
+
+/// Most quotes in the evidence of one search.
+const MAX_QUOTES: usize = 20;
+/// Quotes kept for as long as whole results can be dropped instead.
+const QUOTES_FLOOR: usize = 3;
+/// Snippet characters kept beside evidence, which can only quote returned text.
+const GROUNDED_SNIPPET_FLOOR: usize = 200;
 
 /// `format=csv`: one row per result, like upstream's `write_csv_response`.
 /// The exact JSON document of upstream's `get_json_response`.
@@ -61,10 +73,13 @@ pub fn upstream_json(
             if let Some(rel) = result.relevance_score {
                 object["relevance_score"] = serde_json::json!(rel);
             }
+            if let Some(breakdown) = &result.score_breakdown {
+                object["score_breakdown"] = serde_json::json!(breakdown);
+            }
             if !result.merged_sources.is_empty() {
                 object["merged_sources"] = serde_json::json!(result.merged_sources);
             }
-            if let Some(family) = &result.source_family {
+            if let Some(family) = response.reported_family(result) {
                 object["source_family"] = serde_json::json!(family);
             }
             // The status explains a missing or degraded body, so it is
@@ -102,11 +117,17 @@ pub fn upstream_json(
         "suggestions": response.suggestions,
         "unresponsive_engines": unresponsive,
     });
-    if response.fallback_used {
-        value["fallback_used"] = true.into();
-    }
     if !suspended.is_empty() {
         value["suspended_engines"] = serde_json::json!(suspended);
+    }
+    if let Some(understanding) = &response.query_understanding {
+        value["query_understanding"] = serde_json::json!(understanding);
+    }
+    if let Some(mode) = response.search_mode {
+        value["search_mode"] = serde_json::json!(mode);
+    }
+    if let Some(fallback_used) = response.fallback_used {
+        value["fallback_used"] = fallback_used.into();
     }
     value
 }
@@ -119,7 +140,10 @@ pub fn json_response_full(
 ) -> serde_json::Value {
     let mut value = upstream_json(response, suspended);
     if let Some(object) = value.as_object_mut() {
-        object.insert("fallback_used".into(), response.fallback_used.into());
+        object.insert(
+            "fallback_used".into(),
+            response.fallback_used.unwrap_or(false).into(),
+        );
         object.insert("search_query".into(), response.search_query.clone().into());
         object.insert(
             "number_of_results".into(),
@@ -151,6 +175,257 @@ pub fn json_response_full(
         );
     }
     value
+}
+
+/// What an agent asked of `format=json` beyond the upstream document.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JsonOptions {
+    pub full: bool,
+    pub include_evidence: bool,
+    pub budget: TokenBudget,
+}
+
+/// `format=json` with optional `evidence`, held to an optional token budget.
+///
+/// A cut answer carries `truncated_by_budget`. Raw content goes first, then
+/// topic comparisons, conflicts and snippets, then trailing results. Evidence is
+/// rebuilt from the text that is left, so its spans always match the answer.
+pub fn agent_json(
+    response: &SearchResponse,
+    suspended: &[SuspendedEngineView],
+    options: JsonOptions,
+) -> Result<Value, String> {
+    let mut full = if options.full {
+        json_response_full(response, suspended)
+    } else {
+        upstream_json(response, suspended)
+    };
+    let fetched_at = chrono::Utc::now().to_rfc3339();
+    if options.include_evidence {
+        full["evidence"] = search_evidence(response, &full, &fetched_at);
+    }
+    let fits = |value: &Value| options.budget.fits(value, usize::MAX, usize::MAX);
+    if fits(&full)? {
+        return Ok(full);
+    }
+
+    full["truncated_by_budget"] = true.into();
+    let mut keep = Keep::all(response, &full["evidence"]);
+    let whole = keep;
+    let mut grounded = (keep.text(), full["evidence"].take());
+    let mut render = |keep: &Keep| -> Result<Option<Value>, String> {
+        let mut trimmed = trim_search(&full, keep);
+        // Grounding is the costly part, so oversized text never reaches it.
+        if !fits(&trimmed)? {
+            return Ok(None);
+        }
+        if options.include_evidence && keep.evidence > 0 {
+            if grounded.0 != keep.text() {
+                grounded = (
+                    keep.text(),
+                    search_evidence(response, &trimmed, &fetched_at),
+                );
+            }
+            trimmed["evidence"] = trim_evidence(&grounded.1, keep);
+            if !fits(&trimmed)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(trimmed))
+    };
+    let snippet_floor = if options.include_evidence {
+        GROUNDED_SNIPPET_FLOOR
+    } else {
+        0
+    };
+    let steps: [(Field, usize); 11] = [
+        (|k| &mut k.raw, 0),
+        (|k| &mut k.topics, 0),
+        (|k| &mut k.conflicts, 0),
+        (|k| &mut k.snippet, snippet_floor),
+        (|k| &mut k.quotes, QUOTES_FLOOR),
+        (|k| &mut k.extras, 0),
+        (|k| &mut k.results, 1),
+        (|k| &mut k.quotes, 1),
+        (|k| &mut k.evidence, 0),
+        (|k| &mut k.snippet, 0),
+        (|k| &mut k.results, 0),
+    ];
+    for (field, floor) in steps {
+        if *field(&mut keep) <= floor {
+            continue;
+        }
+        let Some(mut best) = grow(
+            &mut keep,
+            field,
+            (floor, *field(&mut whole.clone())),
+            &mut render,
+        )?
+        else {
+            *field(&mut keep) = floor;
+            continue;
+        };
+        // Dropping a large part can leave room to give text back.
+        for (field, whole) in [
+            ((|k| &mut k.snippet) as Field, whole.snippet),
+            (|k| &mut k.raw, whole.raw),
+        ] {
+            let low = *field(&mut keep);
+            if low < whole
+                && let Some(longer) = grow(&mut keep, field, (low, whole), &mut render)?
+            {
+                best = longer;
+            }
+        }
+        return Ok(best);
+    }
+    Err("max_tokens is too small for the query and its required fields".into())
+}
+
+/// How much of each part of a search answer survives the budget.
+#[derive(Debug, Clone, Copy)]
+struct Keep {
+    raw: usize,
+    topics: usize,
+    conflicts: usize,
+    snippet: usize,
+    quotes: usize,
+    /// Suggestions, infoboxes, timings and the other top-level collections.
+    extras: usize,
+    results: usize,
+    evidence: usize,
+}
+
+type Field = fn(&mut Keep) -> &mut usize;
+
+impl Keep {
+    /// The limits that decide which text is returned.
+    fn text(&self) -> [usize; 3] {
+        [self.results, self.raw, self.snippet]
+    }
+
+    fn all(response: &SearchResponse, evidence: &Value) -> Self {
+        let longest = |text: fn(&crate::results::SearchResult) -> &str| {
+            let lengths = response.results.iter().map(|r| text(r).chars().count());
+            lengths.max().unwrap_or(0)
+        };
+        let count = |name: &str| evidence[name].as_array().map_or(0, Vec::len);
+        Self {
+            raw: longest(|result| result.raw_content.as_deref().unwrap_or_default()),
+            topics: count("comparisons"),
+            conflicts: count("conflicts"),
+            snippet: longest(|result| &result.content),
+            quotes: count("quotes"),
+            extras: 1,
+            results: response.results.len(),
+            evidence: usize::from(!evidence.is_null()),
+        }
+    }
+}
+
+/// Sets `field` to the largest value in the range that fits, if any does.
+fn grow(
+    keep: &mut Keep,
+    field: Field,
+    (low, high): (usize, usize),
+    render: &mut impl FnMut(&Keep) -> Result<Option<Value>, String>,
+) -> Result<Option<Value>, String> {
+    let fitted = largest_fit(low, high, |value| {
+        *field(keep) = value;
+        render(keep)
+    })?;
+    Ok(fitted.map(|(value, output)| {
+        *field(keep) = value;
+        output
+    }))
+}
+
+fn trim_search(full: &Value, keep: &Keep) -> Value {
+    let mut value = full.clone();
+    let Some(object) = value.as_object_mut() else {
+        return value;
+    };
+    object.remove("evidence");
+    if keep.extras == 0 {
+        object.remove("query_understanding");
+        for (name, entry) in object.iter_mut() {
+            match entry {
+                Value::Array(items) if name != "results" => items.clear(),
+                Value::Object(fields) => fields.clear(),
+                _ => {}
+            }
+        }
+    }
+    if let Some(Value::Array(results)) = object.get_mut("results") {
+        results.truncate(keep.results);
+        for result in results.iter_mut().filter_map(Value::as_object_mut) {
+            let cut = |name: &str, max: usize| {
+                let text = result.get(name)?.as_str()?;
+                (text.chars().count() > max).then(|| truncate(text, max))
+            };
+            let (raw, snippet) = (cut("raw_content", keep.raw), cut("content", keep.snippet));
+            if let Some(raw) = raw {
+                if keep.raw == 0 {
+                    result.remove("raw_content");
+                } else {
+                    result.insert("raw_content".into(), raw.into());
+                }
+                result.insert("raw_content_truncated".into(), true.into());
+            }
+            if let Some(snippet) = snippet {
+                let snippet = if keep.snippet == 0 {
+                    String::new()
+                } else {
+                    snippet
+                };
+                result.insert("content".into(), snippet.into());
+            }
+        }
+    }
+    value
+}
+
+fn trim_evidence(evidence: &Value, keep: &Keep) -> Value {
+    let mut evidence = evidence.clone();
+    for (name, max) in [
+        ("comparisons", keep.topics),
+        ("conflicts", keep.conflicts),
+        ("quotes", keep.quotes),
+    ] {
+        if let Some(Value::Array(items)) = evidence.get_mut(name) {
+            items.truncate(max);
+        }
+    }
+    evidence
+}
+
+/// Grounds the results of `answer` in the page text or snippet it returns.
+fn search_evidence(response: &SearchResponse, answer: &Value, fetched_at: &str) -> Value {
+    let returned = answer["results"].as_array().into_iter().flatten();
+    let documents: Vec<SourceDocument> = (response.results.iter().zip(returned))
+        .enumerate()
+        .map(|(index, (result, returned))| SourceDocument {
+            id: format!("s{}", index + 1),
+            url: result.url.clone(),
+            canonical_url: None,
+            title: result.title.clone(),
+            text: returned
+                .get("raw_content")
+                .unwrap_or(&returned["content"])
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            timestamps: SourceTimestamps::new(
+                result.published_date.clone(),
+                None,
+                fetched_at.to_string(),
+            ),
+            merged_sources: result.merged_sources.clone(),
+        })
+        .collect();
+    let max_quotes = (documents.len() * 2).min(MAX_QUOTES);
+    let bundle = build_evidence_bundle(&response.search_query, &documents, max_quotes);
+    serde_json::json!(bundle)
 }
 
 /// The host of a result URL (upstream's `parsed_url.netloc`).
@@ -236,7 +511,11 @@ fn csv_field(value: &str) -> String {
 pub fn rss_response(state: &AppState, response: &SearchResponse, raw_query: &str) -> Response {
     let base = state.base_url();
     let instance = &state.settings().general.instance_name;
-    let search_url = format!("{base}/search?q={}", encode(raw_query));
+    let search_url = format!(
+        "{}/search?q={}",
+        base.trim_end_matches('/'),
+        encode(raw_query)
+    );
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" xmlns:opensearch=\"http://a9.com/-/spec/opensearch/1.1/\">\n<channel>\n",
     );
@@ -247,10 +526,25 @@ pub fn rss_response(state: &AppState, response: &SearchResponse, raw_query: &str
         escape(raw_query),
         escape(instance)
     ));
+    let items_per_page = response.results.len();
+    let page_size = if let [source] = response.engines.as_slice()
+        && crate::results::is_local_source(source)
+    {
+        let mode = response
+            .search_mode
+            .unwrap_or_else(|| state.settings().search.default_mode());
+        state.searcher.local_page_size(mode)
+    } else {
+        items_per_page
+    };
+    let start_index = (response.pageno.saturating_sub(1) as usize)
+        .saturating_mul(page_size)
+        .saturating_add(1);
     xml.push_str(&format!(
-        "<opensearch:totalResults>{}</opensearch:totalResults>\n<opensearch:startIndex>1</opensearch:startIndex>\n<opensearch:itemsPerPage>{}</opensearch:itemsPerPage>\n",
+        "<opensearch:totalResults>{}</opensearch:totalResults>\n<opensearch:startIndex>{}</opensearch:startIndex>\n<opensearch:itemsPerPage>{}</opensearch:itemsPerPage>\n",
         response.number_of_results,
-        response.results.len()
+        start_index,
+        items_per_page
     ));
     for result in &response.results {
         xml.push_str("<item>\n");
@@ -290,7 +584,7 @@ pub fn opensearch_response(state: &AppState) -> Response {
                 .collect::<String>()
         ),
         name = escape(instance),
-        base = escape(&base),
+        base = escape(base.trim_end_matches('/')),
     );
     (
         [(
@@ -315,6 +609,36 @@ pub fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn opensearch_links_and_rss_pagination_use_the_configured_base() {
+        let settings =
+            crate::settings::Settings::load_profile(None, crate::settings::Profile::Clean).unwrap();
+        let mut state = AppState::new(crate::aggregator::Searcher::new(settings).unwrap());
+        state.base_url = Some("https://example.org/prefix/".into());
+        let query = crate::query::Query::parse("a & b", &state.searcher.registry, &[]);
+        let mut response = SearchResponse::new(&query);
+        response.pageno = 3;
+        response.results = vec![
+            crate::results::SearchResult::new("https://example.net/a", "First"),
+            crate::results::SearchResult::new("https://example.net/b", "Second"),
+        ];
+
+        let rss = axum::body::to_bytes(rss_response(&state, &response, "a & b").into_body(), 4096)
+            .await
+            .unwrap();
+        let rss = std::str::from_utf8(&rss).unwrap();
+        assert!(rss.contains("https://example.org/prefix/search?q=a%20%26%20b"));
+        assert!(rss.contains("<opensearch:startIndex>5</opensearch:startIndex>"));
+        assert!(rss.contains("<opensearch:itemsPerPage>2</opensearch:itemsPerPage>"));
+
+        let os = axum::body::to_bytes(opensearch_response(&state).into_body(), 4096)
+            .await
+            .unwrap();
+        let os = std::str::from_utf8(&os).unwrap();
+        assert!(os.contains("https://example.org/prefix/search?q={searchTerms}"));
+        assert!(os.contains("https://example.org/prefix/autocompleter?q={searchTerms}"));
+    }
 
     #[test]
     fn both_json_forms_report_raw_content_truncation() {
@@ -419,6 +743,32 @@ mod tests {
             ]
         );
         assert_eq!(value["results"][0]["template"], "default.html");
+    }
+
+    #[test]
+    fn provenance_of_external_results_needs_a_reported_mode() {
+        let query =
+            crate::query::Query::parse("test", &crate::engine::EngineRegistry::default(), &[]);
+        let mut response = crate::aggregator::SearchResponse::new(&query);
+        for family in ["external", "local", "hybrid"] {
+            let mut result =
+                crate::results::SearchResult::new(format!("https://example.org/{family}"), family);
+            result.source_family = Some(family.into());
+            response.results.push(result);
+        }
+        let plain = upstream_json(&response, &[]);
+        assert!(plain.get("search_mode").is_none());
+        assert!(plain.get("fallback_used").is_none());
+        assert!(plain["results"][0].get("source_family").is_none());
+        assert_eq!(plain["results"][1]["source_family"], "local");
+        assert_eq!(plain["results"][2]["source_family"], "hybrid");
+
+        response.search_mode = Some(crate::settings::SearchMode::LocalFirst);
+        response.fallback_used = Some(true);
+        let reported = upstream_json(&response, &[]);
+        assert_eq!(reported["search_mode"], "local_first");
+        assert_eq!(reported["fallback_used"], true);
+        assert_eq!(reported["results"][0]["source_family"], "external");
     }
 
     #[test]

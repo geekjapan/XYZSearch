@@ -80,11 +80,12 @@ impl Wikipedia {
         if let Some(base) = &self.meta.base_url {
             return base.trim_end_matches('/').to_string();
         }
-        let language = locale_language(&query.locale);
+        let locale = crate::query::language_code_value(&query.locale).unwrap_or_default();
+        let language = locale_language(&locale);
         // No language chosen: follow the query's script (Japanese text goes
         // to the Japanese wiki), as SearXNG's "auto" does.
         let language = if language == "all" {
-            query.engine_language()
+            locale_language(&query.engine_language())
         } else {
             language
         };

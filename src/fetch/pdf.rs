@@ -8,17 +8,85 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
-const EXTRACT_TIMEOUT: Duration = Duration::from_secs(8);
+// Loaded CI runners can take over 8 seconds just to start the extractor.
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 8 });
 
-pub(crate) async fn extract(bytes: Vec<u8>, max_chars: usize) -> Result<String, String> {
-    extract_with_command(bytes, max_chars, Command::new("pdftotext")).await
+/// A PDF text extraction with page boundaries preserved.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PdfDocument {
+    pub pages: Vec<String>,
+    pub text: String,
+    pub page_count: usize,
 }
 
+pub(crate) async fn extract(bytes: Vec<u8>, max_chars: usize) -> Result<String, String> {
+    let document =
+        extract_document_with_command(bytes, usize::MAX, Command::new("pdftotext")).await?;
+    // The legacy reader API is a flat text stream; paragraph structure remains
+    // available through extract_document for structured callers.
+    let text = crate::content::normalise(&document.text);
+    if text.is_empty() {
+        return Err("PDF has no extractable text; scanned documents require OCR".into());
+    }
+    Ok(crate::content::truncate(&text, max_chars))
+}
+
+pub async fn extract_document(bytes: Vec<u8>, max_chars: usize) -> Result<PdfDocument, String> {
+    extract_document_with_command(bytes, max_chars, Command::new("pdftotext")).await
+}
+
+#[cfg(test)]
 async fn extract_with_command(
     bytes: Vec<u8>,
     max_chars: usize,
-    mut command: Command,
+    command: Command,
 ) -> Result<String, String> {
+    let document = extract_document_with_command(bytes, usize::MAX, command).await?;
+    let text = crate::content::normalise(&document.text);
+    if text.is_empty() {
+        return Err("PDF has no extractable text; scanned documents require OCR".into());
+    }
+    Ok(crate::content::truncate(&text, max_chars))
+}
+
+pub(super) fn safe_child_env(command: &mut Command) -> &mut Command {
+    command.env_clear().envs(
+        [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "LANG",
+            "LC_ALL",
+            "TZ",
+            "LD_LIBRARY_PATH",
+            "XDG_CACHE_HOME",
+            "PLAYWRIGHT_BROWSERS_PATH",
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "PROGRAMDATA",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "COMMONPROGRAMFILES",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+        ]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
+    )
+}
+
+async fn extract_document_with_command(
+    bytes: Vec<u8>,
+    max_chars: usize,
+    mut command: Command,
+) -> Result<PdfDocument, String> {
     let input = tokio::task::spawn_blocking(move || {
         let mut input = tempfile::tempfile()?;
         input.write_all(&bytes)?;
@@ -28,8 +96,8 @@ async fn extract_with_command(
     .await
     .map_err(|error| format!("PDF preparation failed: {error}"))?
     .map_err(|error| format!("PDF preparation failed: {error}"))?;
-    let mut child = command
-        .args(["-enc", "UTF-8", "-nopgbrk", "-", "-"])
+    let mut child = safe_child_env(&mut command)
+        .args(["-enc", "UTF-8", "-", "-"])
         .stdin(Stdio::from(input))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -44,11 +112,67 @@ async fn extract_with_command(
         })?;
     let bytes = collect_output(&mut child, EXTRACT_TIMEOUT, MAX_OUTPUT_BYTES).await?;
     let text = String::from_utf8(bytes).map_err(|_| "PDF extractor returned invalid UTF-8")?;
-    let text = crate::content::normalise(&text);
-    if text.is_empty() {
+    pdf_pages(&text, max_chars)
+}
+
+fn pdf_pages(extracted: &str, max_chars: usize) -> Result<PdfDocument, String> {
+    const SEPARATOR: &str = "\n\n\x0c\n\n";
+    if extracted.trim().is_empty() {
         return Err("PDF has no extractable text; scanned documents require OCR".into());
     }
-    Ok(crate::content::truncate(&text, max_chars))
+    // Poppler writes a terminal form feed even when the final page is blank.
+    let extracted = extracted.strip_suffix('\x0c').unwrap_or(extracted);
+    let mut page_count = 0;
+    let mut remaining = max_chars;
+    let mut pages = Vec::new();
+    let mut text = String::new();
+    for page in extracted.split('\x0c') {
+        page_count += 1;
+        if remaining == 0 {
+            continue;
+        }
+        if page_count > 1 {
+            if remaining < SEPARATOR.len() {
+                remaining = 0;
+                continue;
+            }
+            remaining -= SEPARATOR.len();
+            text.push_str(SEPARATOR);
+        }
+        let page = clean_pdf_page(page);
+        let prefix = crate::content::utf8_prefix(&page, remaining);
+        remaining -= prefix.chars().count();
+        text.push_str(prefix);
+        pages.push(prefix.to_string());
+    }
+    Ok(PdfDocument {
+        pages,
+        text,
+        page_count,
+    })
+}
+
+/// Keep paragraph breaks while joining the line wraps pdftotext emits inside them.
+fn clean_pdf_page(page: &str) -> String {
+    let page = page.replace("\r\n", "\n").replace('\r', "\n");
+    let mut paragraphs = Vec::new();
+    let mut lines = Vec::new();
+    let flush = |lines: &mut Vec<String>, paragraphs: &mut Vec<String>| {
+        if !lines.is_empty() {
+            paragraphs.push(lines.join(" "));
+            lines.clear();
+        }
+    };
+    for line in page.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            flush(&mut lines, &mut paragraphs);
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    flush(&mut lines, &mut paragraphs);
+    paragraphs.join("\n\n")
 }
 
 async fn collect_output(
@@ -89,6 +213,18 @@ async fn collect_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_limit_preserves_real_blank_pages_and_caps_the_joined_text() {
+        let pages = pdf_pages("一二三\x0c\x0c第四頁\x0c\x0c", 100).unwrap();
+        assert_eq!(pages.page_count, 4);
+        assert_eq!(pages.pages, ["一二三", "", "第四頁", ""]);
+        let clipped = pdf_pages("一二三\x0c第四頁\x0c\x0c", 10).unwrap();
+        assert_eq!(clipped.page_count, 3);
+        assert_eq!(clipped.pages, ["一二三", "第四"]);
+        assert_eq!(clipped.text, "一二三\n\n\x0c\n\n第四");
+        assert_eq!(clipped.text.chars().count(), 10);
+    }
 
     #[tokio::test]
     async fn missing_extractor_has_an_installation_error() {

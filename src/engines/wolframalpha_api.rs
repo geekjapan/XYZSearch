@@ -201,19 +201,15 @@ fn parse_query_result(body: &str) -> Result<QueryResult, EngineError> {
                 "img" => apply_image(&mut subpod, &start),
                 _ => {}
             },
-            Event::Empty(start) => {
-                if start.local_name().as_ref() == "img" {
-                    apply_image(&mut subpod, &start);
-                }
+            Event::Empty(start) if start.local_name().as_ref() == "img" => {
+                apply_image(&mut subpod, &start);
             }
-            Event::Text(text) => {
-                if in_plaintext {
-                    if let (value, Some(subpod)) = (
-                        text.xml_content(quick_xml::XmlVersion::Explicit1_0),
-                        subpod.as_mut(),
-                    ) {
-                        subpod.plaintext.push_str(&value);
-                    }
+            Event::Text(text) if in_plaintext => {
+                if let (value, Some(subpod)) = (
+                    text.xml_content(quick_xml::XmlVersion::Explicit1_0),
+                    subpod.as_mut(),
+                ) {
+                    subpod.plaintext.push_str(&value);
                 }
             }
             Event::End(end) => match end.local_name().as_ref() {

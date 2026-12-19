@@ -108,7 +108,7 @@ struct Suggest {
 #[serde(deny_unknown_fields)]
 struct Similar {
     url: String,
-    #[serde(default = "default_mode")]
+    #[serde(default)]
     mode: String,
     #[serde(default)]
     offset: usize,
@@ -358,7 +358,7 @@ impl McpServer {
         args: Parameters<ReadPageArgs>,
     ) -> Result<Json<ReadPageOutput>, String> {
         let mut fresh = self.clone();
-        fresh.pages = self.pages.clone().with_cache_ttl(Duration::ZERO);
+        fresh.pages = Arc::new((*self.pages).clone().with_cache_ttl(Duration::ZERO));
         fresh.read_page(args).await
     }
 
@@ -378,11 +378,13 @@ impl McpServer {
         {
             return Err("invalid PDF offset or payload bounds".into());
         }
+        check_query_length(&a.query)?;
         let budget = TokenBudget::parse(&a.tokenizer, a.max_payload_tokens)?;
-        let (body, url, _) = self
+        let (body, url, _, fetched_at) = self
             .pages
-            .served_resolved(
+            .served_resolved_with_origin(
                 &a.url,
+                None,
                 &AcceptLanguage::parse(&a.accept_language)?,
                 &ConditionalHeaders::NONE,
             )
@@ -390,33 +392,23 @@ impl McpServer {
         let ServedBody::Pdf { bytes, .. } = body else {
             return Err("expected a PDF".into());
         };
-        let full = crate::fetch::pdf::extract(bytes, MAX_PAGE_CHARS + 1).await?;
-        let source_truncated = full.chars().count() > MAX_PAGE_CHARS;
-        let passages = (!a.query.trim().is_empty()).then(|| relevant_passages(&full, &a.query));
-        let (text, next_offset) = slice_page_text(
-            &full,
-            a.offset,
-            (a.offset + a.max_chars).min(MAX_PAGE_CHARS),
-        )?;
-        let next_offset = next_offset.filter(|o| *o < MAX_PAGE_CHARS);
-        let mut output = ReadPageOutput {
-            url,
-            offset: a.offset,
-            text,
-            next_offset,
-            source_truncated,
-            passages,
-            truncated: next_offset.is_some(),
-            note: UNTRUSTED.into(),
-            token_budget: budget.info(),
-        };
-        fit_read_page_payload(
-            &mut output,
-            a.max_payload_chars,
-            a.max_payload_bytes,
-            budget,
-        )?;
-        Ok(Json(output))
+        let mut text = crate::fetch::pdf::extract(bytes, MAX_PAGE_CHARS + 1).await?;
+        let end = (a.offset + a.max_chars).min(MAX_PAGE_CHARS);
+        off_thread(move || {
+            let cutoff = text.char_indices().nth(MAX_PAGE_CHARS);
+            if let Some((byte, _)) = cutoff {
+                text.truncate(byte);
+            }
+            let page = crate::fetch::PageContent {
+                text: text.into(),
+                source_truncated: cutoff.is_some(),
+                fetched_at: Some(fetched_at),
+                ..Default::default()
+            };
+            read_page_output(ReadPageArgs { url, ..a }, &page, end, budget)
+        })
+        .await
+        .map(Json)
     }
 
     #[tool(
@@ -465,6 +457,9 @@ impl McpServer {
         }
         let settings = &self.searcher.settings;
         let lookup = async {
+            if self.searcher.is_local_only() {
+                return ("", Vec::new());
+            }
             for backend in settings
                 .search
                 .autocomplete

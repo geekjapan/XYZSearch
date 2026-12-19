@@ -1,17 +1,23 @@
 """Exercise persisted monitors over REST. Use --live to establish a public baseline."""
+import argparse
 import json
 import os
 from pathlib import Path
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-binary = Path(sys.argv[1]).resolve()
-live = "--live" in sys.argv
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binary", type=Path)
+parser.add_argument("--live", action="store_true", help="Check the public page at example.org")
+parser.add_argument("--previous-binary", type=Path, help="Create the monitor using this earlier build")
+args = parser.parse_args()
+binary = args.binary.resolve()
+previous = args.previous_binary.resolve() if args.previous_binary else binary
+live = args.live
 
 
 def call(name, token="reader", expected=200, **params):
@@ -48,7 +54,8 @@ tools=["monitor_create"]
     enabled = config.read_text()
     for run in range(4 if live else 2):
         config.write_text(enabled.replace("fetch=true", "fetch=false") if run == 2 else enabled)
-        proc = subprocess.Popen([binary, "serve", "--profile", "clean", "--config", config,
+        executable = previous if run == 0 else binary
+        proc = subprocess.Popen([executable, "serve", "--profile", "clean", "--config", config,
                                  "--port", origin.split(":")[-1]], cwd=root,
                                 env=dict(os.environ, XYZ_ALLOW_FETCH="1", XYZ_TOOLS="full",
                                          XYZ_JOB_DIR=root, XYZ_WEBHOOK_URL=""))

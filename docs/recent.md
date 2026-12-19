@@ -14,7 +14,7 @@ For local research, pass `{"query":"Rust release"}`. The default window includes
 
 ## External sources
 
-To send the query to selected providers, use explicit external mode.
+To send the query to selected providers, use explicit external mode. A server with `--profile clean` or `search.mode = "local_only"` skips online providers, including social APIs, and reports `external_disabled`. The research tools also skip the configured LLM on these servers.
 
 ```json
 {

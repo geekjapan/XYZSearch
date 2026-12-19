@@ -9,12 +9,13 @@ use crate::engine::EngineItem;
 
 mod rank;
 
-pub use rank::{canonical_host_for_query, page_language, query_terms, relevance_score};
-
-use rank::{
-    authority, consensus, order_results, page_language_adjustment, relevance, text_match,
-    wikipedia_language_penalty,
+pub use rank::{
+    ScoreBreakdown, canonical_host_for_query, diversify_by_host, page_language, query_terms,
+    relevance_score,
 };
+
+pub(crate) use rank::diversify_for_query;
+use rank::order_results;
 
 /// Result priority, upstream `MainResult.PriorityType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -142,17 +143,15 @@ pub struct SearchResult {
     /// 1 件に統合し、独立した根拠を数え誤らせないようにする（D47）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged_sources: Vec<String>,
-    /// 出典系列（転載チェーンの記録）。
+    /// Where the evidence came from: `local`, `external` or `hybrid` (both).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_family: Option<String>,
     /// 検索クエリとの関連性（0.0〜1.0）。蒸留の可視化と、転載統合時の代表選択に使う。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relevance_score: Option<f64>,
-    /// Whether the result belongs to the group of the previous one (UI only).
-    #[serde(skip)]
-    pub open_group: bool,
-    #[serde(skip)]
-    pub close_group: bool,
+    /// Components of `score`, only when the request asked for an explanation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_breakdown: Option<ScoreBreakdown>,
 }
 
 fn is_medium(priority: &Priority) -> bool {
@@ -273,9 +272,9 @@ pub struct UnresponsiveEngine {
 pub struct RankingOptions {
     pub relevance: f64,
     pub authority: f64,
-    /// Weight of the multi-source agreement bonus.
+    /// Weight of multi-source agreement, discounted by reciprocal rank fusion.
     pub consensus: f64,
-    /// Weight of the title/snippet query-term match bonus.
+    /// Weight of title/snippet coverage and freshness/quality adjustments.
     pub text_match: f64,
 }
 
@@ -310,6 +309,9 @@ pub struct ResultContainer {
     index: HashMap<String, usize>,
     source_ranks: Vec<Vec<SourceRank>>,
     dedup: DedupPolicy,
+    explain: bool,
+    include_domains: Vec<String>,
+    exclude_domains: Vec<String>,
     pub infoboxes: Vec<Infobox>,
     pub suggestions: BTreeSet<String>,
     pub answers: Vec<String>,
@@ -320,7 +322,6 @@ pub struct ResultContainer {
     pub paging: bool,
     pub redirect_url: Option<String>,
     closed: bool,
-    ordered: Vec<SearchResult>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -481,8 +482,22 @@ impl ResultContainer {
                     deep_page,
                 };
                 let key = dedup_key_with(&result.url, self.dedup.url_variants);
-                match self.index.get(&key).copied() {
+                // Hosts that differ by www can serve independent pages at the same path.
+                let existing = self.index.get(&key).copied().or_else(|| {
+                    if !self.dedup.url_variants {
+                        return None;
+                    }
+                    let title = normalize_title_for_dedup(&result.title);
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let alternate = www_variant_key(&result.url)?;
+                    let index = *self.index.get(&alternate)?;
+                    (normalize_title_for_dedup(&self.main[index].title) == title).then_some(index)
+                });
+                match existing {
                     Some(existing) => {
+                        self.index.insert(key, existing);
                         let merged = &mut self.main[existing];
                         let ranks = &mut self.source_ranks[existing];
                         match merged
@@ -526,6 +541,19 @@ impl ResultContainer {
         self.dedup = policy;
     }
 
+    /// Set the domain filter applied when the container closes. Filtering
+    /// there precedes duplicate consolidation, so an excluded copy can
+    /// never absorb and erase an eligible one.
+    pub fn set_domain_filter(&mut self, include: &[String], exclude: &[String]) {
+        self.include_domains = include.to_vec();
+        self.exclude_domains = exclude.to_vec();
+    }
+
+    /// Keeps each result's [ScoreBreakdown] when the container closes.
+    pub fn set_explain(&mut self, explain: bool) {
+        self.explain = explain;
+    }
+
     /// Score and freeze the container (upstream close).
     ///
     /// This keeps the historical signature: the consensus and title/snippet
@@ -555,6 +583,34 @@ impl ResultContainer {
         query_text: &str,
         options: &RankingOptions,
     ) {
+        self.close_with_explanations(weight_of, query_terms, query_text, options, |_, _| {});
+    }
+
+    /// Like [Self::close_with], reporting each scored candidate before duplicate
+    /// consolidation. Breakdowns stay out of the results unless
+    /// [Self::set_explain] enabled them.
+    pub fn close_with_explanations(
+        &mut self,
+        weight_of: impl Fn(&str) -> f64,
+        query_terms: &[String],
+        query_text: &str,
+        options: &RankingOptions,
+        explain: impl FnMut(&SearchResult, ScoreBreakdown),
+    ) {
+        self.close_with_understanding(weight_of, query_terms, query_text, options, None, explain);
+    }
+
+    /// Like [Self::close_with_explanations], with the query analysis the search
+    /// pipeline uses: recency, focus terms, concepts and subquestions.
+    pub fn close_with_understanding(
+        &mut self,
+        weight_of: impl Fn(&str) -> f64,
+        query_terms: &[String],
+        query_text: &str,
+        options: &RankingOptions,
+        understanding: Option<&crate::query::QueryUnderstanding>,
+        mut explain: impl FnMut(&SearchResult, ScoreBreakdown),
+    ) {
         if self.closed {
             return;
         }
@@ -562,6 +618,8 @@ impl ResultContainer {
         self.infoboxes
             .sort_by_key(|infobox| infobox.img_src.is_none());
 
+        let signals = rank::RankingSignals::new(understanding);
+        let now = chrono::Utc::now();
         for (result, ranks) in self.main.iter_mut().zip(&self.source_ranks) {
             let mut weight = 1.0;
             for (source, engine) in result.engines.iter().enumerate() {
@@ -579,51 +637,19 @@ impl ResultContainer {
                     Priority::Medium => score += weight / (*position as f64),
                 }
             }
-            // Blend in how well the URL + title cover the query terms. Position
-            // fusion alone ranks a homepage above the page that actually answers
-            // the query; this lifts the latter the way a neural ranker does.
-            let rel = relevance(&result.url, &result.title, &result.content, query_terms);
-            result.relevance_score = Some(rel);
-            result.score = score + options.relevance * rel;
-            // Agreement is additive: a URL that two independent engines both
-            // returned is a stronger answer than one engine's lucky hit, even
-            // when the positions are the same.
-            if options.consensus > 0.0 {
-                result.score += options.consensus * consensus(result.engines.len());
-            }
-            // Title/snippet coverage is a separate knob from the URL-aware
-            // relevance term; a page whose title names the query is the answer
-            // even when its address does not repeat the words.
-            if options.text_match > 0.0 {
-                result.score +=
-                    options.text_match * text_match(&result.title, &result.content, query_terms);
-            }
-            // Naming a site in the query means "that site's own page": lift the
-            // canonical host and push mirrors down. This is the part keyword
-            // and embedding ranking cannot see (official docs vs its mirror).
-            // A page-2 hit is a fallback: it never outranks the same engine's
-            // page-1 answer for the query.
-            if result.deep_page > 0 {
-                result.score *= 0.5f64.powf(f64::from(result.deep_page));
-            }
-            if options.authority > 0.0 {
-                let signal = authority(query_text, &result.url) - 0.5;
-                result.score += options.authority * signal;
-            }
-            // A Wikipedia edition or a translated page in the wrong language
-            // is noise for this query; one in the query's language is wanted.
-            // The lift for the query's language scales with how well the page
-            // matches the query, so unrelated translated pages stay down.
-            let adjustment = page_language_adjustment(query_text, &result.url);
-            let adjustment = if adjustment > 0.0 {
-                adjustment * relevance(&result.url, &result.title, &result.content, query_terms)
-            } else {
-                adjustment
-            };
-            let language = wikipedia_language_penalty(query_text, &result.url) + adjustment;
-            if language != 0.0 {
-                result.score += options.relevance * language;
-            }
+            let (relevance, breakdown) = rank::score_candidate(
+                result,
+                score,
+                query_terms,
+                query_text,
+                options,
+                &signals,
+                now,
+            );
+            result.relevance_score = Some(relevance);
+            result.score = breakdown.total();
+            result.score_breakdown = self.explain.then_some(breakdown);
+            explain(result, breakdown);
         }
 
         // --- near-duplicate consolidation ---
@@ -632,6 +658,16 @@ impl ResultContainer {
         // version, a trailing-slash variant) can only be recognised from its
         // title and body. A wrong merge destroys evidence, so only a nearly
         // identical body qualifies.
+        //
+        // Domain filtering runs first: consolidation merges across domains,
+        // and an excluded higher-scoring copy would otherwise absorb and
+        // erase an eligible copy of the same page.
+        filter_results(
+            &mut self.main,
+            &self.include_domains,
+            &self.exclude_domains,
+            None,
+        );
         if self.dedup.near_duplicates {
             merge_near_duplicates(&mut self.main);
         }
@@ -642,16 +678,52 @@ impl ResultContainer {
         // 統合は保守的: タイトルの正規化一致、数字列の完全一致、Dice >= 0.95 のすべてを満たす場合のみ。
         distill_transfers(&mut self.main, query_terms);
 
-        self.ordered = order_results(&self.main);
+        // Merging adds engines, so provenance is only known from here on.
+        for result in &mut self.main {
+            result.source_family = Some(source_family(&result.engines).to_string());
+        }
+
+        order_results(&mut self.main);
     }
 
     /// Results sorted the way the UI shows them (upstream
-    /// `get_ordered_results`).
+    /// `get_ordered_results`). After a close this is the merged, grouped
+    /// order; before it, the collection order.
     pub fn ordered(&self) -> &[SearchResult] {
-        &self.ordered
+        &self.main
     }
 
-    /// Results without deduplication-group ordering, in score order.
+    /// The ordered results, moved out of the container instead of cloned.
+    pub fn into_ordered(mut self) -> Vec<SearchResult> {
+        if !self.closed {
+            order_results(&mut self.main);
+        }
+        self.main
+    }
+
+    /// Everything a finished search reports, moved out of the container
+    /// instead of cloned.
+    pub fn into_parts(mut self) -> ResultParts {
+        if !self.closed {
+            order_results(&mut self.main);
+        }
+        let number_of_results = self.number_of_results();
+        ResultParts {
+            results: std::mem::take(&mut self.main),
+            number_of_results,
+            paging: self.paging,
+            infoboxes: std::mem::take(&mut self.infoboxes),
+            suggestions: std::mem::take(&mut self.suggestions).into_iter().collect(),
+            answers: std::mem::take(&mut self.answers),
+            corrections: std::mem::take(&mut self.corrections).into_iter().collect(),
+            engine_data: std::mem::take(&mut self.engine_data),
+            unresponsive_engines: std::mem::take(&mut self.unresponsive_engines),
+            timings: std::mem::take(&mut self.timings),
+        }
+    }
+
+    /// The collected results in merge order; after a close the same grouped
+    /// order as [`Self::ordered`].
     pub fn main_results(&self) -> &[SearchResult] {
         &self.main
     }
@@ -679,6 +751,50 @@ impl ResultContainer {
             total,
             load,
         });
+    }
+}
+
+/// A finished container's report parts, moved out by
+/// [`ResultContainer::into_parts`].
+#[derive(Debug, Default)]
+pub struct ResultParts {
+    pub results: Vec<SearchResult>,
+    pub number_of_results: u64,
+    pub paging: bool,
+    pub infoboxes: Vec<Infobox>,
+    pub suggestions: Vec<String>,
+    pub answers: Vec<String>,
+    pub corrections: Vec<String>,
+    pub engine_data: BTreeMap<String, BTreeMap<String, String>>,
+    pub unresponsive_engines: Vec<UnresponsiveEngine>,
+    pub timings: Vec<Timing>,
+}
+
+/// Whether an engine name is one of this instance's own indexes.
+pub(crate) fn is_local_source(name: &str) -> bool {
+    name.eq_ignore_ascii_case("local_index") || name.eq_ignore_ascii_case("wikipedia_index")
+}
+
+impl SearchResult {
+    pub(crate) fn merge_provenance(&mut self, other: Self) {
+        for (engine, position) in other.engines.into_iter().zip(other.positions) {
+            if !self.engines.contains(&engine) {
+                self.engines.push(engine);
+                self.positions.push(position);
+            }
+        }
+        self.source_family = Some(source_family(&self.engines).to_string());
+    }
+}
+
+/// The [SearchResult::source_family] of a result these engines returned.
+fn source_family(engines: &[String]) -> &'static str {
+    let local = engines.iter().any(|engine| is_local_source(engine));
+    let external = engines.iter().any(|engine| !is_local_source(engine));
+    match (local, external) {
+        (true, true) => "hybrid",
+        (true, false) => "local",
+        _ => "external",
     }
 }
 
@@ -961,9 +1077,14 @@ fn merge_near_duplicates(results: &mut Vec<SearchResult>) {
 
 /// The host a result belongs to, ignoring a mobile or AMP subdomain prefix.
 fn content_host(url: &str) -> String {
-    let Some(host) = host_of(url) else {
+    let Ok(parsed) = url::Url::parse(url) else {
         return String::new();
     };
+    let host = parsed
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
     for prefix in ["m.", "mobile.", "amp."] {
         if let Some(rest) = host.strip_prefix(prefix) {
@@ -1123,6 +1244,8 @@ pub fn filter_results(
 ///   `&c=d`) never collapses into `?a=b&c=d` (two parameters);
 /// - query order is preserved, since servers may treat it as significant.
 ///
+/// A Wikipedia article has one key across equivalent title encodings.
+///
 /// Copy markers are stripped only when they are unmistakable: a dedicated AMP
 /// or print query flag, a trailing `/amp` or `/print` segment that follows a
 /// real page, or a `.amp.html` / `.print.html` suffix. A page such as
@@ -1140,10 +1263,11 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
     };
     parsed.set_fragment(None);
     let _ = parsed.set_scheme("https");
-    if strip_variants {
-        strip_copy_markers(&mut parsed);
-    }
     let host = parsed.host_str().unwrap_or_default().to_lowercase();
+    let wiki_title = host.ends_with(".wikipedia.org") && parsed.path().starts_with("/wiki/");
+    if strip_variants {
+        strip_copy_markers(&mut parsed, !wiki_title);
+    }
     // `port()` keeps an explicit port unless it is the default for the current
     // scheme, and `set_scheme` does not renormalise, so compare explicitly.
     let authority = match parsed.port().filter(|port| *port != 443) {
@@ -1159,6 +1283,13 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
         serializer.append_pair(&key, &value);
     }
     let query = serializer.finish();
+    if strip_variants
+        && query.is_empty()
+        && wiki_title
+        && let Some(article) = crate::official::article_of(&format!("https://{authority}{path}"))
+    {
+        return crate::official::article_iri(&article).replacen("https://", "", 1);
+    }
     format!(
         "{authority}{path}{}",
         if query.is_empty() {
@@ -1169,11 +1300,24 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
     )
 }
 
+fn www_variant_key(url: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(url).ok()?;
+    let host = parsed.domain()?;
+    let alias = match host.strip_prefix("www.") {
+        Some(bare) if bare.contains('.') => bare.to_string(),
+        Some(_) => return None,
+        None if host.contains('.') => format!("www.{host}"),
+        None => return None,
+    };
+    parsed.set_host(Some(&alias)).ok()?;
+    Some(dedup_key(parsed.as_str()))
+}
+
 /// Remove the copy markers a site adds to the same page.
 ///
 /// Every rule needs a positive marker, so a genuine page whose path contains
 /// the word amp or print (for example /amp/settings) is left alone.
-fn strip_copy_markers(parsed: &mut url::Url) {
+fn strip_copy_markers(parsed: &mut url::Url, strip_path: bool) {
     // Query flags first: ?amp=1, ?print=1, ?output=amp.
     let pairs: Vec<(String, String)> = parsed
         .query_pairs()
@@ -1191,6 +1335,9 @@ fn strip_copy_markers(parsed: &mut url::Url) {
         }
         let query = serializer.finish();
         parsed.set_query(if query.is_empty() { None } else { Some(&query) });
+    }
+    if !strip_path {
+        return;
     }
     // Path suffixes: /a/amp, /a/amp/, /a/amp.html, /a.print.html.
     let mut segments: Vec<String> = parsed
@@ -1309,6 +1456,92 @@ mod tests {
         container.extend("b", 1.0, vec![result("http://example.com/x#anchor", "one")]);
         assert_eq!(container.main_results().len(), 1);
         assert_eq!(container.main_results()[0].engines.len(), 2);
+    }
+
+    #[test]
+    fn local_and_external_spellings_merge_in_either_order() {
+        for (local, external) in [
+            ("https://docs.example/a", "https://www.docs.example/a/"),
+            (
+                "https://www.docs.example/a/",
+                "http://docs.example/a?utm_source=feed&gclid=1",
+            ),
+            (
+                "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                "https://en.wikipedia.org/wiki/Rust_%28programming_language%29?utm_source=x",
+            ),
+            (
+                "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC",
+                "https://ja.wikipedia.org/wiki/日本#歴史",
+            ),
+        ] {
+            let mut scores = Vec::new();
+            for local_first in [true, false] {
+                let mut sources = [("local_index", local), ("web", external)];
+                if !local_first {
+                    sources.reverse();
+                }
+                let mut container = ResultContainer::new();
+                for (engine, url) in sources {
+                    container.extend(engine, 1.0, vec![result(url, "page")]);
+                }
+                container.close(|_| 1.0, &[], 0.0, "", 0.0);
+                assert_eq!(container.ordered().len(), 1, "{local} / {external}");
+                let merged = &container.ordered()[0];
+                assert_eq!(merged.engines.len(), 2);
+                assert_eq!(merged.source_family.as_deref(), Some("hybrid"));
+                scores.push(merged.score);
+            }
+            assert_eq!(scores[0], scores[1], "{local} / {external}");
+        }
+        assert_ne!(dedup_key("https://www.com/a"), dedup_key("https://com/a"));
+    }
+
+    #[test]
+    fn unrelated_www_and_bare_host_pages_stay_distinct() {
+        let mut container = ResultContainer::new();
+        for (url, title, body) in [
+            (
+                "https://www.docs.example/a",
+                "Install",
+                long_body("installation"),
+            ),
+            ("https://docs.example/a", "Security", long_body("security")),
+        ] {
+            let mut page = SearchResult::new(url, title);
+            page.content = body;
+            container.extend("web", 1.0, vec![EngineItem::Result(page)]);
+        }
+        container.close(|_| 1.0, &[], 0.0, "", 0.0);
+        assert_eq!(container.ordered().len(), 2);
+    }
+
+    #[test]
+    fn wikipedia_article_titles_keep_copy_marker_words() {
+        for title in ["AMP", "Print"] {
+            let url = format!("https://en.wikipedia.org/wiki/{title}");
+            assert_eq!(dedup_key(&url), format!("en.wikipedia.org/wiki/{title}"));
+            assert_eq!(
+                dedup_key(&format!("{url}?utm_source=feed")),
+                dedup_key(&url)
+            );
+        }
+        assert_eq!(
+            dedup_key("https://en.wikipedia.org/wiki/%41MP"),
+            dedup_key("https://en.wikipedia.org/wiki/AMP")
+        );
+    }
+
+    #[test]
+    fn provenance_names_every_kind_of_source() {
+        for (engines, expected) in [
+            (&["local_index", "wikipedia_index"][..], "local"),
+            (&["web", "official site"], "external"),
+            (&["web", "wikipedia_index"], "hybrid"),
+        ] {
+            let engines: Vec<String> = engines.iter().map(|name| (*name).into()).collect();
+            assert_eq!(source_family(&engines), expected);
+        }
     }
 
     #[test]
@@ -2134,7 +2367,7 @@ mod tests {
     fn corroborated_container() -> ResultContainer {
         // "single" is the first hit of one engine. "shared" is the fifth
         // hit of two engines: without the consensus term 0.8 < 1.0, and with
-        // it 0.8 + 0.5 * consensus(2) > 1.0.
+        // it 0.8 + 0.5 * consensus(2) * 61/65 > 1.0.
         let mut container = ResultContainer::new();
         container.extend(
             "a",
@@ -2214,6 +2447,86 @@ mod tests {
             },
         );
         assert_eq!(boosted.ordered()[0].url, "https://docs.e.test/two");
+    }
+
+    #[test]
+    fn merged_scoring_rewards_aliases_and_balanced_answers_only_when_enabled() {
+        let shipped = crate::settings::Settings::defaults().search;
+        let options = RankingOptions {
+            relevance: shipped.relevance_weight,
+            authority: shipped.authority_weight,
+            consensus: shipped.consensus_weight,
+            text_match: shipped.text_match_weight,
+        };
+        for (text, first, second) in [
+            ("AI", "Email", "Artificial intelligence"),
+            ("機械学習", "Statistics", "Machine learning"),
+            ("가격", "Overview", "Pricing"),
+            (
+                "How to bake bread and how to brew coffee?",
+                "Bake bread",
+                "Bread coffee",
+            ),
+        ] {
+            let query = crate::query::QueryUnderstanding::analyze(text);
+            let rank = |analyze: bool, weights: &RankingOptions| {
+                let mut container = ResultContainer::new();
+                container.extend("a", 1.0, vec![result("https://a.test/x", first)]);
+                container.extend("b", 0.999, vec![result("https://b.test/y", second)]);
+                container.close_with_understanding(
+                    |_| 1.0,
+                    &query_terms(text),
+                    text,
+                    weights,
+                    analyze.then_some(&query),
+                    |_, _| {},
+                );
+                container.ordered()[0].title.clone()
+            };
+            assert_eq!(rank(false, &options), first, "{text}");
+            assert_eq!(rank(true, &options), second, "{text}");
+            assert_eq!(rank(true, &RankingOptions::default()), first, "{text}");
+        }
+    }
+
+    #[test]
+    fn kept_breakdowns_include_the_query_analysis_and_follow_the_representative() {
+        let text = r#"latest "async runtime""#;
+        let query = crate::query::QueryUnderstanding::analyze(text);
+        let close = |explain: bool, query: Option<&crate::query::QueryUnderstanding>| {
+            let mut container = ResultContainer::new();
+            container.set_explain(explain);
+            let mut page = SearchResult::new("https://b.test/y", "Async runtime");
+            page.published_date = Some("2020-01-01".into());
+            container.extend("a", 1.0, vec![result("https://a.test/x", "Async runtime")]);
+            container.extend("b", 5.0, vec![EngineItem::Result(page)]);
+            container.close_with_understanding(
+                |_| 1.0,
+                &query_terms(text),
+                text,
+                &RankingOptions {
+                    text_match: 1.0,
+                    ..RankingOptions::default()
+                },
+                query,
+                |_, _| {},
+            );
+            container.ordered().to_vec()
+        };
+        let merged = close(true, Some(&query));
+        assert_eq!(merged.len(), 1, "the copies are consolidated");
+        assert_eq!(merged[0].url, "https://b.test/y");
+        let score = merged[0].score_breakdown.expect("kept breakdown");
+        assert_eq!(score.total(), merged[0].score);
+        assert_eq!(score.position, 5.0);
+        let plain = close(true, None)[0].score_breakdown.unwrap();
+        assert!(score.text_match > plain.text_match, "focus terms count");
+
+        let silent = close(false, Some(&query));
+        assert_eq!(silent[0].score, merged[0].score);
+        assert!(silent[0].score_breakdown.is_none());
+        let json = serde_json::to_value(&silent[0]).unwrap();
+        assert!(json.get("score_breakdown").is_none());
     }
 
     #[test]

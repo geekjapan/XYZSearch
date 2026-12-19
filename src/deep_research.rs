@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::aggregator::{SearchRequest, Searcher};
 use crate::query::Query;
+use crate::settings::SearchMode;
 
 /// One source gathered during research.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,24 +185,44 @@ async fn synthesise(
             .join(", ")
     );
     let reply = llm.complete(system, &user).await?;
-    let body = reply.split("## Sources").next().unwrap_or_default().trim();
-    let citations = regex::Regex::new(r"\[([0-9]+)\]").unwrap();
+    cited_report(
+        report_body(&reply),
+        sources.iter().map(|source| source.url.as_str()),
+        None,
+    )
+}
+
+pub(crate) fn report_body(reply: &str) -> &str {
+    reply.split("## Sources").next().unwrap_or_default().trim()
+}
+
+/// Both research APIs publish only URLs from the numbered sources. The staged
+/// API also requires its bounded inline checks to cover the entire body.
+pub(crate) fn cited_report<'a>(
+    body: &str,
+    urls: impl Iterator<Item = &'a str>,
+    checked_count: Option<usize>,
+) -> Result<String, String> {
+    let urls: Vec<_> = urls.collect();
+    let citations = regex::Regex::new(r"\[(\d+)\]").unwrap();
     let mut used = std::collections::BTreeSet::new();
+    let mut count = 0;
     for capture in citations.captures_iter(body) {
+        count += 1;
         let n = capture[1]
             .parse::<usize>()
             .map_err(|_| "invalid citation")?;
-        if !(1..=sources.len()).contains(&n) {
+        if !(1..=urls.len()).contains(&n) {
             return Err("unknown citation".into());
         }
         used.insert(n);
     }
-    if used.is_empty() || body.to_ascii_lowercase().contains("://") {
+    if used.is_empty() || body.contains("://") || checked_count.is_some_and(|n| n != count) {
         return Err("expected numbered citations without links".into());
     }
     let mut report = format!("{body}\n\n## Sources\n");
     for n in used {
-        report.push_str(&format!("\n- [{n}] {}", sources[n - 1].url));
+        report.push_str(&format!("\n- [{n}] {}", urls[n - 1]));
     }
     Ok(report)
 }
@@ -254,10 +275,9 @@ fn fallback_queries(question: &str, max: usize) -> Vec<String> {
     queries
 }
 
-#[derive(Default)]
 pub(crate) struct ResearchOptions<'a> {
     pub days: u32,
-    pub mode: &'a str,
+    pub mode: SearchMode,
     pub language: &'a str,
     pub evidence_only: bool,
 }
@@ -278,8 +298,10 @@ impl Searcher {
             max_queries,
             max_sources,
             ResearchOptions {
-                mode: "auto",
-                ..Default::default()
+                mode: self.settings.search.xyz_mode(),
+                days: 0,
+                language: "",
+                evidence_only: false,
             },
         )
         .await
@@ -296,7 +318,8 @@ impl Searcher {
         let mut fallback_used = false;
         let mut undated_excluded = 0;
         let settings = self.settings.research.clone();
-        let llm = if options.mode != "local"
+        let llm = if options.mode != SearchMode::LocalOnly
+            && !self.is_local_only()
             && !options.evidence_only
             && settings.enabled
             && !settings.api_key.is_empty()
@@ -314,7 +337,7 @@ impl Searcher {
 
         // 1. plan sub-queries
         let mut planned_with_llm = false;
-        let queries = match &llm {
+        let queries = match llm.as_ref().filter(|_| max_queries > 1) {
             Some(client) => match plan_queries(client, question, max_queries).await {
                 Ok(queries) if !queries.is_empty() => {
                     planned_with_llm = true;
@@ -334,7 +357,7 @@ impl Searcher {
             let request = SearchRequest {
                 max_results: Some(5),
                 language,
-                mode: options.mode.into(),
+                mode: Some(options.mode),
                 time_range: match options.days {
                     1 => Some(crate::query::TimeRange::Day),
                     2..=7 => Some(crate::query::TimeRange::Week),
@@ -349,7 +372,7 @@ impl Searcher {
         });
         let responses = futures::future::join_all(searches).await;
         for (query, response) in queries.iter().zip(responses) {
-            fallback_used |= response.fallback_used;
+            fallback_used |= response.fallback_used.unwrap_or(false);
             for result in response.results {
                 if options.days > 0 {
                     let Some(date) = result
@@ -459,8 +482,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_only_research_never_contacts_the_configured_llm() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        for explicit in [false, true] {
+            let mut settings = crate::settings::Settings::defaults();
+            if explicit {
+                settings.search.mode = Some(SearchMode::LocalOnly);
+            } else {
+                settings.engines.clear();
+            }
+            settings.search.local_index_path.clear();
+            settings.search.wikipedia_index_path.clear();
+            settings.research.enabled = true;
+            settings.research.base_url = address.clone();
+            settings.research.api_key = "test-key".into();
+            let searcher = Searcher::new(settings).unwrap();
+            tokio::select! {
+                _ = listener.accept() => panic!("a local-only query reached the LLM"),
+                report = searcher.research("Rust", 2, 5) => assert!(!report.llm_used),
+            }
+        }
+    }
+
+    fn settings_with_engine(base_url: &str) -> crate::settings::Settings {
+        let mut settings = crate::settings::Settings::defaults();
+        let mut engine = crate::settings::EngineConfig::new("mock", "mwmbl", "mock", &["general"]);
+        engine.base_url = Some(base_url.to_string());
+        settings.engines = vec![engine];
+        settings
+    }
+
+    #[tokio::test]
     async fn invalid_plans_fall_back_to_the_original_question() {
-        use crate::settings::Settings;
         use axum::{Json, Router, routing::post};
 
         for reply in [
@@ -480,8 +534,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base_url = format!("http://{}", listener.local_addr().unwrap());
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let mut settings = Settings::defaults();
-            settings.engines.clear();
+            let mut settings = settings_with_engine(&base_url);
             settings.search.local_index_path.clear();
             settings.search.wikipedia_index_path.clear();
             settings.research.enabled = true;
@@ -520,8 +573,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut settings = crate::settings::Settings::defaults();
-        settings.engines.clear();
+        let mut settings = settings_with_engine(&base_url);
         settings.search.local_index_path.clear();
         settings.search.wikipedia_index_path.clear();
         settings.research.enabled = true;

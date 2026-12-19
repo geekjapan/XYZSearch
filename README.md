@@ -1,6 +1,6 @@
 # XYZSearch
 
-AIエージェント向けの検索・本文抽出・巡回サーバー。RustXNGを基に、Tantivyのローカル索引、メタ検索、MCPの一括調査、再開できる巡回ジョブを一つのバイナリで利用できます。
+AIエージェント向けの検索・本文抽出・巡回サーバー。[RustXNG v1.0.0](https://github.com/RustXNG/RustXNG/releases/tag/v1.0.0) を基に、Tantivyのローカル索引、メタ検索、MCPの一括調査、再開できる巡回ジョブを一つのバイナリで利用できます。
 
 ## Rust単体版
 
@@ -12,7 +12,9 @@ export PATH="$PWD/target/debug:$PATH"
 xyzsearch serve --bind 127.0.0.1 --port 8080
 ```
 
-外部データベース用の検索エンジンが不要なら、ビルド時に `--no-default-features` を追加すると軽量版になります。Tantivy の自前索引と MCP は引き続き使えます。
+標準ビルドは軽量版です。自前の Tantivy 索引と MCP を含みます。SQLite、PostgreSQL、MySQL、MariaDB、MongoDB の検索エンジンを使う場合は `cargo build --locked --bins --features db-engines` を実行してください。
+
+既存環境を更新する場合は [RustXNG v1.0.0 への移行手順](docs/rustxng-upgrade.md)で設定と索引の互換性を確認してください。
 
 ブラウザで http://127.0.0.1:8080/ を開きます。初期索引は空です。公開URLを1行ずつ書いた seeds.txt から次のように索引を作れます。初回は作成後に検索サーバーを起動します。
 
@@ -22,13 +24,23 @@ rustxng-index search --index index-docs "Rust"
 curl -G http://127.0.0.1:8080/api/v1/search --data-urlencode q=Rust -d mode=local
 ```
 
-既定の auto は自前検索が0件、タイムアウト、障害のときに検索語を外部検索元へ送ります。local は索引限定、external は外部のみ、hybrid は両方です。外部検索元を一切読み込まない運用には `--profile clean` を追加します。ページ取得と巡回は指定サイトにアクセスします。
+既定の `auto` は自前検索が0件、タイムアウト、障害のときに検索語を外部検索元へ送ります。検索語を端末内にとどめるには `--profile clean` を使います。明示した URL の取得と巡回は対象サイトにアクセスします。
+
+| `mode` | 検索先 |
+|---|---|
+| `auto` | 自前を優先し、結果が得られないときに外部も検索 |
+| `local` または `local_only` | 自前索引のみ |
+| `external` または `external_only` | 外部のみ。明示的な `engines=local_index` や `engines=wikipedia_index` は優先 |
+| `hybrid` | 自前と外部の結果を統合 |
+| `local_first` | 自前の件数かスコアが設定した基準を下回った場合に外部も検索 |
+
+自前の検索結果が1件でもあれば外部検索を避けたい場合は `auto` を使ってください。`local_first` の既定の基準は5件、スコア1.0です。管理者が `[search]` に `mode = "local_only"` を設定した場合、リクエストから外部検索へ切り替えることはできません。
 
 ### 日英ページの正規URLと既存索引
 
 `rustxng-index crawl` は同じ canonical URL を宣言するページを言語ごとにまとめます。日本語版が英語版を canonical に指定していても、両方の本文と原文 URL を検索できます。同じ言語の別名 URL は1件にまとめます。
 
-`rustxng-index stats --index index-docs` でスキーマを確認できます。既存の v3 は引き続き読み書きできます。過去に上書きされた翻訳を復元し、巡回をまたいで言語ごとに別名をまとめるには、両言語の起点を含む `seeds.txt` から新しい空のディレクトリに v4 索引を構築してください。
+`rustxng-index stats --index index-docs` でスキーマを確認できます。旧 XYZSearch の v3 と v4 は引き続き読み書きできます。同じ v4 でもフィールド構成が異なります。`rustxng-index verify --index index-docs` で旧形式の警告を確認できます。過去に上書きされた翻訳を復元し、巡回をまたいで言語ごとに別名をまとめるには、両言語の起点を含む `seeds.txt` から新しい空のディレクトリに v4 索引を構築してください。
 
 ```sh
 rustxng-index crawl --seeds seeds.txt --out index-docs-v4 --max-pages 100 --max-depth 2 --sitemaps
@@ -55,6 +67,10 @@ rustxng-index search --index index-docs-v4 "Python tutorial"
 
 Compose の 3002 番は同梱の Firecrawl です。8080 番では XYZSearch の権限制御、ジョブ、索引を使います。v2 の対応パラメーターと同期応答の違いは[互換範囲](docs/v2.md)を確認してください。
 
+## RustXNG API と SDK
+
+[HTTP 仕様](docs/openapi.yaml)は `/search`、`/scrape`、`/map`、`/crawl`、`/extract`、`/research` などの公式経路を扱います。[Python](sdk/python/README.md)、[TypeScript](sdk/typescript/README.md)、[Rust](src/client.rs) の各クライアントでは、上の起動例に合わせて接続先を `http://127.0.0.1:8080` に指定します。[エージェント向けの実行例](examples/agent/README.md)も用意しています。Firecrawl クライアントには [v2 互換 API](docs/v2.md) を使ってください。
+
 ## MCP
 
 stdio 対応クライアントの設定例です。作業ディレクトリで索引とジョブの保存先が変わるため、複数のクライアントから使う場合は絶対パスを指定してください。
@@ -74,6 +90,7 @@ stdio 対応クライアントの設定例です。作業ディレクトリで�
 - `get_capabilities` で利用可能なツールを確認します。既定は essential です。full、search、crawler、research、custom を選べます。custom では XYZ_CUSTOM_TOOLS にカンマ区切りで指定します。
 - `search` から `read_page`、`scrape_page` と進むか、`search_and_read` で上位の本文を一度に取得します。検索結果以外のURLからの取得とジョブ実行には XYZ_ALLOW_FETCH=1 が必要です。
 - `search_and_extract` は JSON-LD、表、定義リストのフィールドを object スキーマの properties で絞ります。任意のJSON Schemaを検証する機能は未実装です。
+- `research` は `query` を受け取り、`depth=2` で追加検索と根拠の抽出を行います。`depth=3` で関連ページも巡回する場合は直接取得権限が必要です。ローカル限定の構成では関連ページの取得を省略します。
 - `deep_research` はLLM未設定時に根拠資料を返します。LLMを設定した場合、検索語や取得した本文が設定先に送られることがあります。レポートの引用番号を検証し、取得済みの URL から出典一覧を生成します。番号の欠落・範囲外などでレポートを採用できないときは根拠資料を返します。引用先が主張を裏付けるかどうかは確認してください。
 - 直近30日の出典付きレポートには `research_recent` に `{"question":"Rustの最近のリリース","mode":"auto","output":"report"}` を渡します。日付不明の結果は除外します。`mode=local` は設定済みのLLMも呼び出さず、根拠資料を返します。SNSを指定して反響や記事数を比較するには、別途 [research_sources と compare_sources](docs/recent.md) を使います。
 - `crawl_site` の入力例は `{"url":"https://example.org/","max_depth":2,"max_pages":25,"index":true}` です。同一オリジン内で最大100ページ、深さ5まで巡回します。複数URLの個別取得には `batch_scrape` を使います。索引書き込みは XYZ_ALLOW_INDEX=1 と index=true の両方が必要です。
@@ -85,20 +102,13 @@ stdio 対応クライアントの設定例です。作業ディレクトリで�
 
 ## ローカル検証
 
-```bash
-cargo fmt --all --check
-cargo test --locked
-cargo build --locked --bin xyzsearch
-python3 tools/test_agent.py target/debug/xyzsearch
-python3 -m unittest discover -s deploy
-docker compose config -q
-```
+Rust、Python 3.11 以上、Poppler、curl、bzip2 を用意し、`bash tools/verify-local.sh` を実行します。PyYAML があると OpenAPI の整合性とクライアント生成も検査します。[追加試験の実行方法](docs/rustxng-upgrade.md#追加の回帰試験)に DB 連携、ブラウザ、10 万件の索引の指定方法をまとめています。
 
 Issueの受入条件をローカルで検証し、確認した変更を main に直接マージします。GitHub PR と GitHub CI は使用しません。
 
 ## License
 
-AGPL-3.0-or-later. Based on [geekjapan/RustXNG at 86d190c](https://github.com/geekjapan/RustXNG/tree/86d190c3d956c2b5ab81e5633f5ef0bb1716af40). See [NOTICE](NOTICE) and [LICENSE](LICENSE).
+AGPL-3.0-or-later. Based on [RustXNG/RustXNG v1.0.0 at aa38231](https://github.com/RustXNG/RustXNG/tree/aa38231ac8e99802a2b95e944924859f55220530). See [NOTICE](NOTICE) and [LICENSE](LICENSE).
 
 ## テーマ管理と追加ツール
 

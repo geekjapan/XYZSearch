@@ -173,7 +173,7 @@ pub fn kinds_for(query: &str) -> Vec<Kind> {
 }
 
 /// The SPARQL query mapping articles to the wanted links of their items.
-pub fn sparql(articles: &[Article], kinds: &[Kind]) -> String {
+fn sparql(articles: &[Article], kinds: &[Kind]) -> String {
     let values: Vec<String> = articles
         .iter()
         .map(|article| format!("<{}>", article_iri(article)))
@@ -234,18 +234,6 @@ pub fn parse(
         }
     }
     found
-}
-
-/// Look up the wanted links of `articles` (best first). Any failure or a
-/// slow endpoint yields nothing: this only ever adds results.
-///
-pub async fn lookup(
-    network: &Network,
-    articles: &[Article],
-    kinds: &[Kind],
-    timeout: Duration,
-) -> Vec<SearchResult> {
-    lookup_inner(network, None, None, articles, kinds, timeout, "").await
 }
 
 /// Reuse the search cache and validate optional localized entry points through

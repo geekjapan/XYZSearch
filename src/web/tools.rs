@@ -38,9 +38,9 @@ pub(super) async fn connect(state: &AppState, headers: &HeaderMap) -> Result<Cli
         .unwrap_or("");
     let matches = |secret: &str| !secret.is_empty() && super::mcp_http::token_matches(auth, secret);
     let server = if matches(&mcp.auth_token) {
-        McpServer::new(state.searcher.clone())
+        McpServer::http_session(state.searcher.clone(), None)
     } else if let Some(agent) = mcp.agents.iter().find(|a| matches(&a.token)) {
-        McpServer::restricted(state.agents[&agent.name].clone(), agent)
+        McpServer::http_session(state.agents[&agent.name].clone(), Some(agent))
     } else {
         return Err((StatusCode::UNAUTHORIZED, json!("Bearer token required")));
     };

@@ -6,12 +6,16 @@
 //! and the state it finds decides which sites are due.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 /// The schedule file lives inside the index directory.
 pub const SCHEDULE_FILE: &str = "crawl-schedule.json";
+/// Suffix of the lock beside an index directory; older versions kept a file
+/// of this name inside it.
+pub const SCHEDULE_LOCK_FILE: &str = ".schedule.lock";
 
 /// Version of the file format. A file with another version is rejected
 /// instead of being read as if its fields meant the same thing.
@@ -19,6 +23,67 @@ pub const SCHEDULE_VERSION: u32 = 1;
 
 /// Longest a site waits between attempts after repeated failures.
 pub const MAX_BACKOFF_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+/// Held while schedule state is read, updated, written or replaced.
+pub struct ScheduleLock {
+    file: File,
+}
+
+impl Drop for ScheduleLock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain a descriptor until the child calls exec.
+        let _ = self.file.unlock();
+    }
+}
+
+/// The interprocess lock of an index directory's schedule.
+///
+/// It lies beside the directory, because restore and migration replace the
+/// directory itself and a lock inside would be renamed away while held.
+pub fn schedule_lock_path(index_dir: &Path) -> Result<PathBuf, String> {
+    let index_dir = super::maintenance::resolve(index_dir)?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(
+        index_dir
+            .file_name()
+            .ok_or_else(|| format!("{index_dir:?} has no name"))?,
+    );
+    name.push(SCHEDULE_LOCK_FILE);
+    Ok(index_dir.with_file_name(name))
+}
+
+/// Takes the interprocess schedule lock, waiting for another crawl to finish.
+pub fn lock_schedule(index_dir: &Path) -> Result<ScheduleLock, String> {
+    let (path, file) = open_lock(index_dir)?;
+    file.lock()
+        .map_err(|error| format!("lock schedule {path:?}: {error}"))?;
+    Ok(ScheduleLock { file })
+}
+
+/// Takes the schedule lock, or fails at once while a planned crawl holds it.
+pub fn try_lock_schedule(index_dir: &Path) -> Result<ScheduleLock, String> {
+    let (path, file) = open_lock(index_dir)?;
+    file.try_lock()
+        .map_err(|error| format!("a planned crawl is using {index_dir:?}: {path:?}: {error}"))?;
+    Ok(ScheduleLock { file })
+}
+
+fn open_lock(index_dir: &Path) -> Result<(PathBuf, File), String> {
+    let path = schedule_lock_path(index_dir)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {parent:?}: {error}"))?;
+    }
+    let file = super::files::open_checked(
+        &path,
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false),
+    )
+    .map_err(|error| format!("open schedule lock {path:?}: {error}"))?;
+    Ok((path, file))
+}
 
 /// Seconds since the Unix epoch.
 pub fn unix_now() -> u64 {
@@ -218,7 +283,7 @@ fn site_of(url: &str) -> Option<String> {
 }
 
 /// What the scheduler remembers about one site.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SiteState {
     /// The interval the plan asked for, in seconds.
     pub interval_seconds: u64,
@@ -228,11 +293,18 @@ pub struct SiteState {
     /// When the last attempt finished successfully.
     #[serde(default)]
     pub last_success: Option<u64>,
+    /// When the last attempt finished, whatever its outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_completed: Option<u64>,
     /// Failed attempts in a row; a success resets it.
     #[serde(default)]
     pub consecutive_failures: u32,
     /// When the next attempt becomes due, in seconds since the Unix epoch.
     pub next_due: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_change_rate: Option<f64>,
 }
 
 impl SiteState {
@@ -241,14 +313,60 @@ impl SiteState {
             interval_seconds: interval_seconds.max(1),
             last_attempt: None,
             last_success: None,
+            last_completed: None,
             consecutive_failures: 0,
             next_due: now,
+            adaptive_interval_secs: None,
+            last_change_rate: None,
         }
+    }
+
+    /// When the last attempt ended, which is what every deadline counts from.
+    fn last_end(&self) -> Option<u64> {
+        // Files written before `last_completed` only imply the end of a
+        // failed attempt, through the deadline computed from it.
+        let implied = (self.consecutive_failures > 0).then(|| {
+            let delay = retry_delay(self.interval_seconds, self.consecutive_failures);
+            self.next_due.saturating_sub(delay)
+        });
+        self.last_completed
+            .or_else(|| implied.max(self.last_success).max(self.last_attempt))
+    }
+
+    /// Schedules a successful crawl using the fraction of checks that changed.
+    pub fn record_adaptive_success(
+        &mut self,
+        started: u64,
+        finished: u64,
+        base_interval_secs: u64,
+        changed_pages: usize,
+        checked_pages: usize,
+    ) {
+        let base = base_interval_secs.max(1);
+        if self.interval_seconds != base {
+            self.adaptive_interval_secs = None;
+            self.last_change_rate = None;
+        }
+        self.interval_seconds = base;
+        self.last_attempt = Some(started);
+        self.last_success = Some(finished);
+        self.last_completed = Some(finished);
+        self.consecutive_failures = 0;
+
+        if checked_pages > 0 {
+            let rate = changed_pages.min(checked_pages) as f64 / checked_pages as f64;
+            let min = (base / 2).max(1);
+            let max = base.saturating_mul(4);
+            let interval = (base as f64 / (0.25 + 1.75 * rate)).round() as u64;
+            self.last_change_rate = Some(rate);
+            self.adaptive_interval_secs = Some(interval.clamp(min, max));
+        }
+        self.next_due = finished.saturating_add(self.adaptive_interval_secs.unwrap_or(base));
     }
 }
 
 /// Crawl schedule stored inside an index directory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Schedule {
     version: u32,
     #[serde(default)]
@@ -295,16 +413,10 @@ impl Schedule {
         std::fs::create_dir_all(index_dir)
             .map_err(|error| format!("create {index_dir:?}: {error}"))?;
         let path = index_dir.join(SCHEDULE_FILE);
-        let temporary = index_dir.join(format!("{SCHEDULE_FILE}.tmp"));
         let mut text = serde_json::to_string_pretty(self)
             .map_err(|error| format!("serialise schedule: {error}"))?;
         text.push('\n');
-        std::fs::write(&temporary, text)
-            .map_err(|error| format!("write {temporary:?}: {error}"))?;
-        std::fs::rename(&temporary, &path).map_err(|error| {
-            let _ = std::fs::remove_file(&temporary);
-            format!("replace {path:?}: {error}")
-        })
+        super::maintenance::write_atomic(&path, text.as_bytes())
     }
 
     /// Every site the schedule knows, by name.
@@ -321,9 +433,9 @@ impl Schedule {
 
     /// Register a site's interval, creating it due now the first time.
     ///
-    /// A changed interval reschedules the next attempt from the last attempt,
-    /// so shortening an interval takes effect on the next invocation instead
-    /// of after the old, longer one.
+    /// A changed interval reschedules the next attempt from the end of the last
+    /// one, so shortening an interval takes effect on the next invocation
+    /// instead of after the old, longer one. A failing site keeps its backoff.
     pub fn plan_site(&mut self, name: &str, interval_seconds: u64, now: u64) -> &mut SiteState {
         let interval_seconds = interval_seconds.max(1);
         let state = self
@@ -331,9 +443,12 @@ impl Schedule {
             .entry(name.to_string())
             .or_insert_with(|| SiteState::new(interval_seconds, now));
         if state.interval_seconds != interval_seconds {
+            let base = state.last_end().unwrap_or(now);
             state.interval_seconds = interval_seconds;
-            let base = state.last_success.or(state.last_attempt).unwrap_or(now);
-            state.next_due = base.saturating_add(interval_seconds);
+            state.adaptive_interval_secs = None;
+            state.last_change_rate = None;
+            state.next_due =
+                base.saturating_add(retry_delay(interval_seconds, state.consecutive_failures));
         }
         state
     }
@@ -364,7 +479,10 @@ impl Schedule {
         state.interval_seconds = interval_seconds;
         state.last_attempt = Some(started);
         state.last_success = Some(finished);
+        state.last_completed = Some(finished);
         state.consecutive_failures = 0;
+        state.adaptive_interval_secs = None;
+        state.last_change_rate = None;
         state.next_due = finished.saturating_add(interval_seconds);
     }
 
@@ -382,8 +500,13 @@ impl Schedule {
             .sites
             .entry(name.to_string())
             .or_insert_with(|| SiteState::new(interval_seconds, finished));
-        state.interval_seconds = interval_seconds;
+        if state.interval_seconds != interval_seconds {
+            state.interval_seconds = interval_seconds;
+            state.adaptive_interval_secs = None;
+            state.last_change_rate = None;
+        }
         state.last_attempt = Some(started);
+        state.last_completed = Some(finished);
         state.consecutive_failures = state.consecutive_failures.saturating_add(1);
         state.next_due =
             finished.saturating_add(retry_delay(interval_seconds, state.consecutive_failures));
@@ -405,6 +528,22 @@ pub fn retry_delay(interval_seconds: u64, consecutive_failures: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_descriptor_does_not_extend_a_finished_crawl() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index");
+        let active = lock_schedule(&index).unwrap();
+        let inherited = active.file.try_clone().unwrap();
+        assert!(try_lock_schedule(&index).is_err());
+        drop(active);
+        let next = try_lock_schedule(&index).unwrap();
+        drop(inherited);
+        assert!(try_lock_schedule(&index).is_err());
+        drop(next);
+        assert!(try_lock_schedule(&index).is_ok());
+    }
 
     #[test]
     fn intervals_accept_units_and_reject_zero() {
@@ -548,6 +687,44 @@ mod tests {
         schedule.plan_site("docs.example", 30, 130);
         assert_eq!(schedule.get("docs.example").unwrap().next_due, 131);
         assert!(schedule.is_due("docs.example", 131));
+    }
+
+    #[test]
+    fn a_changed_interval_keeps_the_backoff_of_a_failing_site() {
+        let mut schedule = Schedule::default();
+        for finished in [1_000, 2_000, 3_000] {
+            schedule.record_failure("docs.example", 100, finished - 500, finished);
+        }
+        assert_eq!(schedule.get("docs.example").unwrap().next_due, 3_400);
+        schedule.plan_site("docs.example", 60, 3_010);
+        assert_eq!(
+            schedule.get("docs.example").unwrap().next_due,
+            3_000 + retry_delay(60, 3)
+        );
+        assert_eq!(
+            schedule.get("docs.example").unwrap().consecutive_failures,
+            3
+        );
+
+        // A file from before `last_completed` implies it in the old deadline.
+        let mut json = serde_json::json!({
+            "version": 1,
+            "sites": {"docs.example": {
+                "interval_seconds": 100,
+                "last_attempt": 2_500,
+                "last_success": 10,
+                "consecutive_failures": 3,
+                "next_due": 3_400
+            }}
+        });
+        let mut old: Schedule = serde_json::from_value(json.clone()).unwrap();
+        old.plan_site("docs.example", 60, 3_010);
+        assert_eq!(old.get("docs.example").unwrap().next_due, 3_240);
+
+        json["sites"]["docs.example"]["consecutive_failures"] = 0.into();
+        let mut old: Schedule = serde_json::from_value(json).unwrap();
+        old.plan_site("docs.example", 60, 3_010);
+        assert_eq!(old.get("docs.example").unwrap().next_due, 2_560);
     }
 
     #[test]

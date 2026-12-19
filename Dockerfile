@@ -4,6 +4,7 @@ COPY Cargo.toml Cargo.lock build.rs settings.toml settings.clean.toml settings.f
 COPY src ./src
 COPY templates ./templates
 COPY static ./static
+COPY deploy/render.py ./deploy/render.py
 RUN --mount=type=cache,target=/app/target \
     cargo build --locked --release --no-default-features --bin xyzsearch --bin rustxng-index --bin rustxng-wikidump \
     && mkdir /out && cp target/release/xyzsearch target/release/rustxng-index target/release/rustxng-wikidump /out/

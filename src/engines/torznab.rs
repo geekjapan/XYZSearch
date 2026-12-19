@@ -47,16 +47,6 @@ fn attribute(start: &BytesStart<'_>, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn humanize_bytes(mut size: f64) -> String {
-    const SUFFIX: [&str; 5] = ["B ", "KB", "MB", "GB", "TB"];
-    let mut position = 0usize;
-    while size > 1024.0 && position < 4 {
-        position += 1;
-        size /= 1024.0;
-    }
-    format!("{size:.2} {}", SUFFIX[position])
-}
-
 fn pick(item: &XmlItem, keys: &[&str], prefix: &str) -> String {
     keys.iter()
         .map(|key| item.get(key))
@@ -110,13 +100,9 @@ fn parse_items(body: &str) -> Result<Vec<XmlItem>, EngineError> {
                 }
                 captured.clear();
             }
-            Event::Text(text) => {
-                if field.is_some() {
-                    {
-                        let value = text.xml_content(quick_xml::XmlVersion::Explicit1_0);
-                        captured.push_str(&value);
-                    }
-                }
+            Event::Text(text) if field.is_some() => {
+                let value = text.xml_content(quick_xml::XmlVersion::Explicit1_0);
+                captured.push_str(&value);
             }
             Event::End(end) => {
                 if end.local_name().as_ref() == "item" {

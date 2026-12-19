@@ -24,3 +24,4 @@ bench/content-ollama.json
 /dist
 /.xyz-jobs/
 settings.private.toml
+/tools/page-renderer/node_modules

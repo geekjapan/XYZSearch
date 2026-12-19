@@ -15,11 +15,11 @@
 //! again: finished parts are listed in `<index>/parts-done.txt` and skipped.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use rustxng::localindex::{LocalIndex, Page};
@@ -83,19 +83,103 @@ fn user_agent() -> String {
     rustxng::network::identified_user_agent("")
 }
 
+const LISTING_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const STDERR_MAX_BYTES: u64 = 8 * 1024;
+
+fn curl_command(url: &str, max_seconds: &str) -> Command {
+    let mut curl = Command::new("curl");
+    curl.args([
+        "-q",
+        "-sS",
+        "--fail",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        max_seconds,
+        "--speed-limit",
+        "1",
+        "--speed-time",
+        "30",
+        "-A",
+        &user_agent(),
+        "--",
+        url,
+    ]);
+    curl
+}
+
+struct DumpChild {
+    child: Child,
+    stderr: Option<std::thread::JoinHandle<io::Result<Vec<u8>>>>,
+}
+
+impl DumpChild {
+    fn spawn(command: &mut Command) -> io::Result<Self> {
+        let mut process = Self {
+            child: command
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?,
+            stderr: None,
+        };
+        let stderr = process.child.stderr.take().expect("piped stderr");
+        process.stderr = Some(std::thread::Builder::new().spawn(move || {
+            let mut stderr = stderr.take(STDERR_MAX_BYTES);
+            let mut diagnostic = Vec::new();
+            stderr.read_to_end(&mut diagnostic)?;
+            io::copy(&mut stderr.into_inner(), &mut io::sink())?;
+            Ok(diagnostic)
+        })?);
+        Ok(process)
+    }
+
+    fn wait(&mut self) -> io::Result<(ExitStatus, String)> {
+        let status = self.child.wait()?;
+        let diagnostic = self
+            .stderr
+            .take()
+            .expect("stderr worker")
+            .join()
+            .map_err(|_| io::Error::other("stderr worker panicked"))??;
+        Ok((
+            status,
+            String::from_utf8_lossy(&diagnostic).trim().to_owned(),
+        ))
+    }
+}
+
+impl Drop for DumpChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(stderr) = self.stderr.take() {
+            let _ = stderr.join();
+        }
+    }
+}
+
 /// The multistream part files listed on a dump page, in listing order.
 fn list_parts(base_url: &str) -> Result<Vec<String>, String> {
-    let output = Command::new("curl")
-        .args(["-sS", "--fail", "-A", &user_agent(), base_url])
-        .output()
+    let mut curl = DumpChild::spawn(&mut curl_command(base_url, "60"))
         .map_err(|error| format!("curl: {error}"))?;
-    if !output.status.success() {
+    let stdout = curl.child.stdout.take().ok_or("curl produced no output")?;
+    let mut listing = Vec::new();
+    stdout
+        .take(LISTING_MAX_BYTES + 1)
+        .read_to_end(&mut listing)
+        .map_err(|error| format!("listing {base_url}: {error}"))?;
+    if listing.len() as u64 > LISTING_MAX_BYTES {
         return Err(format!(
-            "listing {base_url} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "listing {base_url} exceeds the download size limit"
         ));
     }
-    let page = String::from_utf8_lossy(&output.stdout);
+    let (status, diagnostic) = curl.wait().map_err(|error| format!("curl: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "listing {base_url} failed ({status}): {diagnostic}"
+        ));
+    }
+    let page = String::from_utf8_lossy(&listing);
     let mut parts = Vec::new();
     let mut rest: &str = &page;
     while let Some(at) = rest.find("href=\"") {
@@ -142,13 +226,18 @@ struct Scanner {
 
 impl Scanner {
     /// Feed the whole stream; `sink` receives each article worth indexing.
-    fn run(&mut self, input: impl BufRead, mut sink: impl FnMut(Article)) -> std::io::Result<()> {
+    fn run(
+        &mut self,
+        input: impl BufRead,
+        mut sink: impl FnMut(Article) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         let mut reader = input;
         let mut buffer = Vec::new();
         let mut title = String::new();
         let mut namespace_ok = false;
         let mut redirect = false;
         let mut declared_bytes = 0usize;
+        let mut in_page = false;
         let mut in_text = false;
         let mut text = String::new();
         loop {
@@ -160,6 +249,12 @@ impl Scanner {
             let mut limited = std::io::Read::take(&mut reader, MAX_LINE_BYTES as u64 + 1);
             let read = limited.read_until(b'\n', &mut buffer)?;
             if read == 0 {
+                if in_page || in_text {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!("the dump ends inside the page {title:?}"),
+                    ));
+                }
                 return Ok(());
             }
             if buffer.len() > MAX_LINE_BYTES && buffer.last() != Some(&b'\n') {
@@ -180,6 +275,13 @@ impl Scanner {
                 continue;
             }
             if trimmed.starts_with("<page>") {
+                if in_page {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("a page starts inside the page {title:?}"),
+                    ));
+                }
+                in_page = true;
                 title.clear();
                 namespace_ok = false;
                 redirect = false;
@@ -210,10 +312,11 @@ impl Scanner {
                     }
                 }
             } else if trimmed.starts_with("</page>") {
+                in_page = false;
                 self.seen_pages += 1;
                 if namespace_ok && !redirect && declared_bytes >= self.min_bytes {
                     if let Some(article) = self.article(&title, &text) {
-                        sink(article);
+                        sink(article)?;
                     }
                 }
             }
@@ -254,9 +357,16 @@ impl Scanner {
 /// Keep at most the first part of a very long article in memory.
 fn push_capped(target: &mut String, piece: &str) {
     const CAP: usize = 200_000;
-    if target.len() < CAP {
+    let remaining = CAP.saturating_sub(target.len());
+    if piece.len() <= remaining {
         target.push_str(piece);
+        return;
     }
+    let mut end = remaining;
+    while end > 0 && !piece.is_char_boundary(end) {
+        end -= 1;
+    }
+    target.push_str(&piece[..end]);
 }
 
 /// The value of `name="…"` in a tag.
@@ -267,8 +377,43 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     Some(&tag[start..start + end])
 }
 
-/// Index one part. Articles are held back until the whole part has been read,
-/// so a failed download leaves nothing half-indexed.
+const BATCH_ARTICLES: usize = 2_000;
+const BATCH_BYTES: usize = 32 * 1024 * 1024;
+
+fn batch_is_full(articles: usize, bytes: usize) -> bool {
+    articles >= BATCH_ARTICLES || bytes >= BATCH_BYTES
+}
+
+fn article_footprint(article: &Article) -> usize {
+    article.url.len() + article.title.len() + article.body.len() + article.snippet.len()
+}
+
+fn flush_articles(
+    index: &LocalIndex,
+    wiki: &str,
+    articles: &mut Vec<Article>,
+    indexed: &AtomicU64,
+) -> Result<u64, String> {
+    if articles.is_empty() {
+        return Ok(0);
+    }
+    let count = articles.len() as u64;
+    for article in articles.iter() {
+        index.add(&Page {
+            url: &article.url,
+            title: &article.title,
+            body: &article.body,
+            lang: wiki,
+            snippet: &article.snippet,
+        })?;
+    }
+    index.commit()?;
+    articles.clear();
+    indexed.fetch_add(count, Ordering::Relaxed);
+    Ok(count)
+}
+
+/// Index one part, publishing bounded batches as the stream is read.
 fn index_part(
     options: &Options,
     index: &LocalIndex,
@@ -276,21 +421,12 @@ fn index_part(
     indexed: &AtomicU64,
 ) -> Result<u64, String> {
     let url = format!("{}{}", options.base_url, name);
-    let mut curl = Command::new("curl")
-        .args(["-sS", "--fail", "--retry", "3", "-A", &user_agent(), &url])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let mut curl = DumpChild::spawn(&mut curl_command(&url, "7200"))
         .map_err(|error| format!("curl: {error}"))?;
-    let curl_out = curl.stdout.take().ok_or("curl produced no output")?;
-    let mut bzip = Command::new("bzip2")
-        .arg("-dc")
-        .stdin(Stdio::from(curl_out))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let curl_out = curl.child.stdout.take().ok_or("curl produced no output")?;
+    let mut bzip = DumpChild::spawn(Command::new("bzip2").arg("-dc").stdin(curl_out))
         .map_err(|error| format!("bzip2: {error}"))?;
-    let unpacked = bzip.stdout.take().ok_or("bzip2 produced no output")?;
+    let unpacked = bzip.child.stdout.take().ok_or("bzip2 produced no output")?;
     let mut scanner = Scanner {
         wiki: options.wiki.clone(),
         max_chars: options.max_chars,
@@ -298,32 +434,81 @@ fn index_part(
         seen_pages: 0,
     };
     let mut articles = Vec::new();
-    let scanned = scanner.run(BufReader::with_capacity(1 << 20, unpacked), |article| {
-        articles.push(article)
-    });
-    let bzip_status = bzip.wait().map_err(|error| error.to_string())?;
-    let curl_status = curl.wait().map_err(|error| error.to_string())?;
-    scanned.map_err(|error| format!("{name}: read: {error}"))?;
+    let mut batch_bytes = 0usize;
+    let mut count = 0_u64;
+    scanner
+        .run(BufReader::with_capacity(1 << 20, unpacked), |article| {
+            batch_bytes = batch_bytes.saturating_add(article_footprint(&article));
+            articles.push(article);
+            if batch_is_full(articles.len(), batch_bytes) {
+                batch_bytes = 0;
+                count += flush_articles(index, &options.wiki, &mut articles, indexed)
+                    .map_err(std::io::Error::other)?;
+            }
+            Ok(())
+        })
+        .map_err(|error| format!("{name}: read: {error}"))?;
+    let (bzip_status, bzip_error) = bzip.wait().map_err(|error| format!("bzip2: {error}"))?;
+    let (curl_status, curl_error) = curl.wait().map_err(|error| format!("curl: {error}"))?;
     if !curl_status.success() || !bzip_status.success() {
         return Err(format!(
-            "{name}: download or unpack failed (curl {curl_status}, bzip2 {bzip_status})"
+            "{name}: download or unpack failed (curl {curl_status}: {curl_error}; bzip2 {bzip_status}: {bzip_error})"
         ));
     }
     if scanner.seen_pages == 0 {
         return Err(format!("{name}: no pages found in the stream"));
     }
-    let count = articles.len() as u64;
-    for article in &articles {
-        index.add(&Page {
-            url: &article.url,
-            title: &article.title,
-            body: &article.body,
-            lang: &options.wiki,
-            snippet: &article.snippet,
-        })?;
-    }
-    indexed.fetch_add(count, Ordering::Relaxed);
+    count += flush_articles(index, &options.wiki, &mut articles, indexed)?;
     Ok(count)
+}
+
+/// Failed parts, shared by the workers.
+#[derive(Default)]
+struct FailedParts(Mutex<Vec<String>>);
+
+impl FailedParts {
+    /// The list stays valid when a worker panics, so poisoning is ignored.
+    fn push(&self, name: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name);
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Waits for every worker and returns how many of them panicked.
+fn join_workers(workers: Vec<std::thread::JoinHandle<()>>) -> usize {
+    workers
+        .into_iter()
+        .map(|worker| worker.join())
+        .filter(Result::is_err)
+        .count()
+}
+
+/// What went wrong in a run; empty only when every part was finished.
+fn run_errors(total: usize, finished: u64, failed: &[String], panicked: usize) -> Vec<String> {
+    let mut errors = Vec::new();
+    if panicked > 0 {
+        errors.push(format!("{panicked} workers panicked"));
+    }
+    if !failed.is_empty() {
+        errors.push(format!(
+            "{} parts failed; run the same command again to retry them: {}",
+            failed.len(),
+            failed.join(", ")
+        ));
+    }
+    if finished != total as u64 {
+        errors.push(format!("only {finished} of {total} parts were finished"));
+    }
+    errors
 }
 
 fn main() {
@@ -367,7 +552,7 @@ fn main() {
     let queue = Arc::new(Mutex::new(queue));
     let finished = Arc::new(AtomicU64::new(0));
     let indexed = Arc::new(AtomicU64::new(0));
-    let failed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let failed = Arc::new(FailedParts::default());
     let started = Instant::now();
     let done_lock = Arc::new(Mutex::new(()));
 
@@ -385,8 +570,11 @@ fn main() {
             );
             std::thread::spawn(move || {
                 loop {
-                    let Some(name) = queue.lock().ok().and_then(|mut queue| queue.pop_front())
-                    else {
+                    let next = queue
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .pop_front();
+                    let Some(name) = next else {
                         return;
                     };
                     let mut result = Err(String::new());
@@ -399,10 +587,14 @@ fn main() {
                     }
                     match result {
                         Ok(count) => {
-                            if let Err(error) = index.commit() {
-                                eprintln!("commit failed: {error}");
+                            let completion = index
+                                .commit()
+                                .and_then(|_| record_done(&done_file, &done_lock, &name));
+                            if let Err(error) = completion {
+                                eprintln!("completion of {name} failed: {error}");
+                                failed.push(name);
+                                continue;
                             }
-                            record_done(&done_file, &done_lock, &name);
                             let number = finished.fetch_add(1, Ordering::Relaxed) + 1;
                             println!(
                                 "[{number}/{total}] {name}: {count} articles (total {}, {:.0} min)",
@@ -410,50 +602,46 @@ fn main() {
                                 started.elapsed().as_secs_f64() / 60.0
                             );
                         }
-                        Err(_) => {
-                            if let Ok(mut failed) = failed.lock() {
-                                failed.push(name);
-                            }
-                        }
+                        Err(_) => failed.push(name),
                     }
                 }
             })
         })
         .collect();
-    for worker in workers {
-        let _ = worker.join();
-    }
-    if let Err(error) = index.commit() {
-        eprintln!("final commit failed: {error}");
-    }
+    let panicked = join_workers(workers);
+    let final_commit = index.commit();
     println!(
         "indexed {} articles, the index now has {} documents",
         indexed.load(Ordering::Relaxed),
         index.document_count()
     );
-    let failed = failed
-        .lock()
-        .map(|failed| failed.clone())
-        .unwrap_or_default();
-    if !failed.is_empty() {
-        eprintln!(
-            "{} parts failed; run the same command again to retry them: {}",
-            failed.len(),
-            failed.join(", ")
-        );
+    let mut errors = run_errors(
+        total,
+        finished.load(Ordering::Relaxed),
+        &failed.names(),
+        panicked,
+    );
+    if let Err(error) = final_commit {
+        errors.push(format!("final commit failed: {error}"));
+    }
+    for error in &errors {
+        eprintln!("{error}");
+    }
+    if !errors.is_empty() {
         std::process::exit(1);
     }
 }
 
-fn record_done(path: &Path, lock: &Mutex<()>, name: &str) {
-    let _guard = lock.lock();
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+fn record_done(path: &Path, lock: &Mutex<()>, name: &str) -> Result<(), String> {
+    let _guard = lock.lock().map_err(|_| "parts-done lock poisoned")?;
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-    {
-        let _ = writeln!(file, "{name}");
-    }
+        .map_err(|error| format!("open {path:?}: {error}"))?;
+    writeln!(file, "{name}").map_err(|error| format!("write {path:?}: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("sync {path:?}: {error}"))
 }
 
 #[cfg(test)]
@@ -461,6 +649,42 @@ mod tests {
     use super::*;
 
     const DUMP: &str = "<mediawiki>\n  <page>\n    <title>Ada Lovelace</title>\n    <ns>0</ns>\n    <id>1</id>\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">'''Ada Lovelace''' was an English mathematician and writer, chiefly known for her work on the Analytical Engine.&lt;ref&gt;x&lt;/ref&gt;\n== Life ==\nShe was born in London in 1815 and worked with Charles Babbage on early computing machines.</text>\n    </revision>\n  </page>\n  <page>\n    <title>Ada (redirect)</title>\n    <ns>0</ns>\n    <redirect title=\"Ada Lovelace\" />\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">#REDIRECT [[Ada Lovelace]]</text>\n    </revision>\n  </page>\n  <page>\n    <title>Talk:Ada Lovelace</title>\n    <ns>1</ns>\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">A discussion page with enough words to be long enough for the filter, definitely.</text>\n    </revision>\n  </page>\n  <page>\n    <title>Stub</title>\n    <ns>0</ns>\n    <revision>\n      <text bytes=\"300\" xml:space=\"preserve\">Tiny.</text>\n    </revision>\n  </page>\n</mediawiki>\n";
+
+    #[test]
+    fn curl_sets_connect_stall_and_overall_deadlines() {
+        for seconds in ["60", "7200"] {
+            let command = curl_command("https://example.test", seconds);
+            let args: Vec<_> = command.get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--connect-timeout", "10"])
+            );
+            assert!(args.windows(2).any(|pair| pair == ["--max-time", seconds]));
+            assert!(args.windows(2).any(|pair| pair == ["--speed-limit", "1"]));
+            assert!(args.windows(2).any(|pair| pair == ["--speed-time", "30"]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_stderr_is_drained_with_bounded_diagnostics() {
+        let mut child =
+            DumpChild::spawn(Command::new("sh").args(["-c", "exec head -c 262144 /dev/zero >&2"]))
+                .unwrap();
+        let (status, diagnostic) = child.wait().unwrap();
+        assert!(status.success());
+        assert_eq!(diagnostic.len(), STDERR_MAX_BYTES as usize);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_a_running_child_kills_and_reaps_it() {
+        let child = DumpChild::spawn(Command::new("sleep").arg("60")).unwrap();
+        let proc_entry = format!("/proc/{}", child.child.id());
+        assert!(Path::new(&proc_entry).exists());
+        drop(child);
+        assert!(!Path::new(&proc_entry).exists());
+    }
 
     #[test]
     fn only_real_articles_are_indexed() {
@@ -472,7 +696,10 @@ mod tests {
         };
         let mut articles = Vec::new();
         scanner
-            .run(DUMP.as_bytes(), |article| articles.push(article))
+            .run(DUMP.as_bytes(), |article| {
+                articles.push(article);
+                Ok(())
+            })
             .unwrap();
         assert_eq!(scanner.seen_pages, 4);
         assert_eq!(articles.len(), 1);
@@ -490,6 +717,62 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_cut_inside_a_page_is_an_error() {
+        let scan = |dump: &str| {
+            let mut scanner = Scanner {
+                wiki: "en".into(),
+                max_chars: 200,
+                min_bytes: 1500,
+                seen_pages: 0,
+            };
+            scanner.run(dump.as_bytes(), |_| Ok(()))
+        };
+        // Cut after the first page was read: the count alone looks healthy.
+        let second = DUMP.match_indices("<page>").nth(1).unwrap().0;
+        for cut in [
+            "<page>\n",
+            "    <ns>0</ns>\n",
+            "REDIRECT [[Ada",
+            "</text>\n",
+        ] {
+            let end = second + DUMP[second..].find(cut).unwrap() + cut.len();
+            let error = scan(&DUMP[..end]).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof, "{cut}");
+        }
+        let closed = second + DUMP[second..].find("</page>\n").unwrap() + "</page>\n".len();
+        assert!(scan(&DUMP[..closed]).is_ok());
+
+        let unclosed = DUMP.replacen("</page>", "", 1);
+        let error = scan(&unclosed).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_run_succeeds_only_when_every_part_was_finished() {
+        let failed = Arc::new(FailedParts::default());
+        let shared = Arc::clone(&failed);
+        let workers = vec![
+            std::thread::spawn(|| {}),
+            std::thread::spawn(move || {
+                let _held = shared.0.lock().unwrap();
+                panic!("worker died while reporting");
+            }),
+        ];
+        let panicked = join_workers(workers);
+        assert_eq!(panicked, 1);
+        assert!(failed.0.is_poisoned());
+        failed.push("part2.bz2".into());
+        assert_eq!(failed.names(), ["part2.bz2"]);
+
+        assert!(run_errors(2, 2, &[], 0).is_empty());
+        assert!(run_errors(0, 0, &[], 0).is_empty());
+        assert_eq!(run_errors(2, 1, &[], 0).len(), 1);
+        assert_eq!(run_errors(2, 2, &[], 1).len(), 1);
+        assert_eq!(run_errors(2, 2, &failed.names(), 0).len(), 1);
+        assert_eq!(run_errors(3, 1, &failed.names(), panicked).len(), 3);
+    }
+
+    #[test]
     fn part_names_exclude_index_files() {
         assert!(is_part_name(
             "enwiki-20261001-pages-articles-multistream1.xml-p1p41242.bz2"
@@ -500,5 +783,62 @@ mod tests {
         assert!(!is_part_name(
             "enwiki-20261001-pages-articles-multistream.xml.bz2"
         ));
+    }
+
+    #[test]
+    fn capped_text_never_crosses_the_cap_or_splits_utf8() {
+        let mut text = "a".repeat(199_999);
+        push_capped(&mut text, "éx");
+        assert_eq!(text.len(), 199_999);
+
+        let mut text = "a".repeat(199_998);
+        push_capped(&mut text, "éx");
+        assert_eq!(text.len(), 200_000);
+        assert!(text.ends_with('é'));
+
+        let mut text = "a".repeat(199_990);
+        push_capped(&mut text, &"b".repeat(64 * 1024 * 1024));
+        assert_eq!(text.len(), 200_000);
+    }
+
+    #[test]
+    fn batch_limits_and_flushes_are_incremental() {
+        assert!(!batch_is_full(BATCH_ARTICLES - 1, 0));
+        assert!(batch_is_full(BATCH_ARTICLES, 0));
+        assert!(batch_is_full(1, BATCH_BYTES));
+
+        let directory = tempfile::tempdir().unwrap();
+        let index = LocalIndex::open_for_write(directory.path()).unwrap();
+        let indexed = AtomicU64::new(0);
+        let mut articles = vec![Article {
+            url: "https://en.wikipedia.org/wiki/Test".into(),
+            title: "Test".into(),
+            body: "indexed body".into(),
+            snippet: "indexed body".into(),
+        }];
+        assert_eq!(
+            flush_articles(&index, "en", &mut articles, &indexed).unwrap(),
+            1
+        );
+        assert!(articles.is_empty());
+        assert_eq!(indexed.load(Ordering::Relaxed), 1);
+        assert_eq!(index.document_count(), 1);
+        assert_eq!(
+            flush_articles(&index, "en", &mut articles, &indexed).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn completion_recording_is_durable_and_failures_are_propagated() {
+        let directory = tempfile::tempdir().unwrap();
+        let done = directory.path().join("parts-done.txt");
+        let lock = Mutex::new(());
+        record_done(&done, &lock, "part.bz2").unwrap();
+        assert_eq!(std::fs::read_to_string(&done).unwrap(), "part.bz2\n");
+
+        let blocked = directory.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(record_done(&blocked, &lock, "part.bz2").is_err());
     }
 }

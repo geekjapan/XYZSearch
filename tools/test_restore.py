@@ -15,6 +15,29 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
+def check_rustxng_sdk(origin, headers):
+    if sys.version_info < (3, 11):
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+    try:
+        from rustxng import RustXNGClient
+    finally:
+        sys.path.pop(0)
+
+    expected = "https://en.wikipedia.org/wiki/Recovery"
+    with RustXNGClient(origin, headers=headers, timeout=5) as client:
+        for mode in ("local", "local_only", "auto"):
+            result = client.search("復旧試験", mode=mode, include_evidence=True)
+            assert result.results[0].url == expected and result.evidence, result
+            assert result.extra["fallback_used"] is False, result
+        options = dict(max_queries=1, max_sources=1, depth=1, max_requests=1)
+        report = client.research("checkpoint", **options)
+        assert not report.llm_used and report.sources[0].url == expected, report
+        events = list(client.research_stream("復旧試験", **options))
+        assert events[-1]["event"] == "done", events
+        assert events[-1]["data"]["sources"][0]["url"] == expected, events
+
+
 def fixture(root, server):
     directory = root / "fixture"
     directory.mkdir()
@@ -65,6 +88,7 @@ def search(root, server, *, initialize=False):
             urlopen(Request(endpoint, data=body, headers=headers), timeout=5).close()
         with urlopen(Request(endpoint, headers=headers), timeout=5) as response:
             assert json.load(response)[0]["theme"]["name"] == "資料"
+        check_rustxng_sdk(origin, headers)
         queries = ["checkpoint", "復旧試験"]
         if os.getenv("XYZ_MECAB_BIN"):
             queries.append("走った")

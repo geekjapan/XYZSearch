@@ -9,6 +9,7 @@ pub(super) fn direct_fetch() -> bool {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("properties" = json!({})))]
 struct Empty {}
 
 #[derive(Serialize, JsonSchema)]
@@ -40,7 +41,7 @@ struct Multi {
     queries: Vec<String>,
     #[serde(default = "default_limit")]
     limit: usize,
-    #[serde(default = "default_mode")]
+    #[serde(default)]
     mode: String,
 }
 
@@ -67,7 +68,7 @@ struct Workflow {
     query: String,
     #[serde(default = "default_limit")]
     limit: usize,
-    #[serde(default = "default_mode")]
+    #[serde(default)]
     mode: String,
     #[serde(default)]
     language: String,
@@ -99,7 +100,7 @@ struct Research {
     /// Calendar days of published sources; 0 includes undated material.
     #[serde(default)]
     days: u32,
-    #[serde(default = "default_mode")]
+    #[serde(default)]
     mode: String,
     #[serde(default)]
     language: String,
@@ -180,6 +181,7 @@ impl McpServer {
                         | "scrape_page"
                         | "search_and_read"
                         | "deep_research"
+                        | "research"
                         | "get_job_status"
                         | "get_job_results"
                 ),
@@ -293,7 +295,7 @@ impl McpServer {
         let mut out = Evidence::new(vec![]);
         out.next_offset = found.next_offset;
         out.truncated = found.next_offset.is_some();
-        out.fallback_used = found.fallback_used;
+        out.fallback_used = found.fallback_used.unwrap_or(false);
         for hit in found.results {
             let mut data = self
                 .collect_page(&hit.url, format, &args.schema)
@@ -324,7 +326,7 @@ impl McpServer {
     ) -> Result<Json<SearchOutput>, String> {
         let mut args = args;
         args.categories = vec!["news".into()];
-        self.search(Parameters(args)).await
+        self.run_search(args).await.map(Json)
     }
     #[tool(
         description = "Search for images using enabled category engines.",
@@ -336,7 +338,7 @@ impl McpServer {
     ) -> Result<Json<SearchOutput>, String> {
         let mut args = args;
         args.categories = vec!["images".into()];
-        self.search(Parameters(args)).await
+        self.run_search(args).await.map(Json)
     }
     #[tool(
         description = "Search for videos using enabled category engines.",
@@ -348,7 +350,7 @@ impl McpServer {
     ) -> Result<Json<SearchOutput>, String> {
         let mut args = args;
         args.categories = vec!["videos".into()];
-        self.search(Parameters(args)).await
+        self.run_search(args).await.map(Json)
     }
 
     #[tool(
@@ -361,7 +363,7 @@ impl McpServer {
     ) -> Result<Json<SearchOutput>, String> {
         let mut args = args;
         args.categories = vec!["map".into()];
-        self.search(Parameters(args)).await
+        self.run_search(args).await.map(Json)
     }
 
     #[tool(
@@ -375,7 +377,7 @@ impl McpServer {
         if args.include_domains.is_empty() {
             return Err("include_domains is required".into());
         }
-        self.search(Parameters(args)).await
+        self.run_search(args).await.map(Json)
     }
     #[tool(
         description = "Retrieve same-origin links for one source.",
@@ -440,11 +442,21 @@ impl McpServer {
                 .map(|t| t.name.to_string())
                 .collect(),
             direct_fetch: self.direct,
-            modes: ["auto", "local", "external", "hybrid"]
-                .map(String::from)
-                .to_vec(),
+            modes: [
+                "auto",
+                "local",
+                "external",
+                "hybrid",
+                "local_only",
+                "external_only",
+                "local_first",
+            ]
+            .map(String::from)
+            .to_vec(),
             renderer: !settings.search.page_renderer_command.is_empty(),
-            research_llm: settings.research.enabled && !settings.research.api_key.is_empty(),
+            research_llm: !self.searcher.is_local_only()
+                && settings.research.enabled
+                && !settings.research.api_key.is_empty(),
         }))
     }
 
@@ -557,7 +569,7 @@ impl McpServer {
         let mut out = Evidence::new(vec![]);
         for result in futures::future::join_all(group).await {
             let item = result?;
-            out.fallback_used |= item.fallback_used;
+            out.fallback_used |= item.fallback_used.unwrap_or(false);
             out.data.push(json!(item));
         }
         Ok(Json(out))
@@ -572,11 +584,14 @@ impl McpServer {
         {
             return Err("Provide a question, 1..10 queries and 1..50 sources".into());
         }
-        if !crate::aggregator::valid_mode(&args.mode)
-            || !matches!(args.output.as_str(), "" | "report" | "evidence")
-        {
-            return Err("Invalid mode or output".into());
+        if !matches!(args.output.as_str(), "" | "report" | "evidence") {
+            return Err("Invalid output".into());
         }
+        let mode = if args.mode.is_empty() {
+            self.searcher.settings.search.xyz_mode()
+        } else {
+            args.mode.parse::<SearchMode>()?
+        };
         let mut parsed = Query::parse(&args.question, &self.searcher.registry, &[]);
         parsed.apply_language_param(&args.language)?;
         let mut report = self
@@ -587,7 +602,7 @@ impl McpServer {
                 args.max_sources,
                 crate::deep_research::ResearchOptions {
                     days: args.days,
-                    mode: &args.mode,
+                    mode,
                     language: &args.language,
                     evidence_only: args.output == "evidence",
                 },

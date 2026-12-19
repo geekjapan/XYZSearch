@@ -8,11 +8,33 @@ for tool in curl bzip2; do
 done
 cargo fmt --all --check
 cargo test --locked
+if [[ "${DB_ENGINES:-0}" == 1 ]]; then
+  cargo test --locked --features db-engines
+fi
+if [[ "${FIREFOX_TEST:-0}" == 1 ]]; then
+  (cd tools/page-renderer && npm test)
+  cargo test --locked --test rendered_pages --test scrape_api -- --ignored --test-threads=1
+fi
 cargo test --locked --lib auto_falls_back_on_timeout_and_unavailable_index -- --ignored
 cargo build --locked --bins
 export RUST_LOG=error
 binary="${CARGO_TARGET_DIR:-target}/debug/xyzsearch"
 python3 tools/test_agent.py "$binary"
+python3 tools/test_mcp_interop.py --binary "$binary"
+if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+  python3 -m unittest discover -s sdk/python/tests
+else
+  echo "Skipped Python SDK checks (requires Python 3.11+)" >&2
+fi
+if python3 -c 'import yaml' 2>/dev/null; then
+  python3 tools/test_openapi.py
+  python3 tools/test_generate_clients.py
+else
+  echo "Skipped OpenAPI checks (install PyYAML)" >&2
+fi
+if [[ "${TYPESCRIPT_TEST:-0}" == 1 ]]; then
+  (cd sdk/typescript && npm run typecheck && npm test)
+fi
 python3 tools/test_themes.py "$binary"
 python3 tools/test_access.py "$binary"
 python3 tools/test_v2.py "$binary"

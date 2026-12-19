@@ -6,9 +6,9 @@ use scraper::{ElementRef, Html, Selector};
 use super::{EngineError, EngineItem};
 use crate::results::{Priority, SearchResult, Template};
 
-/// Parse a document.
+/// Parse a document; one nested too deeply to parse safely reads as empty.
 pub fn parse_html(body: &str) -> Html {
-    Html::parse_document(body)
+    crate::content::parse_html(body).unwrap_or_else(|_| Html::parse_document(""))
 }
 
 /// Compile a CSS selector, mapping a bad selector to an engine error.
@@ -581,26 +581,23 @@ pub fn parse_rss(xml: &str) -> Result<Vec<RssItem>, EngineError> {
                     captured.clear();
                 }
             }
-            quick_xml::events::Event::CData(text) => {
+            quick_xml::events::Event::CData(text)
                 // CDATA sections carry raw HTML ("<br>") in many feeds.
-                if field.is_some() {
+                if field.is_some() => {
                     let raw = text.into_inner().to_string();
                     captured.push_str(&decode_entities(&raw));
                 }
-            }
-            quick_xml::events::Event::Text(text) => {
-                if field.is_some() {
+            quick_xml::events::Event::Text(text)
+                if field.is_some() => {
                     // Feeds use HTML entities (&nbsp;, &#8217;) that the XML
                     // unescaper refuses, so decode the raw text ourselves.
                     let raw = text.into_inner().to_string();
                     captured.push_str(&decode_entities(&raw));
                 }
-            }
-            quick_xml::events::Event::GeneralRef(reference) => {
-                if field.is_some() {
+            quick_xml::events::Event::GeneralRef(reference)
+                if field.is_some() => {
                     captured.push_str(&resolve_reference(&reference));
                 }
-            }
             quick_xml::events::Event::End(end) => {
                 if end.local_name().as_ref().eq_ignore_ascii_case("item") {
                     if let Some(entry) = item.take() {
@@ -610,11 +607,10 @@ pub fn parse_rss(xml: &str) -> Result<Vec<RssItem>, EngineError> {
                     let value = clean(&std::mem::take(&mut captured));
                     match field {
                         "title" => entry.title = value,
-                        "link" => {
-                            if entry.link.is_empty() {
+                        "link"
+                            if entry.link.is_empty() => {
                                 entry.link = value;
                             }
-                        }
                         "description" => entry.description = value,
                         "pubdate" => entry.pub_date = Some(value),
                         "source" => entry.source = Some(value),
@@ -640,7 +636,7 @@ pub fn parse_rss(xml: &str) -> Result<Vec<RssItem>, EngineError> {
 /// by `quick-xml`. Any other name (`&nbsp;`, `&hellip;`, ...) falls back to
 /// `decode_entities`, which decodes the HTML entities it knows and keeps the
 /// rest literal.
-fn resolve_reference(reference: &quick_xml::events::BytesRef<'_>) -> String {
+pub(crate) fn resolve_reference(reference: &quick_xml::events::BytesRef<'_>) -> String {
     if let Ok(Some(character)) = reference.resolve_char_ref() {
         return character.to_string();
     }
@@ -661,6 +657,33 @@ pub fn unwrap_url_parameter(link: &str) -> String {
         Ok(decoded) => decoded.to_string(),
         Err(_) => link.to_string(),
     }
+}
+
+/// Case-sensitive `http://` / `https://` prefix check, as upstream engines do.
+pub fn is_http_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// Upstream's `humanize_bytes` (base 1024, two decimals).
+pub fn humanize_bytes(mut size: f64) -> String {
+    const SUFFIX: [&str; 5] = ["B ", "KB", "MB", "GB", "TB"];
+    let mut position = 0usize;
+    while size > 1024.0 && position < SUFFIX.len() - 1 {
+        position += 1;
+        size /= 1024.0;
+    }
+    format!("{size:.2} {}", SUFFIX[position])
+}
+
+/// Lowercase hex encoding of `bytes`.
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -889,5 +912,36 @@ mod tests {
         assert_eq!(online_dictionary_direction("xx-yy hello"), None);
         assert_eq!(online_dictionary_direction("hello world"), None);
         assert_eq!(online_dictionary_direction("en-de"), None);
+    }
+
+    #[test]
+    fn is_http_url_accepts_only_lowercase_http_schemes() {
+        assert!(super::is_http_url("http://example.com"));
+        assert!(super::is_http_url("https://example.com/a"));
+        assert!(!super::is_http_url("HTTPS://example.com"));
+        assert!(!super::is_http_url(" https://example.com"));
+        assert!(!super::is_http_url("ftp://example.com"));
+        assert!(!super::is_http_url("//example.com"));
+        assert!(!super::is_http_url(""));
+    }
+
+    #[test]
+    fn humanize_bytes_matches_upstream_format() {
+        assert_eq!(super::humanize_bytes(0.0), "0.00 B ");
+        assert_eq!(super::humanize_bytes(1024.0), "1024.00 B ");
+        assert_eq!(super::humanize_bytes(1572864.0), "1.50 MB");
+        assert_eq!(super::humanize_bytes(1024f64.powi(4) * 2.0), "2.00 TB");
+        assert_eq!(super::humanize_bytes(1024f64.powi(6)), "1048576.00 TB");
+    }
+
+    #[test]
+    fn hex_encode_is_lowercase_and_zero_padded() {
+        assert_eq!(super::hex_encode(&[]), "");
+        assert_eq!(super::hex_encode(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+        let expected: String = (0u8..=255).map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            super::hex_encode(&(0u8..=255).collect::<Vec<_>>()),
+            expected
+        );
     }
 }

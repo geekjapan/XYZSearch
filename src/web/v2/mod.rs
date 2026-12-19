@@ -157,7 +157,7 @@ async fn search(session: Session, Input(input): Input<Search>) -> Answer {
     }
     let args = json!({
         "query":input.query, "limit":input.limit.unwrap_or(10),
-        "mode":input.mode.unwrap_or_else(||"auto".into()),
+        "mode":input.mode.unwrap_or_default(),
         "language":language,
         "include_domains":input.include_domains.unwrap_or_default(),
         "exclude_domains":input.exclude_domains.unwrap_or_default(),

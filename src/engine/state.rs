@@ -3,7 +3,7 @@
 //! `max_ban_time_on_fail` and `suspended_times`).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,9 @@ use crate::settings::{CircuitSettings, Search};
 /// successful request resets the ladder.
 const SUSPENSION_BACKOFF_SECONDS: [u64; 4] = [3_600, 21_600, 86_400, 604_800];
 
+/// Weight of the newest latency sample in the per-engine EWMA.
+const LATENCY_EWMA_ALPHA: f64 = 0.3;
+
 /// Counters kept per engine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EngineStats {
@@ -26,17 +29,11 @@ pub struct EngineStats {
     pub timeouts: u64,
     pub http_errors: u64,
     pub total_time: f64,
-}
-
-impl EngineStats {
-    /// Average response time in seconds.
-    pub fn average_time(&self) -> f64 {
-        if self.requests == 0 {
-            0.0
-        } else {
-            self.total_time / self.requests as f64
-        }
-    }
+    /// Exponentially weighted moving average of the response time in seconds;
+    /// `LATENCY_EWMA_ALPHA` weights the newest sample. Drives latency-aware
+    /// routing and the dynamic per-engine timeout.
+    #[serde(default)]
+    pub latency_ewma: f64,
 }
 
 /// Circuit breaker phase of one engine.
@@ -71,14 +68,14 @@ impl CircuitState {
 }
 
 /// What the circuit breaker decides for the engine that is about to start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum CircuitAdmission {
     /// Run the engine; it is part of the normal rotation.
     Allow,
-    /// Run the engine as the single half-open trial. The outcome must be
-    /// recorded through [`EngineStates::record_success`] or
-    /// [`EngineStates::record_failure`].
-    Trial,
+    /// Run the engine as the single half-open trial. The permit identifies
+    /// this trial's generation: only it resolves the circuit, and dropping
+    /// it without an outcome releases the trial for the next request.
+    Trial(TrialPermit),
     /// Leave the engine out of this search.
     Skip {
         /// `Open`, or `HalfOpen` while another trial is running.
@@ -86,6 +83,49 @@ pub enum CircuitAdmission {
         /// Time until the circuit may allow the next trial.
         remaining: Duration,
     },
+}
+
+/// A half-open trial permit, tagged with the generation of the trial it
+/// belongs to.
+///
+/// A late response from an older request must not resolve a newer trial, so
+/// the outcome is only applied while the circuit still runs this permit's
+/// generation. Dropping the permit without an outcome (a cancelled or
+/// abandoned engine run) frees the trial immediately instead of blocking
+/// new trials until the period expires.
+pub struct TrialPermit {
+    shared: Arc<Mutex<HashMap<String, EngineState>>>,
+    engine: String,
+    generation: u64,
+    resolved: bool,
+}
+
+impl std::fmt::Debug for TrialPermit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TrialPermit")
+            .field("engine", &self.engine)
+            .field("generation", &self.generation)
+            .field("resolved", &self.resolved)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for TrialPermit {
+    fn drop(&mut self) {
+        if self.resolved {
+            return;
+        }
+        let mut states = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = states.get_mut(&self.engine)
+            && state.circuit.trial_generation == self.generation
+        {
+            state.circuit.trial_until = None;
+        }
+    }
 }
 
 /// Rolling outcome window and transition bookkeeping of one engine.
@@ -98,6 +138,8 @@ struct Circuit {
     open_until: Option<Instant>,
     /// Deadline of the half-open trial that was handed out.
     trial_until: Option<Instant>,
+    /// Generation of the trial that is out; only its permit may resolve it.
+    trial_generation: u64,
     /// Consecutive re-openings, the position in the open-period ladder.
     open_streak: u32,
 }
@@ -160,13 +202,21 @@ impl Circuit {
     /// `suspended_times`, and counting them here would open a circuit for a
     /// reason the suspension already explains. A hard block that ends a
     /// half-open trial still re-opens the circuit, because the trial itself is
-    /// what failed.
-    fn record(&mut self, failed: bool, counted: bool, settings: &CircuitSettings, now: Instant) {
+    /// what failed. `generation` names the trial the report belongs to; a
+    /// report from an older trial never resolves the one currently running.
+    fn record(
+        &mut self,
+        failed: bool,
+        counted: bool,
+        settings: &CircuitSettings,
+        now: Instant,
+        generation: Option<u64>,
+    ) {
         match self.state {
             // Requests that were already running when the circuit opened say
             // nothing about the next trial.
             CircuitState::Open => {}
-            CircuitState::HalfOpen => {
+            CircuitState::HalfOpen if generation == Some(self.trial_generation) => {
                 self.trial_until = None;
                 if failed {
                     self.open_streak = self.open_streak.saturating_add(1);
@@ -175,6 +225,7 @@ impl Circuit {
                     self.close();
                 }
             }
+            CircuitState::HalfOpen => {}
             CircuitState::Closed if counted => {
                 self.push(failed, settings);
                 if self.overtaxed(settings) {
@@ -187,11 +238,11 @@ impl Circuit {
     }
 
     /// Decide whether the engine may start now.
-    fn admission(&mut self, settings: &CircuitSettings, now: Instant) -> CircuitAdmission {
+    fn admission(&mut self, settings: &CircuitSettings, now: Instant) -> Admission {
         match self.state {
-            CircuitState::Closed => CircuitAdmission::Allow,
+            CircuitState::Closed => Admission::Allow,
             CircuitState::Open => match self.open_until {
-                Some(until) if until > now => CircuitAdmission::Skip {
+                Some(until) if until > now => Admission::Skip {
                     state: CircuitState::Open,
                     remaining: until - now,
                 },
@@ -200,7 +251,7 @@ impl Circuit {
             },
             CircuitState::HalfOpen => match self.trial_until {
                 // Another request is already running the trial.
-                Some(until) if until > now => CircuitAdmission::Skip {
+                Some(until) if until > now => Admission::Skip {
                     state: CircuitState::HalfOpen,
                     remaining: until - now,
                 },
@@ -210,10 +261,19 @@ impl Circuit {
         }
     }
 
-    fn grant_trial(&mut self, settings: &CircuitSettings, now: Instant) -> CircuitAdmission {
+    fn accepts_report(&self, generation: Option<u64>) -> bool {
+        generation.is_none_or(|generation| {
+            self.state == CircuitState::HalfOpen && generation == self.trial_generation
+        })
+    }
+
+    fn grant_trial(&mut self, settings: &CircuitSettings, now: Instant) -> Admission {
         self.state = CircuitState::HalfOpen;
+        self.trial_generation = self.trial_generation.saturating_add(1);
         self.trial_until = Some(now + self.open_period(settings));
-        CircuitAdmission::Trial
+        Admission::Trial {
+            generation: self.trial_generation,
+        }
     }
 
     /// The state to report: an elapsed open period already counts as
@@ -238,6 +298,20 @@ impl Circuit {
     }
 }
 
+/// The circuit's own admission decision, before the engine-wide wrapper
+/// turns a granted trial into a [`TrialPermit`].
+#[derive(Debug, Clone, Copy)]
+enum Admission {
+    Allow,
+    Trial {
+        generation: u64,
+    },
+    Skip {
+        state: CircuitState,
+        remaining: Duration,
+    },
+}
+
 /// Hard blocks suspend through `suspended_times`; the circuit judges the
 /// softer failures that a suspension does not cover well.
 fn feeds_circuit(kind: FailureKind) -> bool {
@@ -248,16 +322,29 @@ fn feeds_circuit(kind: FailureKind) -> bool {
 }
 
 /// Record an outcome in the engine's circuit, if the breaker is enabled.
-fn observe_circuit(state: &mut EngineState, failed: bool, counted: bool, settings: &Search) {
+fn observe_circuit(
+    state: &mut EngineState,
+    failed: bool,
+    counted: bool,
+    settings: &Search,
+    generation: Option<u64>,
+) {
     if settings.circuit.enabled {
-        state
-            .circuit
-            .record(failed, counted, &settings.circuit, Instant::now());
+        state.circuit.record(
+            failed,
+            counted,
+            &settings.circuit,
+            Instant::now(),
+            generation,
+        );
     }
 }
 
 #[derive(Debug, Clone, Default)]
 struct EngineState {
+    /// Smoothed relevance relative to peers answering the same queries.
+    /// Zero is neutral, including before the first comparable response.
+    relative_quality: f64,
     consecutive_failures: u64,
     /// Successful answers that carried no results. An engine that keeps
     /// answering nothing is costing every search its timeout for free.
@@ -353,7 +440,9 @@ impl EngineSnapshot {
 /// Thread safe map of engine states.
 #[derive(Debug, Default)]
 pub struct EngineStates {
-    states: Mutex<HashMap<String, EngineState>>,
+    /// Shared so a [`TrialPermit`] can release its trial on drop without
+    /// borrowing the map it lives in.
+    shared: Arc<Mutex<HashMap<String, EngineState>>>,
 }
 
 impl EngineStates {
@@ -365,7 +454,7 @@ impl EngineStates {
         // A panic elsewhere must not turn every later search into a panic:
         // recover the guard like the response cache does.
         let mut states = self
-            .states
+            .shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = states.entry(engine.to_string()).or_default();
@@ -398,15 +487,102 @@ impl EngineStates {
 
     /// Consult the circuit breaker before starting an engine.
     ///
-    /// A [`CircuitAdmission::Trial`] consumes the single half-open trial, so
-    /// the caller has to record the outcome afterwards even when it decides
-    /// not to run the engine.
+    /// A [`CircuitAdmission::Trial`] hands out the permit that owns the
+    /// half-open trial: record its outcome through
+    /// [`EngineStates::record_trial_success`] or
+    /// [`EngineStates::record_trial_failure`]; dropping the permit without
+    /// an outcome releases the trial for the next request.
     pub fn circuit_admission(&self, engine: &str, settings: &Search) -> CircuitAdmission {
         if !settings.circuit.enabled {
             return CircuitAdmission::Allow;
         }
-        self.with_state(engine, |state| {
+        let decision = self.with_state(engine, |state| {
             state.circuit.admission(&settings.circuit, Instant::now())
+        });
+        match decision {
+            Admission::Allow => CircuitAdmission::Allow,
+            Admission::Trial { generation } => CircuitAdmission::Trial(TrialPermit {
+                shared: Arc::clone(&self.shared),
+                engine: engine.to_string(),
+                generation,
+                resolved: false,
+            }),
+            Admission::Skip { state, remaining } => CircuitAdmission::Skip { state, remaining },
+        }
+    }
+
+    /// Observed latency EWMA of one engine in seconds (0 before a success or after a timeout).
+    pub fn latency_ewma(&self, engine: &str) -> f64 {
+        self.with_state(engine, |state| state.stats.latency_ewma)
+    }
+
+    /// Whether the engine may be picked as a routing target right now: not
+    /// suspended or resting, and its circuit is not open. A half-open circuit
+    /// still counts as available; its trial is granted when the engine runs.
+    pub fn is_available(&self, engine: &str) -> bool {
+        if self.suspension(engine).is_some() {
+            return false;
+        }
+        self.with_state(engine, |state| {
+            state.circuit.report_state(Instant::now()) != CircuitState::Open
+        })
+    }
+
+    /// Health- and latency-aware routing score in `[0.0, 1.0]`; higher is
+    /// healthier. Combines the rolling failure rate, the consecutive-failure
+    /// streak, the circuit phase and the latency EWMA measured against the
+    /// whole-search budget. Suspended engines score 0 but are still listed by
+    /// [`EngineStates::rank_engines`], so they remain available as fallback.
+    pub fn routing_score(&self, engine: &str, settings: &Search) -> f64 {
+        self.with_state(engine, |state| {
+            let now = Instant::now();
+            let suspended = state.suspended_until.is_some_and(|until| until > now)
+                || state.quiet_until.is_some_and(|until| until > now);
+            if suspended {
+                return 0.0;
+            }
+            // An engine without observations is a neutral candidate: below a
+            // proven fast one, above a degraded one.
+            let mut score = if state.stats.requests == 0 { 0.9 } else { 1.0 };
+            if !state.circuit.outcomes.is_empty() {
+                score -= 0.6 * state.circuit.failure_ratio();
+            }
+            score -= 0.03 * state.consecutive_failures.min(10) as f64;
+            match state.circuit.report_state(now) {
+                CircuitState::Open => score *= 0.05,
+                CircuitState::HalfOpen => score *= 0.7,
+                CircuitState::Closed => {}
+            }
+            let ewma = state.stats.latency_ewma;
+            if ewma > 0.0 {
+                // An engine that usually answers near the whole-search budget
+                // is slow even when it never fails.
+                score -= 0.3 * (ewma / settings.timeout_limit.max(0.1)).min(1.0);
+            }
+            score.clamp(0.0, 1.0)
+        })
+    }
+
+    /// Order engine names best first. The sort is stable, so engines with
+    /// equal scores keep their incoming (registry) order, and degraded
+    /// engines stay in the list at the back instead of being dropped: they
+    /// are the fallback when the healthy primaries fail.
+    pub fn rank_engines(&self, engines: &[String], settings: &Search) -> Vec<String> {
+        let mut scored: Vec<(f64, String)> = engines
+            .iter()
+            .map(|engine| (self.routing_score(engine, settings), engine.clone()))
+            .collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored.into_iter().map(|(_, engine)| engine).collect()
+    }
+
+    /// Use only prior observations for this merge. The first comparison
+    /// adjusts the next weight by at most 2%, and the total by at most 10%.
+    pub(crate) fn observe_quality(&self, engine: &str, difference: f64) -> f64 {
+        self.with_state(engine, |state| {
+            let factor = 1.0 + 0.1 * state.relative_quality;
+            state.relative_quality += 0.2 * (difference.clamp(-1.0, 1.0) - state.relative_quality);
+            factor
         })
     }
 
@@ -419,85 +595,156 @@ impl EngineStates {
         settings: &Search,
     ) {
         self.with_state(engine, |state| {
-            observe_circuit(state, false, true, settings);
-            state.consecutive_failures = 0;
-            state.suspension_streak = 0;
-            if results == 0 {
-                state.empty_streak += 1;
-                if settings.empty_result_limit > 0
-                    && state.empty_streak >= settings.empty_result_limit
-                {
-                    state.quiet_until = Some(
-                        Instant::now() + Duration::from_secs(settings.empty_result_cooldown.max(1)),
-                    );
-                    state.empty_streak = 0;
-                }
-            } else {
-                state.empty_streak = 0;
-                state.quiet_until = None;
-            }
-            state.suspended_until = None;
-            state.suspension_reason = None;
-            state.stats.requests += 1;
-            state.stats.results += results as u64;
-            state.stats.total_time += elapsed.as_secs_f64();
+            Self::apply_success(state, results, elapsed, settings, None)
         });
+    }
+
+    /// Record a successful request that held a half-open trial permit.
+    pub fn record_trial_success(
+        &self,
+        engine: &str,
+        results: usize,
+        elapsed: Duration,
+        settings: &Search,
+        permit: TrialPermit,
+    ) {
+        let generation = Self::consume(permit);
+        self.with_state(engine, |state| {
+            Self::apply_success(state, results, elapsed, settings, Some(generation))
+        });
+    }
+
+    fn apply_success(
+        state: &mut EngineState,
+        results: usize,
+        elapsed: Duration,
+        settings: &Search,
+        generation: Option<u64>,
+    ) {
+        if !state.circuit.accepts_report(generation) {
+            return;
+        }
+        observe_circuit(state, false, true, settings, generation);
+        state.consecutive_failures = 0;
+        state.suspension_streak = 0;
+        if results == 0 {
+            state.empty_streak += 1;
+            if settings.empty_result_limit > 0 && state.empty_streak >= settings.empty_result_limit
+            {
+                state.quiet_until = Some(
+                    Instant::now() + Duration::from_secs(settings.empty_result_cooldown.max(1)),
+                );
+                state.empty_streak = 0;
+            }
+        } else {
+            state.empty_streak = 0;
+            state.quiet_until = None;
+        }
+        state.suspended_until = None;
+        state.suspension_reason = None;
+        state.stats.requests += 1;
+        state.stats.results += results as u64;
+        let seconds = elapsed.as_secs_f64();
+        state.stats.total_time += seconds;
+        let ewma = &mut state.stats.latency_ewma;
+        *ewma = if *ewma <= 0.0 {
+            seconds
+        } else {
+            LATENCY_EWMA_ALPHA * seconds + (1.0 - LATENCY_EWMA_ALPHA) * *ewma
+        };
+    }
+
+    /// Mark a permit as spent and return the trial generation it owned.
+    fn consume(mut permit: TrialPermit) -> u64 {
+        permit.resolved = true;
+        permit.generation
     }
 
     /// Record a failure and return the suspension time in seconds (0 = none).
     pub fn record_failure(&self, engine: &str, kind: FailureKind, settings: &Search) -> u64 {
         self.with_state(engine, |state| {
-            observe_circuit(state, true, feeds_circuit(kind), settings);
-            state.stats.errors += 1;
-            if kind == FailureKind::Timeout {
-                state.stats.timeouts += 1;
-            }
-            if kind == FailureKind::Http {
-                state.stats.http_errors += 1;
-            }
-            state.consecutive_failures += 1;
-
-            let suspension = match kind.suspension_key() {
-                Some(_) if !kind.starts_suspension(state.consecutive_failures) => 0,
-                Some(key) => {
-                    let configured = settings.suspended_times.get(key).copied().unwrap_or(3_600);
-                    // The configured window overrides the first step and stays
-                    // the floor afterwards, so a previously long window never
-                    // shrinks on the second repeat.
-                    let seconds = if state.suspension_streak == 0 {
-                        configured
-                    } else {
-                        SUSPENSION_BACKOFF_SECONDS[(state.suspension_streak as usize)
-                            .min(SUSPENSION_BACKOFF_SECONDS.len() - 1)]
-                        .max(configured)
-                    };
-                    if seconds > 0 {
-                        state.suspension_streak = state.suspension_streak.saturating_add(1);
-                    }
-                    seconds
-                }
-                None => {
-                    // Repeated soft failures degrade into a short suspension,
-                    // exactly like upstream's ban_time_on_fail.
-                    if state.consecutive_failures >= 2 {
-                        (state.consecutive_failures * settings.ban_time_on_fail)
-                            .min(settings.max_ban_time_on_fail)
-                    } else {
-                        0
-                    }
-                }
-            };
-            if suspension > 0 {
-                state.suspended_until = Some(Instant::now() + Duration::from_secs(suspension));
-                state.suspension_reason = Some(kind.error_type().to_string());
-            }
-            suspension
+            Self::apply_failure(state, kind, settings, None)
         })
+    }
+
+    /// Record a failure of a request that held a half-open trial permit.
+    pub fn record_trial_failure(
+        &self,
+        engine: &str,
+        kind: FailureKind,
+        settings: &Search,
+        permit: TrialPermit,
+    ) -> u64 {
+        let generation = Self::consume(permit);
+        self.with_state(engine, |state| {
+            Self::apply_failure(state, kind, settings, Some(generation))
+        })
+    }
+
+    fn apply_failure(
+        state: &mut EngineState,
+        kind: FailureKind,
+        settings: &Search,
+        generation: Option<u64>,
+    ) -> u64 {
+        if !state.circuit.accepts_report(generation) {
+            return 0;
+        }
+        observe_circuit(state, true, feeds_circuit(kind), settings, generation);
+        state.stats.errors += 1;
+        if kind == FailureKind::Timeout {
+            state.stats.timeouts += 1;
+            // A stale fast sample can cut off every subsequent response.
+            // Relearn latency with the configured budget on the next run.
+            state.stats.latency_ewma = 0.0;
+        }
+        if kind == FailureKind::Http {
+            state.stats.http_errors += 1;
+        }
+        state.consecutive_failures += 1;
+
+        let suspension = match kind.suspension_key() {
+            Some(_) if !kind.starts_suspension(state.consecutive_failures) => 0,
+            Some(key) => {
+                let configured = settings.suspended_times.get(key).copied().unwrap_or(3_600);
+                // The configured window overrides the first step and stays
+                // the floor afterwards, so a previously long window never
+                // shrinks on the second repeat.
+                let seconds = if state.suspension_streak == 0 {
+                    configured
+                } else {
+                    SUSPENSION_BACKOFF_SECONDS[(state.suspension_streak as usize)
+                        .min(SUSPENSION_BACKOFF_SECONDS.len() - 1)]
+                    .max(configured)
+                };
+                if seconds > 0 {
+                    state.suspension_streak = state.suspension_streak.saturating_add(1);
+                }
+                seconds
+            }
+            None => {
+                // Repeated soft failures degrade into a short suspension,
+                // exactly like upstream's ban_time_on_fail.
+                if state.consecutive_failures >= 2 {
+                    state
+                        .consecutive_failures
+                        .saturating_mul(settings.ban_time_on_fail)
+                        .min(settings.max_ban_time_on_fail)
+                } else {
+                    0
+                }
+            }
+        };
+        if suspension > 0 {
+            state.suspended_until = Some(Instant::now() + Duration::from_secs(suspension));
+            state.suspension_reason = Some(kind.error_type().to_string());
+        }
+        suspension
     }
 
     /// Reset the counters (used by tests and by `/stats` reset).
     pub fn reset(&self) {
-        self.states
+        self.shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
@@ -534,7 +781,7 @@ impl EngineStates {
     pub fn snapshot(&self) -> Vec<EngineSnapshot> {
         let now = Instant::now();
         let states = self
-            .states
+            .shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut snapshots: Vec<EngineSnapshot> = states
@@ -925,9 +1172,11 @@ mod tests {
         states.record_failure("eng", FailureKind::Timeout, &settings);
         states.record_success("eng", 1, Duration::from_millis(20), &settings);
         states.record_failure("eng", FailureKind::Timeout, &settings);
-        assert_eq!(
-            states.circuit_admission("eng", &settings),
-            CircuitAdmission::Allow,
+        assert!(
+            matches!(
+                states.circuit_admission("eng", &settings),
+                CircuitAdmission::Allow
+            ),
             "the minimum sample count is not reached"
         );
 
@@ -956,9 +1205,11 @@ mod tests {
         for _ in 0..3 {
             states.record_success("eng", 1, Duration::from_millis(20), &settings);
         }
-        assert_eq!(
-            states.circuit_admission("eng", &settings),
-            CircuitAdmission::Allow,
+        assert!(
+            matches!(
+                states.circuit_admission("eng", &settings),
+                CircuitAdmission::Allow
+            ),
             "one failure in four outcomes is below the threshold"
         );
         assert_eq!(circuit_of(&states, "eng").circuit, CircuitState::Closed);
@@ -980,11 +1231,9 @@ mod tests {
         ));
 
         expire_open_period(&states, "eng");
-        assert_eq!(
-            states.circuit_admission("eng", &settings),
-            CircuitAdmission::Trial,
-            "the open period is over: one trial is allowed"
-        );
+        let CircuitAdmission::Trial(permit) = states.circuit_admission("eng", &settings) else {
+            panic!("the open period is over: one trial is allowed")
+        };
         assert!(
             matches!(
                 states.circuit_admission("eng", &settings),
@@ -996,6 +1245,14 @@ mod tests {
             "a running trial is not doubled by a concurrent request"
         );
         assert_eq!(circuit_of(&states, "eng").circuit, CircuitState::HalfOpen);
+        drop(permit);
+        assert!(
+            matches!(
+                states.circuit_admission("eng", &settings),
+                CircuitAdmission::Trial(_)
+            ),
+            "a dropped permit releases the trial for the next request"
+        );
     }
 
     #[test]
@@ -1005,16 +1262,17 @@ mod tests {
         states.record_failure("eng", FailureKind::Timeout, &settings);
         states.record_failure("eng", FailureKind::Timeout, &settings);
         expire_open_period(&states, "eng");
-        assert_eq!(
-            states.circuit_admission("eng", &settings),
-            CircuitAdmission::Trial
-        );
+        let CircuitAdmission::Trial(permit) = states.circuit_admission("eng", &settings) else {
+            panic!("the open period is over: one trial is allowed")
+        };
 
-        states.record_success("eng", 2, Duration::from_millis(30), &settings);
+        states.record_trial_success("eng", 2, Duration::from_millis(30), &settings, permit);
 
-        assert_eq!(
-            states.circuit_admission("eng", &settings),
-            CircuitAdmission::Allow,
+        assert!(
+            matches!(
+                states.circuit_admission("eng", &settings),
+                CircuitAdmission::Allow
+            ),
             "a successful trial returns the engine to the rotation"
         );
         let snapshot = circuit_of(&states, "eng");
@@ -1036,11 +1294,10 @@ mod tests {
         assert!(first > 0.0 && first <= 30.0, "first period: {first}");
 
         expire_open_period(&states, "eng");
-        assert_eq!(
-            states.circuit_admission("eng", &settings),
-            CircuitAdmission::Trial
-        );
-        states.record_failure("eng", FailureKind::Timeout, &settings);
+        let CircuitAdmission::Trial(permit) = states.circuit_admission("eng", &settings) else {
+            panic!("the open period is over: one trial is allowed")
+        };
+        states.record_trial_failure("eng", FailureKind::Timeout, &settings, permit);
         let second = circuit_of(&states, "eng").circuit_open_for;
         assert_eq!(circuit_of(&states, "eng").circuit, CircuitState::Open);
         assert!(
@@ -1058,16 +1315,89 @@ mod tests {
         states.record_failure("eng", FailureKind::Timeout, &settings);
         states.record_failure("eng", FailureKind::Timeout, &settings);
         expire_open_period(&states, "eng");
-        assert_eq!(
-            states.circuit_admission("eng", &settings),
-            CircuitAdmission::Trial
-        );
-        states.record_failure("eng", FailureKind::Timeout, &settings);
+        let CircuitAdmission::Trial(permit) = states.circuit_admission("eng", &settings) else {
+            panic!("the open period is over: one trial is allowed")
+        };
+        states.record_trial_failure("eng", FailureKind::Timeout, &settings, permit);
         let capped = circuit_of(&states, "eng").circuit_open_for;
         assert!(
             capped > 40.0 && capped <= 45.0,
             "the period is capped at max_open_seconds: {capped}"
         );
+    }
+
+    #[test]
+    fn a_late_report_from_an_older_trial_cannot_resolve_the_current_one() {
+        let states = EngineStates::new();
+        let settings = circuit_search(circuit(2, 2, 1.0));
+        states.record_failure("eng", FailureKind::Timeout, &settings);
+        states.record_failure("eng", FailureKind::Timeout, &settings);
+        expire_open_period(&states, "eng");
+        let CircuitAdmission::Trial(older) = states.circuit_admission("eng", &settings) else {
+            panic!("the open period is over: one trial is allowed")
+        };
+
+        // The older run outlives its trial window, so the next request takes
+        // over the trial.
+        states.with_state("eng", |state| {
+            state.circuit.trial_until = Some(Instant::now() - Duration::from_secs(1));
+        });
+        let CircuitAdmission::Trial(current) = states.circuit_admission("eng", &settings) else {
+            panic!("the older trial expired: a new one is allowed")
+        };
+
+        // The stale run's success must not close the circuit.
+        states.record_trial_success("eng", 1, Duration::from_millis(10), &settings, older);
+        assert_eq!(
+            circuit_of(&states, "eng").circuit,
+            CircuitState::HalfOpen,
+            "only the current trial's outcome counts"
+        );
+
+        // The outcome of the trial that is actually running decides.
+        states.record_trial_failure("eng", FailureKind::Timeout, &settings, current);
+        assert_eq!(circuit_of(&states, "eng").circuit, CircuitState::Open);
+    }
+
+    #[test]
+    fn replaced_trials_cannot_modify_recovered_engine_state() {
+        let states = EngineStates::new();
+        let settings = circuit_search(circuit(2, 2, 1.0));
+        for _ in 0..2 {
+            states.record_failure("eng", FailureKind::Other, &settings);
+        }
+        expire_open_period(&states, "eng");
+        let trial = || {
+            let CircuitAdmission::Trial(permit) = states.circuit_admission("eng", &settings) else {
+                panic!("expected a trial");
+            };
+            permit
+        };
+        let expire_trial = || {
+            states.with_state("eng", |state| {
+                state.circuit.trial_until = Some(Instant::now() - Duration::from_secs(1));
+            });
+        };
+        let old_failure = trial();
+        expire_trial();
+        let old_success = trial();
+        expire_trial();
+        states.record_trial_success("eng", 1, Duration::from_millis(30), &settings, trial());
+
+        states.record_trial_failure("eng", FailureKind::Timeout, &settings, old_failure);
+        states.with_state("eng", |state| {
+            assert!(state.circuit.outcomes.is_empty());
+            assert_eq!(state.consecutive_failures, 0);
+            assert_eq!(state.stats.latency_ewma, 0.03);
+        });
+        states.record_failure("eng", FailureKind::TooManyRequests, &settings);
+        states.record_trial_success("eng", 1, Duration::from_secs(3), &settings, old_success);
+        assert!(states.suspension("eng").is_some());
+        states.with_state("eng", |state| {
+            assert_eq!(state.suspension_streak, 1);
+            assert_eq!(state.consecutive_failures, 1);
+            assert_eq!(state.stats.latency_ewma, 0.03);
+        });
     }
 
     #[test]
@@ -1079,10 +1409,10 @@ mod tests {
         });
         for _ in 0..10 {
             states.record_failure("eng", FailureKind::Timeout, &settings);
-            assert_eq!(
+            assert!(matches!(
                 states.circuit_admission("eng", &settings),
                 CircuitAdmission::Allow
-            );
+            ));
         }
         let snapshot = circuit_of(&states, "eng");
         assert_eq!(snapshot.circuit, CircuitState::Closed);
@@ -1103,9 +1433,11 @@ mod tests {
         states.record_failure("eng", FailureKind::Captcha, &settings);
         states.record_failure("eng", FailureKind::TooManyRequests, &settings);
 
-        assert_eq!(
-            states.circuit_admission("eng", &settings),
-            CircuitAdmission::Allow,
+        assert!(
+            matches!(
+                states.circuit_admission("eng", &settings),
+                CircuitAdmission::Allow
+            ),
             "hard blocks are the suspension ladder's business"
         );
         assert_eq!(circuit_of(&states, "eng").circuit, CircuitState::Closed);
@@ -1173,5 +1505,112 @@ mod tests {
             .unwrap();
         assert!(!snap.suspended);
         assert!(snap.suspension_reason.is_none());
+    }
+
+    #[test]
+    fn quality_is_bounded_and_can_recover_without_changing_health() {
+        let states = EngineStates::new();
+        let settings = Search::default();
+        let health = states.routing_score("eng", &settings);
+        assert_eq!(states.observe_quality("eng", -1.0), 1.0);
+        for _ in 0..100 {
+            assert!((0.9..1.0).contains(&states.observe_quality("eng", -1.0)));
+        }
+        for _ in 0..100 {
+            assert!((0.9..=1.1).contains(&states.observe_quality("eng", 1.0)));
+        }
+        assert!(states.observe_quality("eng", 0.0) > 1.09);
+        assert_eq!(states.routing_score("eng", &settings), health);
+    }
+
+    #[test]
+    fn latency_ewma_weights_recent_responses_more() {
+        let states = EngineStates::new();
+        let settings = Search::default();
+        assert_eq!(states.latency_ewma("eng"), 0.0, "no observation yet");
+
+        states.record_success("eng", 1, Duration::from_millis(100), &settings);
+        assert!((states.latency_ewma("eng") - 0.1).abs() < 1e-9);
+
+        states.record_success("eng", 1, Duration::from_millis(300), &settings);
+        let expected = LATENCY_EWMA_ALPHA * 0.3 + (1.0 - LATENCY_EWMA_ALPHA) * 0.1;
+        assert!(
+            (states.latency_ewma("eng") - expected).abs() < 1e-9,
+            "the newer sample weighs {LATENCY_EWMA_ALPHA}"
+        );
+    }
+
+    #[test]
+    fn routing_ranks_fast_healthy_engines_first_and_keeps_degraded_ones() {
+        let states = EngineStates::new();
+        let settings = Search::default();
+        states.record_success("fast", 5, Duration::from_millis(50), &settings);
+        states.record_success("slow", 5, Duration::from_millis(2_900), &settings);
+        // Two soft failures suspend the engine briefly and mark the streak.
+        states.record_failure("flaky", FailureKind::Other, &settings);
+        states.record_failure("flaky", FailureKind::Other, &settings);
+
+        let names = ["slow", "flaky", "fast", "untried"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        let ranked = states.rank_engines(&names, &settings);
+
+        assert_eq!(ranked[0], "fast", "fast and healthy goes first");
+        assert_eq!(
+            ranked[1], "untried",
+            "an unobserved engine is a neutral candidate"
+        );
+        // Degraded engines stay in the list as fallback, at the back.
+        assert_eq!(ranked.len(), 4);
+        assert!(ranked[2..].contains(&"slow".to_string()));
+        assert_eq!(
+            ranked[3], "flaky",
+            "the suspended engine is last but still listed"
+        );
+
+        assert!(states.routing_score("fast", &settings) > states.routing_score("slow", &settings));
+        assert!(states.routing_score("slow", &settings) > states.routing_score("flaky", &settings));
+        assert_eq!(states.routing_score("flaky", &settings), 0.0);
+    }
+
+    #[test]
+    fn a_circuit_broken_engine_ranks_last_and_is_unavailable() {
+        let states = EngineStates::new();
+        let settings = circuit_search(circuit(2, 2, 1.0));
+        states.record_failure("bad", FailureKind::Timeout, &settings);
+        states.record_failure("bad", FailureKind::Timeout, &settings);
+        states.record_success("good", 3, Duration::from_millis(80), &settings);
+
+        let names = vec!["bad".to_string(), "good".to_string()];
+        let ranked = states.rank_engines(&names, &settings);
+        assert_eq!(
+            ranked,
+            ["good", "bad"],
+            "the fallback order puts the healthy engine first"
+        );
+
+        assert!(
+            !states.is_available("bad"),
+            "an open circuit is not a routing target"
+        );
+        assert!(states.is_available("good"));
+        assert!(
+            states.is_available("never-ran"),
+            "an unobserved engine is available"
+        );
+    }
+
+    #[test]
+    fn a_suspended_engine_scores_zero_and_is_unavailable() {
+        let states = EngineStates::new();
+        let settings = Search::default();
+        states.record_failure("eng", FailureKind::AccessDenied, &settings);
+
+        assert_eq!(states.routing_score("eng", &settings), 0.0);
+        assert!(!states.is_available("eng"));
+
+        let names = vec!["eng".to_string(), "other".to_string()];
+        assert_eq!(states.rank_engines(&names, &settings), ["other", "eng"]);
     }
 }

@@ -281,6 +281,9 @@ impl McpServer {
         start: NaiveDate,
     ) -> (Vec<SearchResult>, Option<String>) {
         use Source::*;
+        if source != Local && self.searcher.is_local_only() {
+            return (Vec::new(), Some("external_disabled".into()));
+        }
         if matches!(source, Reddit | Youtube | X) {
             return match social(source, &request.query.raw, start).await {
                 Ok(items) if source == X && (Utc::now().date_naive() - start).num_days() >= 7 => {

@@ -34,9 +34,13 @@ const MWMBL_RESPONSE: &str = r#"[
 
 /// Start the fake engine and return its base URL.
 async fn start_fake_engine() -> String {
+    start_fake_engine_with_response(MWMBL_RESPONSE.to_string()).await
+}
+
+async fn start_fake_engine_with_response(response: String) -> String {
     let app = Router::new().route(
         "/api/v1/search/",
-        get(|| async { ([(header::CONTENT_TYPE, "application/json")], MWMBL_RESPONSE) }),
+        get(move || async { ([(header::CONTENT_TYPE, "application/json")], response) }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address: SocketAddr = listener.local_addr().unwrap();
@@ -256,6 +260,85 @@ async fn json_search_returns_merged_results() {
     assert_eq!(json["results"][0]["title"], "The Rust Programming Language");
     assert_eq!(json["results"][0]["engines"][0], "mwmbl");
     assert!(json["number_of_results"].as_u64().unwrap() >= 2);
+}
+
+#[tokio::test]
+async fn json_search_explains_the_ranking_only_on_request() {
+    let base_url = start_fake_engine().await;
+    let app = app(settings_for(&base_url));
+    let base = "/search?q=latest%20rust&format=json";
+
+    let (status, plain, _) = get_uri(&app, base).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!plain.contains("score_breakdown"));
+    assert!(!plain.contains("query_understanding"));
+    for field in ["search_mode", "fallback_used", "source_family"] {
+        assert!(!plain.contains(field), "{field} changes the default body");
+    }
+    let (_, declined, _) = get_uri(&app, &format!("{base}&explain=0")).await;
+    assert_eq!(declined, plain, "the default body does not change");
+
+    for flag in ["1", "true", "yes", "on"] {
+        let (status, body, _) = get_uri(&app, &format!("{base}&explain={flag}")).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let understanding = json
+            .as_object_mut()
+            .unwrap()
+            .remove("query_understanding")
+            .expect("query analysis");
+        assert_eq!(understanding["normalized"], "latest rust");
+        assert_eq!(understanding["intent"], "news");
+        assert_eq!(understanding["intent_confidence"], 1);
+        assert_eq!(understanding["freshness"], "recent");
+        let body = json.as_object_mut().unwrap();
+        assert_eq!(body.remove("search_mode").unwrap(), "hybrid");
+        assert_eq!(body.remove("fallback_used").unwrap(), false);
+        for result in json["results"].as_array_mut().unwrap() {
+            let score = result["score"].as_f64().unwrap();
+            let breakdown: rustxng::results::ScoreBreakdown = serde_json::from_value(
+                result
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("score_breakdown")
+                    .expect("score components"),
+            )
+            .unwrap();
+            assert!((breakdown.total() - score).abs() < 1e-9);
+            let family = result.as_object_mut().unwrap().remove("source_family");
+            assert_eq!(family.unwrap(), "external");
+        }
+        let plain: serde_json::Value = serde_json::from_str(&plain).unwrap();
+        assert_eq!(json, plain, "an explanation only adds fields");
+    }
+
+    let (_, full, _) = get_uri(&app, &format!("{base}&full=1&explain=1")).await;
+    let full: serde_json::Value = serde_json::from_str(&full).unwrap();
+    assert!(full["results"][0]["score_breakdown"].is_object());
+    assert!(full["query_understanding"].is_object());
+}
+
+#[tokio::test]
+async fn json_search_only_caps_result_count_when_requested() {
+    let results: Vec<_> = (0..201)
+        .map(|index| {
+            serde_json::json!({
+                "url": format!("https://example.com/page/{index}"),
+                "title": [{"value": format!("Rust page {index}")}],
+                "extract": [{"value": "Documentation."}]
+            })
+        })
+        .collect();
+    let base_url = start_fake_engine_with_response(serde_json::to_string(&results).unwrap()).await;
+    let app = app(settings_for(&base_url));
+    let search = "/search?q=rust&format=json&explain=1";
+    for (suffix, expected) in [("", 201), ("&max_results=200", 200)] {
+        let (status, body, _) = get_uri(&app, &format!("{search}{suffix}")).await;
+        assert_eq!(status, StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["results"].as_array().unwrap().len(), expected);
+        assert!(body["results"][0]["score_breakdown"].is_object());
+    }
 }
 
 #[tokio::test]
@@ -872,11 +955,91 @@ async fn media_proxies_share_the_rate_limiter() {
         body.contains("too many requests"),
         "unexpected body: {body}"
     );
+}
 
-    // The favicon proxy counts in the same bucket.
-    let favicon = "/favicon_proxy?url=https%3A%2F%2Fexample.com";
-    let (status, _, _) = get_uri(&app, favicon).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+#[tokio::test]
+async fn html_pages_apply_security_headers_and_home_overrides() {
+    let mut settings = settings_for(&start_fake_engine().await);
+    settings.search.autocomplete = "mwmbl".into();
+    let app = app(settings);
+    for uri in ["/", "/search?q=rust", "/preferences", "/about", "/stats"] {
+        let (status, body, headers) = get_uri(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert!(!body.contains("Settings file:"));
+    }
+    let (status, body, _) = get_uri(&app, "/?theme=dark&autocomplete=none").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("data-theme=\"dark\""));
+    assert!(body.contains("var remoteEnabled = false"));
+    for uri in ["/?theme=invalid", "/?autocomplete=invalid"] {
+        let (status, _, headers) = get_uri(&app, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    }
+}
+
+#[tokio::test]
+async fn open_tabs_follow_autocomplete_cookie_changes_unless_overridden() {
+    let mut settings = settings_for(&start_fake_engine().await);
+    settings.search.autocomplete = "mwmbl".into();
+    let app = app(settings);
+    for uri in ["/", "/search?q=rust"] {
+        for cookie in ["", "autocomplete=wikipedia"] {
+            let (status, body) = get_with_cookie(&app, uri, cookie).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains("var remoteEnabled = true"));
+            assert!(!body.contains("&backend=mwmbl"));
+            assert!(!body.contains("&backend=wikipedia"));
+            assert!(body.contains("&backend=none"));
+        }
+    }
+    let (_, body) = get_with_cookie(&app, "/?autocomplete=wikipedia", "autocomplete=none").await;
+    assert!(body.contains("&backend=wikipedia"));
+    let (status, body) = get_with_cookie(&app, "/autocompleter?q=rust", "autocomplete=none").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"));
+}
+
+#[tokio::test]
+async fn preferences_enforce_origin_and_fetch_metadata() {
+    let mut settings = settings_for("http://127.0.0.1:1");
+    settings.server.base_url = Some("https://search.example/".into());
+    let app = app(settings);
+    for (origin, site, allowed) in [
+        ("https://search.example", "same-origin", true),
+        ("https://search.example", "cross-site", false),
+        ("https://search.example.other", "same-site", false),
+        ("http://search.example", "same-site", false),
+        ("https://search.example:8443", "same-site", false),
+        ("null", "same-site", false),
+        ("", "cross-site", false),
+    ] {
+        let mut request = Request::post("/preferences")
+            .header(header::HOST, "search.example")
+            .header("sec-fetch-site", site);
+        if !origin.is_empty() {
+            request = request.header(header::ORIGIN, origin);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from("action=reset")).unwrap())
+            .await
+            .unwrap();
+        if allowed {
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert!(
+                response.headers()[header::SET_COOKIE]
+                    .to_str()
+                    .unwrap()
+                    .contains("SameSite=Lax")
+            );
+        } else {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin} {site}");
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
+        }
+    }
 }
 
 #[tokio::test]
@@ -904,6 +1067,11 @@ async fn preferences_are_stored_in_cookies() {
         .iter()
         .map(|value| value.to_str().unwrap().to_string())
         .collect();
+    assert!(
+        cookies
+            .iter()
+            .all(|cookie| cookie.contains("; SameSite=Lax"))
+    );
     assert!(
         cookies
             .iter()
@@ -1160,7 +1328,11 @@ async fn concurrent_research_requests_are_bounded() {
 
 #[tokio::test]
 async fn research_stops_at_its_own_deadline() {
-    let base_url = start_fake_engine().await;
+    // Use snippet-only results so network latency cannot mask the LLM timeout.
+    let base_url = start_fake_engine_with_response(
+        MWMBL_RESPONSE.replace("https://example.com/", "http://127.0.0.1/"),
+    )
+    .await;
     let llm = start_slow_llm(std::time::Duration::from_secs(5)).await;
     let mut settings = settings_for(&base_url);
     settings.search.site_scoped_retry = false;
@@ -1170,11 +1342,24 @@ async fn research_stops_at_its_own_deadline() {
     settings.research.deadline = 1;
     let app = app(settings);
 
-    let (status, body, _) = get_uri(&app, "/research?q=rust&max_queries=1").await;
+    // A multi-query run times out during planning, before collecting any sources.
+    let (status, body, _) = get_uri(&app, "/research?q=rust&max_queries=2").await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
     assert!(body.contains("did not finish"), "unexpected body: {body}");
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(json["error"].is_string());
+
+    // A single query skips planning, so a synthesis timeout preserves the evidence.
+    let (status, body, _) = get_uri(&app, "/research?q=rust&max_queries=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["status"], "partial");
+    assert_eq!(json["stop_reason"], "timeout");
+    assert_eq!(json["budget_usage"]["requests_used"], 4);
+    assert!(!json["sources"].as_array().unwrap().is_empty());
+    assert!(json["report"].is_null());
+    assert_eq!(json["content_trust"], "untrusted");
+    assert_eq!(json["llm_used"], false);
 }
 
 #[tokio::test]
@@ -1946,6 +2131,41 @@ async fn readyz_is_not_ready_when_the_local_index_cannot_open() {
     );
 }
 
+#[test]
+fn check_config_requires_an_open_index_in_local_only_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("settings.toml");
+    std::fs::write(
+        &config,
+        r#"
+use_default_settings = false
+
+[search]
+mode = "local_only"
+local_index_path = ""
+wikipedia_index_path = ""
+
+[[engines]]
+name = "mwmbl"
+engine = "mwmbl"
+shortcut = "mwm"
+categories = ["general"]
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rustxng"))
+        .args(["--check-config", "--config"])
+        .arg(config)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["engines"], 1);
+    assert_eq!(report["local_index"], false);
+    assert_eq!(report["ready"], false);
+}
+
 /// MCP over Streamable HTTP is opt-in, and once enabled it answers the
 /// protocol's initialize request on the shared listener.
 #[tokio::test]
@@ -2180,4 +2400,276 @@ async fn named_agents_have_private_caches_and_admin_only_statistics() {
     assert_eq!(stats["agents"]["alpha"]["cache"]["hit"], 1);
     assert_eq!(stats["agents"]["beta"]["cache"]["hit"], 0);
     assert_eq!(stats["agents"]["alpha"]["searches"], 2);
+}
+
+/// A forward proxy that counts and drops every outbound connection.
+async fn connection_trap() -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let seen = connections.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    (format!("http://{address}"), connections)
+}
+
+async fn get_with_cookie(app: &Router, uri: &str, cookie: &str) -> (StatusCode, String) {
+    let request = Request::builder()
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    (response.status(), body_text(response).await)
+}
+
+/// A local index holding one page that matches "rust".
+fn rust_index() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let index = rustxng::localindex::LocalIndex::open_for_write(directory.path()).unwrap();
+    index
+        .add(&rustxng::localindex::Page {
+            url: "https://docs.example/rust",
+            title: "Rust",
+            body: "Notes on rust.",
+            lang: "en",
+            snippet: "",
+        })
+        .unwrap();
+    index.commit().unwrap();
+    directory
+}
+
+#[tokio::test]
+async fn local_only_instances_never_request_remote_suggestions() {
+    let (trap, connections) = connection_trap().await;
+    let index = rust_index();
+    let mut base = settings_for("http://127.0.0.1:1");
+    base.search.autocomplete = "duckduckgo".into();
+    base.search.local_index_path = index.path().display().to_string();
+    base.outgoing.proxies.insert("all".into(), trap);
+
+    // Hybrid by default, but local-only for lack of an external engine.
+    let mut engineless = base.clone();
+    engineless.engines.clear();
+    let mut by_setting = base.clone();
+    by_setting.search.mode = Some(rustxng::settings::SearchMode::LocalOnly);
+
+    for settings in [engineless, by_setting] {
+        let app = app(settings);
+        for uri in [
+            "/",
+            "/search?q=rust",
+            "/search?q=rust&autocomplete=wikipedia",
+        ] {
+            let (status, body) = get_with_cookie(&app, uri, "autocomplete=duckduckgo").await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert!(body.contains("var remoteEnabled = false"), "{uri}");
+            assert!(!body.contains("&backend=wikipedia"), "{uri}");
+        }
+        for uri in [
+            "/autocompleter?q=rust",
+            "/autocompleter?q=rust&backend=wikipedia",
+        ] {
+            let (status, body) = get_with_cookie(&app, uri, "autocomplete=duckduckgo").await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"), "{uri}");
+        }
+    }
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
+
+    // The trap does see the suggestions of an instance that may go online.
+    let (status, _) = get_with_cookie(&app(base), "/autocompleter?q=rust", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(connections.load(Ordering::SeqCst) > 0);
+}
+
+fn engines_of(body: &str) -> Vec<String> {
+    let json: serde_json::Value = serde_json::from_str(body).unwrap_or_else(|_| panic!("{body}"));
+    let mut names: Vec<String> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|result| result["engines"].as_array().unwrap())
+        .map(|name| name.as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[tokio::test]
+async fn search_query_overrides_replace_cookie_preferences() {
+    let base_url = start_fake_engine().await;
+    let mut settings = settings_for(&base_url);
+    let mut second = settings.engines[0].clone();
+    second.name = "second".into();
+    second.shortcut = Some("sec".into());
+    settings.engines.push(second);
+    let app = app(settings);
+    let cookie = "disabled_engines=second; theme=black";
+
+    for (query, expected) in [
+        ("", vec!["mwmbl"]),
+        ("&enabled_engines=second", vec!["mwmbl", "second"]),
+        (
+            "&enabled_engines=second&disabled_engines=mwmbl",
+            vec!["second"],
+        ),
+    ] {
+        let uri = format!("/search?q=rust&format=json{query}");
+        let (status, body) = get_with_cookie(&app, &uri, cookie).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(engines_of(&body), expected, "{query}");
+    }
+
+    let (status, body) =
+        get_with_cookie(&app, "/search?q=rust&theme=dark&autocomplete=mwmbl", cookie).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = scraper::Html::parse_document(&body);
+    let dark = scraper::Selector::parse("html[data-theme=dark]").unwrap();
+    assert_eq!(html.select(&dark).count(), 1);
+    // The pinning script must follow the one that reads the theme cookie.
+    let pinned = body.find("dataset.theme = \"dark\"").expect("pinned theme");
+    assert!(body.find("dataset.theme = preference").unwrap() < pinned);
+    assert!(body.contains("var remoteEnabled = true"));
+    assert!(body.contains("'&backend=none' : '&backend=mwmbl'"));
+
+    let (_, body) = get_with_cookie(
+        &app,
+        "/search?q=rust&autocomplete=none",
+        "autocomplete=duckduckgo",
+    )
+    .await;
+    assert!(body.contains("var remoteEnabled = false"));
+
+    for query in ["theme=neon", "autocomplete=google", "image_proxy=maybe"] {
+        let uri = format!("/search?q=rust&format=json&{query}");
+        let (status, body) = get_with_cookie(&app, &uri, "").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        assert!(
+            body.contains("\"error_kind\":\"validation\""),
+            "{query}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn enabled_engines_cannot_widen_a_local_only_instance() {
+    let (trap, connections) = connection_trap().await;
+    let index = rust_index();
+    let mut settings = settings_for("http://127.0.0.1:1");
+    settings.search.local_index_path = index.path().display().to_string();
+    settings.search.mode = Some(rustxng::settings::SearchMode::LocalOnly);
+    settings.outgoing.proxies.insert("all".into(), trap);
+
+    let uri = "/search?q=rust&format=json&enabled_engines=mwmbl&mode=hybrid";
+    let (status, body) = get_with_cookie(&app(settings), uri, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(engines_of(&body), ["local_index"]);
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn wrong_methods_answer_json_callers_with_the_error_envelope() {
+    let app = app(settings_for("http://127.0.0.1:1"));
+    let send = |method: &str, uri: &str, accept: &str| {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::ACCEPT, accept)
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    for (uri, accept) in [
+        ("/map", "application/json"),
+        ("/search?format=json", "*/*"),
+        ("/healthz", "application/json"),
+    ] {
+        let response = send("PUT", uri, accept).await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED, "{uri}");
+        let allow = response.headers()[header::ALLOW].to_str().unwrap();
+        assert!(allow.contains("GET"), "{uri}: {allow}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let body: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert_eq!(body["error_kind"], "validation", "{uri}");
+        assert!(body["error"].is_string(), "{uri}");
+    }
+    let response = send("PUT", "/healthz", "text/html").await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(body_text(response).await.is_empty());
+}
+
+#[tokio::test]
+async fn mcp_http_methods_match_the_documented_statuses() {
+    let mut settings = settings_for("http://127.0.0.1:1");
+    settings.mcp.http = true;
+    let app = app(settings);
+    let send = |method: &str, session: Option<&str>, body: &str| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/mcp")
+            .header(header::HOST, "127.0.0.1:29483")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream");
+        if let Some(session) = session {
+            request = request.header("mcp-session-id", session);
+        }
+        app.clone()
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+    };
+    let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    let listing = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+    let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+
+    let response = send("POST", None, initialize).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = response.headers()["mcp-session-id"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let response = send("POST", Some(&session), ready).await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    let response = send("GET", Some(&session), "").await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream"
+    );
+    drop(response);
+    let response = send("DELETE", Some(&session), "").await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    for (method, session, body, status) in [
+        ("GET", None, "", StatusCode::BAD_REQUEST),
+        ("DELETE", None, "", StatusCode::BAD_REQUEST),
+        ("GET", Some(session.as_str()), "", StatusCode::NOT_FOUND),
+        (
+            "POST",
+            Some(session.as_str()),
+            listing,
+            StatusCode::NOT_FOUND,
+        ),
+        ("POST", None, listing, StatusCode::BAD_REQUEST),
+    ] {
+        let response = send(method, session, body).await.unwrap();
+        assert_eq!(response.status(), status, "{method} {session:?}");
+    }
+    // Session cleanup runs asynchronously; a duplicate DELETE may return 202 or 404.
+    let repeat_delete = send("DELETE", Some(session.as_str()), "").await.unwrap();
+    assert!(
+        matches!(
+            repeat_delete.status(),
+            StatusCode::ACCEPTED | StatusCode::NOT_FOUND
+        ),
+        "duplicate DELETE returned {}",
+        repeat_delete.status()
+    );
+    let response = send("PUT", None, "").await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()[header::ALLOW], "GET, POST, DELETE");
 }

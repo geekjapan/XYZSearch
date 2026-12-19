@@ -392,6 +392,8 @@ impl McpServer {
             return Err("language and conditional headers cannot be combined with actions".into());
         }
         let formats = crate::web::scrape_api::formats(args.formats.split(','))?;
+        let (tokenizer, budget) = token_budget(&args.tokenizer, args.max_tokens)?;
+        let chunking = Chunking::new(None, None, tokenizer);
         let started = Instant::now();
         let page = self
             .browser_document("scrape", json!({"url":args.url,"actions":actions}))
@@ -407,14 +409,17 @@ impl McpServer {
         let (mut result, _) = crate::web::scrape_api::scrape_markup(
             served,
             page.url,
-            &formats,
-            args.max_chars,
-            args.include_fingerprint,
+            &ScrapeOptions {
+                formats,
+                max_chars: args.max_chars,
+                include_fingerprint: args.include_fingerprint,
+                chunking,
+            },
         )
         .await
         .map_err(|_| "browser document could not be processed")?;
         result.elapsed_ms = started.elapsed().as_millis() as u64;
-        Ok(Self::scrape_output(result))
+        Self::scrape_output(result, budget, chunking).await
     }
 }
 

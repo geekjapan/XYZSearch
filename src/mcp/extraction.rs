@@ -169,6 +169,8 @@ impl LlmRequest {
                 accept_language: String::new(),
                 if_modified_since: String::new(),
                 if_none_match: String::new(),
+                tokenizer: String::new(),
+                max_tokens: 0,
             };
             let page = server.scrape_page(Parameters(args)).await?.0.result;
             let markdown = page
