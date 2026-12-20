@@ -114,6 +114,17 @@ def poll(server, token, path, reply, result, deadline):
         time.sleep(.5)
 
 
+def rendered_page(data, url):
+    author = RenderedAuthor()
+    author.feed(data['rawHtml'])
+    author.close()
+    meta = data.get('metadata', {})
+    status_ok = meta.get('statusCode') == 200
+    correct = meta.get('url') == url
+    return dict(marker=author.found, status_ok=status_ok, url_ok=correct,
+                passed=author.found and correct and status_ok)
+
+
 def evaluate(name, reply, candidate):
     if name == 'map':
         links = reply['links']
@@ -131,15 +142,10 @@ def evaluate(name, reply, candidate):
         local = reply.get('fallbackUsed') is False
         return dict(count=len(urls), docs=docs, local=local if candidate else None,
                     passed=len(set(urls)) == len(urls) == 2 and docs and (not candidate or local))
+    if name == 'render':
+        return rendered_page(data, JS)
     meta = data.get('metadata', {})
     status_ok = meta.get('statusCode') == 200
-    if name == 'render':
-        author = RenderedAuthor()
-        author.feed(data['rawHtml'])
-        author.close()
-        correct = meta.get('url') == JS
-        return dict(marker=author.found, status_ok=status_ok, url_ok=correct,
-                    passed=author.found and correct and status_ok)
     found = marker(data)
     if name == 'v1':
         return dict(marker=found, passed=found)

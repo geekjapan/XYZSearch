@@ -7,6 +7,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -25,6 +26,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.calls.append((self.path, auth))
         status, result = self.server.answer(self.path, request, auth)
         self.send_response(status)
+        if hasattr(self.server, 'backend'):
+            self.send_header('X-XYZSearch-Backend', self.server.backend)
         if status == 302:
             self.send_header('Location', self.server.redirect)
         self.end_headers()
@@ -90,6 +93,34 @@ class Comparison(unittest.TestCase):
         self.assertEqual(self.old.calls, [('/v2/search', None)])
         self.assertIn('expected firecrawl HTTP 200', result.stderr)
         self.assertNotIn('unrelated', result.stderr + result.stdout)
+
+    def test_live_timings_require_distinct_routes_and_visible_text(self):
+        import check_cutover
+        from compare_firecrawl import origin
+
+        def sample(path, body, auth):
+            self.assertIsNone(auth)
+            self.assertEqual(body['maxAge'], 0)
+            self.assertFalse(body['storeInCache'])
+            status, reply = answer(path, body, auth)
+            reply['data']['markdown'] = 'Albert Einstein'
+            return status, reply
+
+        self.old.answer = self.new.answer = sample
+        self.new.backend = 'xyzsearch'
+        args = origin(self.old.base), origin(self.new.base)
+        with patch('time.sleep'), patch('builtins.print'):
+            report = check_cutover.compare_scrapes(*args)
+            for page in ('static', 'js'):
+                for name in ('firecrawl', 'xyzsearch'):
+                    self.assertEqual(len(report[page][name]), 3)
+            self.old.backend = 'xyzsearch'
+            with self.assertRaises(ValueError):
+                check_cutover.compare_scrapes(*args)
+            del self.old.backend
+            self.old.answer = answer
+            with self.assertRaises(ValueError):
+                check_cutover.compare_scrapes(*args)
 
     def test_separate_credentials_and_no_jobs_by_default(self):
         report = self.compare()

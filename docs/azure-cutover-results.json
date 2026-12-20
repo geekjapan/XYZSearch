@@ -1,0 +1,383 @@
+{
+  "date_utc": "2026-12-20",
+  "revision": "1360e33",
+  "previous": "fbb5858",
+  "index": {
+    "schema_version": 4,
+    "num_docs": 10,
+    "checksum_ok": true
+  },
+  "compatibility": {
+    "passed": false,
+    "baseline": {
+      "anonymous": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 339.98
+      },
+      "scrape": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 329.03
+      },
+      "v1": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "elapsed_ms": 359.55
+      },
+      "options": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 359.42
+      },
+      "render": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "status_ok": true,
+        "url_ok": true,
+        "elapsed_ms": 1957.78
+      },
+      "search": {
+        "status": 200,
+        "passed": false,
+        "count": 2,
+        "docs": false,
+        "local": null,
+        "elapsed_ms": 522.03
+      },
+      "map": {
+        "status": 200,
+        "passed": true,
+        "count": 0,
+        "warning": true,
+        "elapsed_ms": 1948.01
+      },
+      "crawl": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 4939.52
+      },
+      "batch": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 13765.4
+      }
+    },
+    "candidate": {
+      "anonymous": {
+        "status": 401,
+        "passed": true,
+        "elapsed_ms": 233.41
+      },
+      "scrape": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 549.45
+      },
+      "v1": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "elapsed_ms": 520.64
+      },
+      "options": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 548.5
+      },
+      "render": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "status_ok": true,
+        "url_ok": true,
+        "elapsed_ms": 2361.86
+      },
+      "search": {
+        "status": 200,
+        "passed": true,
+        "count": 2,
+        "docs": true,
+        "local": true,
+        "elapsed_ms": 235.38
+      },
+      "map": {
+        "status": 200,
+        "passed": true,
+        "count": 3,
+        "warning": false,
+        "elapsed_ms": 957.64
+      },
+      "crawl": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": false,
+        "elapsed_ms": 1204.84
+      },
+      "batch": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": false,
+        "elapsed_ms": 1204.85
+      }
+    }
+  },
+  "search_quality": {
+    "candidate": {
+      "ja": {
+        "total": 20,
+        "success": 20,
+        "hits_at_5": 18,
+        "ranks": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "errors": {},
+        "local": 20
+      },
+      "en": {
+        "total": 20,
+        "success": 20,
+        "hits_at_5": 18,
+        "ranks": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "errors": {},
+        "local": 20
+      }
+    },
+    "baseline": {
+      "ja": {
+        "total": 20,
+        "success": 20,
+        "hits_at_5": 5,
+        "ranks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          2,
+          2,
+          2,
+          2,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "errors": {}
+      },
+      "en": {
+        "total": 20,
+        "success": 20,
+        "hits_at_5": 3,
+        "ranks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          2,
+          5,
+          0,
+          0
+        ],
+        "errors": {}
+      }
+    },
+    "meets_baseline": {
+      "ja": true,
+      "en": true
+    }
+  },
+  "azure_loopback_search": {
+    "previous": {
+      "1": {
+        "p95_ms": [
+          1.79,
+          1.76,
+          1.74,
+          1.82,
+          1.8
+        ],
+        "median_ms": 1.79
+      },
+      "5": {
+        "p95_ms": [
+          5.45,
+          5.44,
+          5.48,
+          5.5,
+          5.84
+        ],
+        "median_ms": 5.48
+      }
+    },
+    "candidate": {
+      "1": {
+        "p95_ms": [
+          1.75,
+          1.72,
+          1.79,
+          1.76,
+          1.8
+        ],
+        "median_ms": 1.76
+      },
+      "5": {
+        "p95_ms": [
+          5.59,
+          5.98,
+          5.57,
+          5.38,
+          5.53
+        ],
+        "median_ms": 5.57
+      }
+    }
+  },
+  "live_scrape_ms": {
+    "js": {
+      "firecrawl": [
+        3584.23,
+        1921.62,
+        2134.47,
+        2275.18,
+        1914.25,
+        1907.69
+      ],
+      "xyzsearch": [
+        2270.46,
+        2293.49,
+        2179.22,
+        3153.39,
+        2602.66,
+        2554.96
+      ]
+    },
+    "static": {
+      "firecrawl": [
+        1828.27,
+        1718.74,
+        1597.2,
+        1991.91,
+        2124.87,
+        1716.8
+      ],
+      "xyzsearch": [
+        577.48,
+        579.93,
+        575.91,
+        577.86,
+        576.29,
+        577.63
+      ]
+    }
+  },
+  "serve_restore_and_scrape_ms": 1254
+}

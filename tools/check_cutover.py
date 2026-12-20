@@ -6,8 +6,9 @@ Each request is submitted exactly once.
 import argparse
 from http.client import HTTPConnection, HTTPSConnection
 import json
+import time
 
-from compare_firecrawl import BOOKS, EXAMPLE, SAMPLE, evaluate, marker, origin
+from compare_firecrawl import BOOKS, EXAMPLE, JS, SAMPLE, evaluate, marker, origin, rendered_page
 
 
 def probe(server, path, body, backend, status=200):
@@ -24,7 +25,8 @@ def probe(server, path, body, backend, status=200):
                 raise ValueError(f'{path} expected {backend} HTTP {status}, got '
                                  f'{actual if actual in ("firecrawl", "xyzsearch") else "unknown"} '
                                  f'HTTP {response.status}')
-            print(f'{path} {backend or "blocked"} HTTP {status}')
+            label = backend or ('direct' if status == 200 else 'blocked')
+            print(f'{path} {label} HTTP {status}')
             if status == 200:
                 reply = json.loads(response.read(4_000_000))
                 if reply.get('success') is not True:
@@ -66,12 +68,41 @@ def check(server, stage):
         probe(server, '/v2/scrape', dict(SAMPLE, skipTlsVerification=True), None, 422)
 
 
+def compare_scrapes(baseline, gateway):
+    """Sample direct Firecrawl and the live route, including transport time."""
+    if baseline.netloc.lower() == gateway.netloc.lower():
+        raise ValueError('Use the direct Firecrawl origin for the baseline')
+    servers = [('firecrawl', baseline, None), ('xyzsearch', gateway, 'xyzsearch')]
+    pages = {'js': JS, 'static': 'https://quotes.toscrape.com/'}
+    samples = {page: {name: [] for name, _, _ in servers} for page in pages}
+    for run in range(3):
+        for page, url in pages.items():
+            payload = dict(url=url, formats=['rawHtml', 'markdown'], maxAge=0,
+                           storeInCache=False, timeout=20000, skipTlsVerification=False)
+            for name, server, backend in (reversed(servers) if run % 2 else servers):
+                start = time.monotonic()
+                reply = probe(server, '/v2/scrape', payload, backend)
+                elapsed = round((time.monotonic() - start) * 1000, 2)
+                data = reply['data']
+                if not rendered_page(data, url)['passed'] or 'Albert Einstein' not in data['markdown']:
+                    raise ValueError(f'Incorrect {page} document from {name}')
+                samples[page][name].append(elapsed)
+                time.sleep(2)
+    return samples
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin', required=True, type=origin)
     parser.add_argument('--stage', required=True, choices=('legacy', 'canary', 'search', 'live'))
+    parser.add_argument('--compare-scrapes', metavar='FIRECRAWL_ORIGIN', type=origin,
+                        help='also time three pairs per public sample against direct Firecrawl')
     args = parser.parse_args()
+    if args.compare_scrapes and args.stage != 'live':
+        parser.error('Scrape comparisons require the live stage')
     check(args.origin, args.stage)
+    if args.compare_scrapes:
+        print(json.dumps({'milliseconds': compare_scrapes(args.compare_scrapes, args.origin)}))
 
 
 if __name__ == '__main__':
