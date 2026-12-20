@@ -100,6 +100,8 @@ stdio 対応クライアントの設定例です。作業ディレクトリで�
 
 [Docker ComposeとFirecrawlの導入手順](docs/deploy.md)に Streamable HTTP と任意の Ollama 設定があります。実装中の項目は [GitHub Issues](https://github.com/geekjapan/XYZSearch/issues) を参照してください。
 
+既存の Tailscale 接続先を維持したまま Azure の XYZSearch を使うには、[段階的な切り替えと復旧手順](docs/azure-cutover.md)を参照してください。
+
 ## ローカル検証
 
 Rust、Python 3.11 以上、Poppler、curl、bzip2 を用意し、`bash tools/verify-local.sh` を実行します。PyYAML があると OpenAPI の整合性とクライアント生成も検査します。[追加試験の実行方法](docs/rustxng-upgrade.md#追加の回帰試験)に DB 連携、ブラウザ、10 万件の索引の指定方法をまとめています。

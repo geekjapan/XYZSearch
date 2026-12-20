@@ -2,6 +2,8 @@
 
 既存クライアントの接続先は `http://firecrawl:3002` のままにする。新しい VM は `xyzsearch` という別名で Tailscale に参加させる。最初に新 VM 内で検索を確認する。ここまでの作業では旧サーバーを停止せず、名前・IP・ポートを変更しない。
 
+試験用 VM の構築後は[認証付きの転送経路と切り戻しの手順](azure-cutover.md)に進む。
+
 ## 1. Azure Portal で VM を作成する
 
 [Microsoft の Linux VM 作成手順](https://learn.microsoft.com/azure/virtual-machines/linux/quick-create-portal)に沿って「仮想マシン」から作成を選ぶ。サブスクリプションと料金見積もりを確認してから確定する。以下は検索と少数の巡回を試すための初期案。LLM の同居や10万件での性能は別に検証する。

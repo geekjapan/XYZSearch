@@ -29,7 +29,8 @@ def main():
         "list_jobs", "extract_llm",
     ]
     lines = list(config({"XYZ_MCP_TOKEN": token()}, renderer_python="/usr/bin/python3"))
-    lines += [f"allowed_hosts = {json.dumps(args.hosts)}", "[server]",
+    lines += [f"allowed_hosts = {json.dumps(args.hosts)}",
+              "[outgoing]", "keepalive_expiry = 60.0", "[server]",
               f'secret_key = "{secrets.token_hex(32)}"']
     for name, tools in [("reader", search), ("compat", stateless), ("agent", agent)]:
         lines += ["[[mcp.agents]]", f'name = "{name}"', f'token = "{token()}"',

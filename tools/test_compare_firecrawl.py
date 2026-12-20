@@ -81,6 +81,16 @@ class Comparison(unittest.TestCase):
         report = self.compare(code=1)
         self.assertFalse(report['baseline']['search']['passed'])
 
+    def test_cutover_probe_stops_before_sending_options_to_an_unguarded_origin(self):
+        result = subprocess.run([sys.executable, Path(__file__).with_name('check_cutover.py'),
+                                 '--origin', self.old.base, '--stage', 'legacy'],
+                                env=dict(os.environ, XYZ_MCP_TOKEN='unrelated', FIRECRAWL_API_KEY='unrelated'),
+                                capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.old.calls, [('/v2/search', None)])
+        self.assertIn('expected firecrawl HTTP 200', result.stderr)
+        self.assertNotIn('unrelated', result.stderr + result.stdout)
+
     def test_separate_credentials_and_no_jobs_by_default(self):
         report = self.compare()
         self.assertTrue(report['passed'])

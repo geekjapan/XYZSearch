@@ -26,7 +26,17 @@ services:
       XYZ_EXTRACTOR_URL: http://extractor:8090
       FIRECRAWL_URL: ""
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      test:
+        - CMD
+        - python3
+        - -c
+        - |
+          import http.client, json, sys
+          client = http.client.HTTPConnection("127.0.0.1", 8080, timeout=3)
+          client.request("GET", "/readyz")
+          response = client.getresponse()
+          state = json.load(response)
+          sys.exit(0 if response.status == 200 and state.get("ready") is True and state.get("local_index") is True else 1)
       interval: 30s
       timeout: 5s
       start_period: 10s
