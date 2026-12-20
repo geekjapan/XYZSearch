@@ -136,6 +136,7 @@ struct Document {
     url: String,
     title: String,
     html: String,
+    http: Option<crate::fetch::HttpMetadata>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -399,7 +400,7 @@ impl McpServer {
             .browser_document("scrape", json!({"url":args.url,"actions":actions}))
             .await?;
         let served = crate::fetch::ServedBody::Markup {
-            http: None,
+            http: page.http,
             body: page.html,
             x_robots_tag: None,
             last_modified: None,
@@ -468,6 +469,12 @@ mod tests {
         let text = match op.as_str() {
             "create" => "Ready",
             "close" => return axum::Json(json!({"closed":true})),
+            "scrape" if body["actions"] == json!([{"type":"wait","milliseconds":50}]) => {
+                return axum::Json(json!({
+                    "url":url,"title":"Waited","html":"<main>Ready</main>",
+                    "http":{"status_code":203,"content_type":"text/html; charset=utf-8"}
+                }));
+            }
             "interact" | "scrape" => {
                 assert_eq!(
                     body["actions"],
@@ -555,6 +562,16 @@ mod tests {
         let scraped = reply.structured_content.unwrap();
         assert_eq!(scraped["links"][0], format!("{url}again"));
         assert!(scraped["markdown"].as_str().unwrap().contains("Saved"));
+        assert!(scraped["http"].is_null());
+        let waited = call(
+            "scrape_page",
+            json!({"url":url,"formats":"raw","actions":[{"type":"wait","milliseconds":50}]}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(waited["http"]["status_code"], 203);
+        assert_eq!(waited["http"]["content_type"], "text/html; charset=utf-8");
         assert_eq!(
             call("browser_close", json!({"session_id":ID}))
                 .await

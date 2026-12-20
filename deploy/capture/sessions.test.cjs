@@ -15,6 +15,9 @@ test('only a stable, visible article ends the automatic wait early', async t => 
         main.textContent = 'Partial article. '.repeat(20);
         setTimeout(() => main.textContent = ${JSON.stringify(article)}, 40);
       }
+      if (location.pathname === '/navigate') {
+        setTimeout(() => location.replace('/other'), 30);
+      }
       setTimeout(() => main.textContent = 'Late update', 350);
     </script>`;
   let handler;
@@ -27,7 +30,7 @@ test('only a stable, visible article ends the automatic wait early', async t => 
     assertSafeTargetUrl: url => assert.equal(new URL(url).hostname, 'fixture.invalid'),
     async createContext() {
       const context = await browser.newContext({ offline: true, serviceWorkers: 'block' });
-      await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: fixture }));
+      await context.route('**/*', route => route.fulfill({ status: 203, contentType: 'text/html', body: fixture }));
       return { context, securityState: {} };
     },
   });
@@ -36,15 +39,21 @@ test('only a stable, visible article ends the automatic wait early', async t => 
   async function scrape(path, options) {
     const body = { url: 'https://fixture.invalid/' + path, owner: 'renderer', renderOnly: true,
                    actions: [{ type: 'wait', milliseconds: 500 }], ...options };
-    let html;
+    let reply;
     await handler({ params: { operation: 'scrape' }, body }, {
       status: code => assert.fail('Capture returned ' + code),
-      json: result => { html = result.html; },
+      json: result => { reply = result; },
     });
-    return html;
+    return reply;
   }
 
-  assert.ok((await scrape('ready', { autoSnapshot: true })).includes(`<main>${article}</main>`));
-  assert.match(await scrape('delayed', { autoSnapshot: true }), /<main>Late update<\/main>/);
-  assert.match(await scrape('ready'), /<main>Late update<\/main>/);
+  assert.ok((await scrape('ready', { autoSnapshot: true })).html.includes(`<main>${article}</main>`));
+  assert.match((await scrape('delayed', { autoSnapshot: true })).html, /<main>Late update<\/main>/);
+  assert.match((await scrape('ready')).html, /<main>Late update<\/main>/);
+  const waited = await scrape('ready', { renderOnly: false });
+  assert.match(waited.html, /<main>Late update<\/main>/);
+  assert.deepEqual(waited.http, { status_code: 203, content_type: 'text/html' });
+  const moved = await scrape('navigate', { renderOnly: false });
+  assert.equal(moved.url, 'https://fixture.invalid/other');
+  assert.equal(moved.http, undefined);
 });

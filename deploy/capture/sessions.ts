@@ -25,6 +25,7 @@ type Session = {
   owner: string;
   page: Page;
   initialStatus: number;
+  initialDocument?: { url: string; contentType?: string };
   security: ContextSecurityState;
   state: 'idle' | 'busy' | 'closed';
   expire: NodeJS.Timeout;
@@ -60,10 +61,15 @@ async function createSession(owner: string, url: string, renderOnly: boolean) {
       throw new Error('Render target changed');
     }
     const id = randomBytes(16).toString('hex');
+    const contentType = response.headers()['content-type'];
     const session: Session = {
       owner, page, initialStatus: response.status(), security: securityState, state: 'idle',
+      initialDocument: { url: response.url(), contentType: contentType && Buffer.byteLength(contentType) <= 512 ? contentType : undefined },
       expire: setTimeout(() => void dispose(id), lifetime),
     };
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame()) session.initialDocument = undefined;
+    });
     sessions.set(id, session);
     page.once('close', () => void dispose(id));
     return id;
@@ -210,11 +216,15 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
     try {
       const autoSnapshot = renderOnly && owner === 'renderer' && req.body?.autoSnapshot === true;
       const result = await execute(session, actions, autoSnapshot);
+      const original = session.initialDocument;
       if (operation === 'scrape' || res.destroyed) await dispose(id);
       else session.state = 'idle';
       if (renderOnly) {
         if (result.url !== url) throw new Error('Render target changed');
         res.json({ ...result, statusCode: session.initialStatus });
+      } else if (operation === 'scrape' && original && original.url === result.url &&
+                 actions.length > 0 && actions.every(action => action.type === 'wait')) {
+        res.json({ ...result, http: { status_code: session.initialStatus, content_type: original.contentType } });
       } else {
         res.json(operation === 'scrape' ? result : { id, ...result });
       }

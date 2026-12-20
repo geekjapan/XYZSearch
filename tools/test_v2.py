@@ -101,6 +101,10 @@ def check():
         metadata = raw["metadata"]
         assert metadata["url"] == public and metadata["statusCode"] == 200
         assert metadata["contentType"].lower().startswith("text/html")
+        waited = request("scrape", dict(render, waitFor=50))["data"]
+        assert "A Light in the Attic" in waited["rawHtml"]
+        assert waited["metadata"]["statusCode"] == 200
+        assert waited["metadata"]["contentType"].lower().startswith("text/html")
         old = request(legacy, dict(url=public, maxAge=3600000))["data"]
         assert "A Light in the Attic" in old["markdown"]
         assert metadata["scrapeId"] and metadata["scrapeId"] != old["metadata"]["scrapeId"]

@@ -415,7 +415,7 @@ pub(crate) fn test_public_client(
 }
 
 /// Headers from the final successful HTTP response, before extraction.
-#[derive(Debug, Clone, serde::Serialize, rmcp::schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, rmcp::schemars::JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct HttpMetadata {
     pub status_code: u16,
