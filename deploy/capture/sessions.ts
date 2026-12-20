@@ -122,7 +122,31 @@ function validActions(actions: unknown): actions is BrowserAction[] {
     actions.reduce((n, a) => n + ('milliseconds' in a ? a.milliseconds : 0), 0) <= 10000;
 }
 
-async function execute(session: Session, actions: BrowserAction[]) {
+async function waitForAutoSnapshot(page: Page, timeout: number) {
+  const deadline = Date.now() + timeout;
+  try {
+    await page.waitForFunction(() => new Promise<boolean>(resolve => {
+      const check = () => {
+        const body = document.body;
+        if (body?.getClientRects().length && body.innerText.replace(/\s/g, '').length >= 200) {
+          observer.disconnect();
+          resolve(true);
+        }
+      };
+      let timer = setTimeout(check, 100);
+      const observer = new MutationObserver(() => {
+        clearTimeout(timer);
+        timer = setTimeout(check, 100);
+      });
+      observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+    }), undefined, { timeout });
+  } catch {
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await page.waitForTimeout(remaining);
+  }
+}
+
+async function execute(session: Session, actions: BrowserAction[], autoSnapshot: boolean) {
   const { page } = session;
   const target = (selector?: string) => page.locator('css=' + (selector ?? ':focus'));
   for (const action of actions) {
@@ -136,8 +160,10 @@ async function execute(session: Session, actions: BrowserAction[]) {
         break;
       case 'scroll': await page.mouse.wheel(0, action.direction === 'up' ? -700 : 700); break;
       case 'wait':
-        if ('milliseconds' in action) await page.waitForTimeout(action.milliseconds);
-        else await target(action.selector).waitFor();
+        if ('selector' in action) await target(action.selector).waitFor();
+        else if (autoSnapshot && actions.length === 1 && action.milliseconds === 500) {
+          await waitForAutoSnapshot(page, action.milliseconds);
+        } else await page.waitForTimeout(action.milliseconds);
         break;
       case 'scrape': await page.waitForLoadState('domcontentloaded'); break;
     }
@@ -182,7 +208,8 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
     const current = id;
     const timer = setTimeout(() => void dispose(current), 20000);
     try {
-      const result = await execute(session, actions);
+      const autoSnapshot = renderOnly && owner === 'renderer' && req.body?.autoSnapshot === true;
+      const result = await execute(session, actions, autoSnapshot);
       if (operation === 'scrape' || res.destroyed) await dispose(id);
       else session.state = 'idle';
       if (renderOnly) {

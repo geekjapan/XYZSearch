@@ -75,13 +75,16 @@ class Bridge(unittest.TestCase):
         url = "https://quotes.toscrape.com/js/"
         html = '<div class="quote"><small class="author">Albert Einstein</small></div>'
         self.server.snapshot = {"url": url, "title": "Quotes to Scrape", "html": html, "statusCode": 200}
-        for source in (None, "<script src='app.js'></script>"):
-            self.assertEqual(self.render(source, target=url, capture=True), html)
+        shell = "<script src='app.js'></script>"
+        for source, mode, auto in ((None, "auto", False), (shell, "auto", True),
+                                   (None, "always", False), (shell, "always", False)):
+            self.assertEqual(self.render(source, mode=mode, target=url, capture=True), html)
             path, auth, params = self.server.request_data
             self.assertEqual(path, "/session/scrape")
             self.assertIsNone(auth)
             self.assertEqual(params["url"], url)
             self.assertTrue(params["renderOnly"])
+            self.assertIs(params.get("autoSnapshot", False), auto)
             self.assertEqual(params["actions"], [{"type": "wait", "milliseconds": 500}])
 
     def test_capture_rejects_invalid_snapshot_without_firecrawl_retry(self):

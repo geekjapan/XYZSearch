@@ -463,7 +463,11 @@ impl McpServer {
             Some(access) => Self::restricted(searcher, access)?,
             None => Self::new(searcher)?,
         };
-        server.pages = Arc::new(server.pages.isolated_cache());
+        server.pages = Arc::new(if access.is_some() {
+            server.pages.isolated_page_cache()
+        } else {
+            server.pages.isolated_cache()
+        });
         Arc::make_mut(&mut server.searcher).page_reader = server.pages.as_ref().clone();
         Ok(server)
     }
@@ -1361,6 +1365,84 @@ mod tests {
 
     fn server(settings: crate::settings::Settings) -> McpServer {
         McpServer::new(Arc::new(Searcher::new(settings).unwrap())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn named_http_sessions_reuse_only_their_agents_robots_policy() {
+        use axum::{Router, http::StatusCode, routing::get};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let policies = Arc::new(AtomicUsize::new(0));
+        let pages = Arc::new(AtomicUsize::new(0));
+        let checks = policies.clone();
+        let reads = pages.clone();
+        let app = Router::new()
+            .route(
+                "/robots.txt",
+                get(async move || {
+                    if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (StatusCode::NOT_FOUND, "")
+                    } else {
+                        (StatusCode::OK, "User-agent: *\nDisallow: /private")
+                    }
+                }),
+            )
+            .fallback(get(async move || {
+                format!("page version {}", reads.fetch_add(1, Ordering::SeqCst))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut base = Searcher::new(crate::settings::Settings::defaults()).unwrap();
+        base.page_reader = crate::fetch::PageReader::new(
+            &base.settings.outgoing,
+            &[("example.test".into(), address)],
+        )
+        .unwrap();
+        let origin = format!("http://example.test:{}", address.port());
+        let args = |url: &str| {
+            Parameters(serde_json::from_value(serde_json::json!({"url": url})).unwrap())
+        };
+        let agent = |name: &str| {
+            let searcher = Arc::new(base.for_agent());
+            let access = crate::settings::AgentAccess {
+                name: name.into(),
+                tools: vec!["read_page".into()],
+                ..Default::default()
+            };
+            move || McpServer::http_session(searcher.clone(), Some(&access)).unwrap()
+        };
+        let alice = agent("alice");
+        let bob = agent("bob");
+        let url = format!("{origin}/public");
+        for version in 0..2 {
+            let session = alice();
+            assert!(
+                session
+                    .read_page(args(&url))
+                    .await
+                    .is_err_and(|m| m.contains("search returned"))
+            );
+            session.remember(std::iter::once(url.clone()));
+            assert_eq!(
+                session.read_page(args(&url)).await.unwrap().0.text,
+                format!("page version {version}")
+            );
+        }
+        assert_eq!(policies.load(Ordering::SeqCst), 1);
+        let url = format!("{origin}/private");
+        for _ in 0..2 {
+            let session = bob();
+            session.remember(std::iter::once(url.clone()));
+            assert!(
+                session
+                    .read_page(args(&url))
+                    .await
+                    .is_err_and(|m| m.contains("robots.txt"))
+            );
+        }
+        assert_eq!(policies.load(Ordering::SeqCst), 2);
+        assert_eq!(pages.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

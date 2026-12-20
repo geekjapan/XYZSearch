@@ -726,7 +726,7 @@ impl ExtractedPages {
 
 type ExtractedCache = Arc<Mutex<ExtractedPages>>;
 
-/// robots.txt policies by site, with the time they were fetched.
+/// robots.txt policies by site, with their expiry times.
 type RobotsCache = HashMap<String, (Instant, Arc<crate::robots::Robots>)>;
 
 struct FetchValidators<'a> {
@@ -759,7 +759,7 @@ pub struct PageReader {
     page_cache: PageCache,
     extracted: ExtractedCache,
     proxy_blocked: bool,
-    /// robots.txt per origin (scheme, host and port), kept for an hour.
+    /// robots.txt per origin (scheme, host and port), kept for at most an hour.
     robots: Arc<Mutex<RobotsCache>>,
     /// Optional external backend, such as a provider API. `None` keeps the
     /// direct fetcher.
@@ -774,9 +774,15 @@ pub struct PageReader {
 impl PageReader {
     pub(crate) fn isolated_cache(&self) -> Self {
         Self {
+            robots: Arc::default(),
+            ..self.isolated_page_cache()
+        }
+    }
+
+    pub(crate) fn isolated_page_cache(&self) -> Self {
+        Self {
             page_cache: PageCache::new(self.page_cache.max_bytes(), self.page_cache.ttl()),
             extracted: ExtractedCache::default(),
-            robots: Arc::default(),
             ..self.clone()
         }
     }
@@ -1442,54 +1448,72 @@ impl PageReader {
         if url.host_str().is_none() {
             return true;
         }
-        let site = url.origin().ascii_serialization();
-        let cached = self.robots.lock().ok().and_then(|robots| {
-            robots
-                .get(&site)
-                .filter(|(at, _)| at.elapsed() < ROBOTS_TTL)
-                .map(|(_, policy)| Arc::clone(policy))
-        });
-        let policy = match cached {
-            Some(policy) => policy,
-            None => {
-                let fetched = Arc::new(self.fetch_robots(url).await);
-                if let Ok(mut robots) = self.robots.lock() {
-                    if robots.len() >= MAX_ROBOTS_HOSTS {
-                        robots.retain(|_, (at, _)| at.elapsed() < ROBOTS_TTL);
-                    }
-                    if robots.len() < MAX_ROBOTS_HOSTS {
-                        robots.insert(site, (Instant::now(), Arc::clone(&fetched)));
-                    }
-                }
-                fetched
-            }
-        };
         let target = match url.query() {
             Some(query) => format!("{}?{query}", url.path()),
             None => url.path().to_string(),
         };
-        policy.allowed(&target)
+        self.fetch_robots(url).await.allowed(&target)
     }
 
-    async fn fetch_robots(&self, url: &reqwest::Url) -> crate::robots::Robots {
-        let mut location = url.clone();
-        location.set_path("/robots.txt");
-        location.set_query(None);
-        location.set_fragment(None);
-        let request = self.client.get(location).timeout(Duration::from_secs(5));
+    async fn fetch_robots(&self, url: &reqwest::Url) -> Arc<crate::robots::Robots> {
+        let site = url.origin().ascii_serialization();
+        if let Ok(robots) = self.robots.lock()
+            && let Some((expires, policy)) = robots.get(&site)
+            && *expires > Instant::now()
+        {
+            return Arc::clone(policy);
+        }
+        let request = self
+            .client
+            .get(format!("{site}/robots.txt"))
+            .timeout(Duration::from_secs(5));
         let Ok(mut response) = request.send().await else {
-            return crate::robots::Robots::allow_all();
+            return Arc::new(crate::robots::Robots::allow_all());
         };
         let status = response.status().as_u16();
+        let cache = cache_policy(response.headers()).unwrap_or_default();
+        let expires = Instant::now() + cache.max_age.unwrap_or(ROBOTS_TTL).min(ROBOTS_TTL);
+        let mut reusable = matches!(status, 200 | 204 | 404 | 410)
+            && !cache.prohibited
+            && !response
+                .headers()
+                .contains_key(reqwest::header::CONTENT_RANGE)
+            && !crate::network::url_has_credentials(response.url());
         let mut body = Vec::new();
-        while let Ok(Some(chunk)) = response.chunk().await {
-            body.extend_from_slice(&chunk);
-            if body.len() > ROBOTS_MAX_BYTES {
-                body.truncate(ROBOTS_MAX_BYTES);
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(_) => {
+                    reusable = false;
+                    break;
+                }
+            };
+            let remaining = ROBOTS_MAX_BYTES - body.len();
+            if chunk.len() > remaining {
+                body.extend_from_slice(&chunk[..remaining]);
+                reusable = false;
                 break;
             }
+            body.extend_from_slice(&chunk);
         }
-        crate::robots::Robots::from_response(status, &String::from_utf8_lossy(&body), "rustxng")
+        let policy = Arc::new(crate::robots::Robots::from_response(
+            status,
+            &String::from_utf8_lossy(&body),
+            "rustxng",
+        ));
+        if reusable
+            && expires > Instant::now()
+            && let Ok(mut robots) = self.robots.lock()
+        {
+            if robots.len() >= MAX_ROBOTS_HOSTS {
+                robots.retain(|_, (until, _)| *until > Instant::now());
+            }
+            if robots.len() < MAX_ROBOTS_HOSTS {
+                robots.insert(site, (expires, Arc::clone(&policy)));
+            }
+        }
+        policy
     }
 
     /// Fetch through the isolated page cache. Caller-supplied conditional
@@ -2148,6 +2172,54 @@ mod tests {
         let mut bom = vec![0xEF, 0xBB, 0xBF];
         bom.extend_from_slice("héllo".as_bytes());
         assert_eq!(decode_text(&bom, "text/plain; charset=shift_jis"), "héllo");
+    }
+
+    #[tokio::test]
+    async fn robots_failures_and_partial_or_private_responses_are_not_reused() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let cases = [
+            ("", true),
+            ("503 Service Unavailable\r\n\r\n", false),
+            ("200 OK\r\nContent-Length: 100\r\n\r\nUser-agent: *\n", true),
+            ("429 Too Many Requests\r\n\r\n", false),
+            ("206 Partial Content\r\n\r\nUser-agent: *\n", true),
+            (
+                "200 OK\r\nCache-Control: private\r\n\r\nUser-agent: *\nDisallow: /",
+                false,
+            ),
+            ("404 Not Found\r\nCache-Control: max-age=0\r\n\r\n", true),
+            ("200 OK\r\n\r\nUser-agent: *\nDisallow: /", false),
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for (response, _) in cases {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                while stream.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                if !response.is_empty() {
+                    stream
+                        .write_all(format!("HTTP/1.1 {response}").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let reader = PageReader::new(
+            &crate::settings::Outgoing::default(),
+            &[("example.test".into(), address)],
+        )
+        .unwrap();
+        let url = format!("http://example.test:{}/page", address.port());
+        for (response, expected) in cases {
+            let session = reader.isolated_page_cache();
+            let result = session.check_browser_target(&url).await;
+            assert_eq!(result.is_ok(), expected, "response {response:?}");
+        }
     }
 
     #[tokio::test]

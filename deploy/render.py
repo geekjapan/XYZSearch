@@ -27,7 +27,8 @@ def render(page, env):
     mode = env.get("XYZ_RENDER", "auto")
     if mode == "off":
         return html
-    if html is not None and mode == "auto":
+    auto_snapshot = html is not None and mode == "auto"
+    if auto_snapshot:
         if not re.search(r"<script\b", html, re.I):
             return html
         visible = re.sub(r"<(head|script|style|noscript)\b[^>]*>.*?</\1\s*>", "", html, flags=re.I | re.S)
@@ -37,6 +38,8 @@ def render(page, env):
         endpoint = env["XYZ_RENDER_URL"].rstrip("/") + "/session/scrape"
         params = {"url": page["url"], "owner": "renderer", "renderOnly": True,
                   "actions": [{"type": "wait", "milliseconds": 500}]}
+        if auto_snapshot:
+            params["autoSnapshot"] = True
         reply = post(endpoint, params, page["max_bytes"])
         if reply["url"] != page["url"] or not 200 <= reply["statusCode"] < 300:
             raise ValueError("Capture did not serve the checked URL")
