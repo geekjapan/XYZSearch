@@ -8,7 +8,6 @@ import (
 	"math"
 	"mime"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,7 +45,6 @@ func list(min, max int, element check) check {
 var (
 	boolean = oneOf(true, false)
 	mode    = oneOf("local", "local_only", "auto", "external", "external_only", "local_first", "hybrid")
-	country = regexp.MustCompile(`^[A-Za-z]{2}$`)
 	sdk     = schema{
 		"blockAds": oneOf(true), "removeBase64Images": oneOf(true),
 		"fastMode": oneOf(false), "mobile": oneOf(false),
@@ -57,7 +55,7 @@ var (
 		"formats":         list(1, 1, oneOf("markdown")),
 	}
 	scrape = schema{
-		"url": text, "timeout": unsigned(1, math.MaxUint32), "waitFor": unsigned(0, math.MaxUint32),
+		"url": text, "timeout": unsigned(1, math.MaxUint32), "waitFor": unsigned(0, 5000),
 		"onlyMainContent": boolean, "skipTlsVerification": oneOf(false), "keepSession": oneOf(false),
 		"formats": list(1, 5, oneOf("markdown", "links", "rawHtml", "html")),
 	}
@@ -68,12 +66,27 @@ var (
 	}
 	search = schema{
 		"query": text, "limit": unsigned(1, 10), "lang": text, "mode": mode,
-		"country":        func(v any) bool { s, _ := v.(string); return country.MatchString(s) },
+		"country":        text,
 		"includeDomains": list(0, math.MaxInt, text), "excludeDomains": list(0, math.MaxInt, text),
 		"sources":       list(1, 3, oneOf("web", "images", "news")),
 		"scrapeOptions": func(v any) bool { opt, ok := v.(fields); return ok && opt.matches(markdown, sdk) },
 	}
 )
+
+func (f fields) localeSupported() bool {
+	lang, specified := f["lang"].(string)
+	if country, ok := f["country"].(string); ok {
+		if !specified {
+			lang = "en"
+		}
+		lang += "-" + country
+	}
+	switch strings.ToLower(lang) {
+	case "", "ja", "en", "ja-jp", "en-us":
+		return true
+	}
+	return false
+}
 
 func (f fields) matches(primary, extra schema) bool {
 	for key, v := range f {
@@ -100,7 +113,7 @@ func (f fields) supported(route string) bool {
 		if f["scrapeOptions"] != nil && f["sources"] != nil && !list(1, 1, oneOf("web"))(f["sources"]) {
 			return false
 		}
-		return strings.TrimSpace(q) != "" && utf8.RuneCountInString(q) <= 2048 && f.matches(search, nil)
+		return strings.TrimSpace(q) != "" && utf8.RuneCountInString(q) <= 2048 && f.matches(search, nil) && f.localeSupported()
 	}
 	u, _ := f["url"].(string)
 	if strings.TrimSpace(u) == "" {
@@ -159,7 +172,8 @@ func readFields(raw []byte, root bool) fields {
 }
 
 func (p *proxy) stateless(r *http.Request, route string) (destination, int) {
-	const maxBody = 64 << 10
+	const maxBody = 10 << 20
+	const maxTranslated = 64 << 10
 	if len(r.Header.Values("Content-Encoding")) != 0 {
 		return denied, http.StatusUnsupportedMediaType
 	}
@@ -197,7 +211,10 @@ func (p *proxy) stateless(r *http.Request, route string) (destination, int) {
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	exact := stateless[r.URL.EscapedPath()] == route && r.URL.RawQuery == "" && !r.URL.ForceQuery
-	if exact && len(r.Header.Values("Content-Type")) == 1 && err == nil && media == "application/json" && p.enabled(r, route) && f.supported(route) {
+	if exact && len(body) <= maxTranslated && len(r.Header.Values("Content-Type")) == 1 && err == nil && media == "application/json" && p.enabled(r, route, f) && f.supported(route) {
+		if !requiresXYZ && !p.ready(r.Context()) {
+			return legacy, 0
+		}
 		return translated, 0
 	}
 	if requiresXYZ {

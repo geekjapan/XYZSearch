@@ -40,6 +40,14 @@ python3 tools/test_access.py "$binary"
 python3 tools/test_v2.py "$binary"
 python3 tools/test_compare_firecrawl.py
 python3 tools/test_evaluate_search.py
+if command -v go >/dev/null; then
+  (cd deploy/cutover && go test ./... && go vet ./...)
+else
+  echo "Skipped optional cutover proxy checks (requires Go 1.23+)" >&2
+fi
+if [[ "${CAPTURE_TEST:-0}" == 1 ]]; then
+  NODE_PATH="${NODE_PATH:-tools/page-renderer/node_modules}" node --test deploy/capture/sessions.test.cjs
+fi
 python3 tools/test_monitor.py "$binary"
 python3 tools/test_documents.py "$binary"
 python3 tools/test_documents.py "$binary" --missing-python
@@ -57,10 +65,15 @@ fi
 if [[ "${LOAD_TEST:-0}" == 1 ]]; then
   cargo test --locked --test integration local_search_100k -- --ignored --nocapture
 fi
+validate_compose() {
+  "$@" --profile extraction --profile ai config -q
+  XYZ_RELEASE=check XYZ_LIVE_SETTINGS=/tmp/xyzsearch.toml XYZ_PUBLIC_ORIGIN=http://127.0.0.1:18081 \
+    "$@" -f compose.yaml -f deploy/cutover/azure.yaml --profile extraction config -q
+}
 if [[ -n "${COMPOSE_BIN:-}" ]]; then
-  "$COMPOSE_BIN" --profile extraction --profile ai config -q
+  validate_compose "$COMPOSE_BIN"
 elif command -v docker >/dev/null; then
-  docker compose --profile extraction --profile ai config -q
+  validate_compose docker compose
 else
   echo "Skipped Compose validation (set COMPOSE_BIN to a Compose v2 executable)" >&2
 fi

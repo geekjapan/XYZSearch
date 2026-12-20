@@ -24,12 +24,29 @@ type fixture struct {
 	*testing.T
 	entry, stage string
 	requests     chan received
+	untagged     bool
+	unhealthy    atomic.Bool
+	checks       atomic.Int32
 }
 
 func setup(t *testing.T) *fixture {
-	f := &fixture{T: t, stage: t.TempDir() + "/stage", requests: make(chan received, 10)}
+	f := &fixture{T: t, untagged: true, stage: t.TempDir() + "/stage", requests: make(chan received, 10)}
 	upstream := func(backend string) *url.URL {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/readyz" && backend == "xyzsearch" {
+				f.checks.Add(1)
+				if r.Method != "GET" || r.URL.RawQuery != "" || r.ContentLength != 0 ||
+					r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
+					r.Header.Get("Tailscale-User-Login") != "" || r.Header.Get("X-Api-Key") != "" {
+					t.Error("preflight leaked client request")
+				}
+				if f.unhealthy.Load() {
+					io.WriteString(w, `{"ready":true,"local_index":false}`)
+				} else {
+					io.WriteString(w, `{"ready":true,"local_index":true}`)
+				}
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			f.requests <- received{backend, r.Host, r.RequestURI, r.Method, string(body), r.Header.Clone()}
 			w.Header().Set("X-XYZSearch-Backend", "bogus")
@@ -67,6 +84,9 @@ func (f *fixture) send(method, path, body, xff, auth, backend string, status int
 	req.Host = "firecrawl:3002"
 	req.Header.Set("Mcp-Session-Id", "mcp-session")
 	req.Header.Set("Cookie", "session=old")
+	if f.untagged {
+		req.Header.Set("Tailscale-User-Login", "test")
+	}
 	req.Header.Set("X-Api-Key", "fc_key")
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	for _, v := range strings.Split(xff, "|") {
@@ -140,7 +160,7 @@ func TestStageAndTailnetSource(t *testing.T) {
 	f := setup(t)
 	for _, tc := range []struct{ stage, xff, search, scrape string }{
 		{"legacy", "100.64.2.9", "firecrawl", "firecrawl"},
-		{"canary", "203.0.113.2, 100.64.2.9", "xyzsearch", "xyzsearch"},
+		{"canary", "203.0.113.2, 100.64.2.9", "xyzsearch", "firecrawl"},
 		{"canary", "100.64.2.9, 100.64.2.8", "firecrawl", "firecrawl"},
 		{"canary", "100.64.2.9|100.64.2.8", "firecrawl", "firecrawl"},
 		{"search", "100.100.1.2", "xyzsearch", "firecrawl"},
@@ -158,7 +178,7 @@ func TestStageAndTailnetSource(t *testing.T) {
 			if path == "/v2/search" {
 				body = `{"query":"q"}`
 			}
-			if strings.HasSuffix(path, "scrape") {
+			if strings.HasSuffix(path, "scrape") || (path == "/v2/map" && tc.stage == "canary") {
 				want = tc.scrape
 			}
 			r := f.send("POST", path, body, tc.xff, "Bearer fc-key", want, 200)
@@ -166,7 +186,7 @@ func TestStageAndTailnetSource(t *testing.T) {
 				if r.header.Get("Authorization") != "Bearer service" || r.host != "firecrawl:3002" {
 					t.Fatal("incorrect translated identity")
 				}
-				for _, key := range []string{"Cookie", "X-Api-Key", "X-Forwarded-For", "Mcp-Session-Id"} {
+				for _, key := range []string{"Cookie", "X-Api-Key", "X-Forwarded-For", "Mcp-Session-Id", "Tailscale-User-Login"} {
 					if r.header.Get(key) != "" {
 						t.Fatal("forwarded", key)
 					}
@@ -245,7 +265,7 @@ func TestNoPolicyDowngrade(t *testing.T) {
 			if path == "/v2/map" {
 				body = `{"url":"https://example.org/","mode":"local"}`
 			}
-			if stage == "legacy" || stage == "bad" {
+			if stage == "legacy" || stage == "bad" || (stage == "canary" && path == "/v2/map") {
 				f.send("POST", path, body, source, "", "", 422)
 			} else {
 				f.send("POST", path, body, source, "", "xyzsearch", 200)
@@ -261,7 +281,7 @@ func TestNoPolicyDowngrade(t *testing.T) {
 	} {
 		f.send("POST", "/v2/search", body, source, "", "", 400)
 	}
-	f.send("POST", "/v2/search", strings.Repeat(" ", 65536)+`{"query":"q"}`, source, "", "", 413)
+	f.send("POST", "/v2/search", strings.Repeat(" ", 65536)+`{"query":"q","mode":"local"}`, source, "", "", 422)
 }
 
 func TestNoReplay(t *testing.T) {
@@ -269,7 +289,15 @@ func TestNoReplay(t *testing.T) {
 	old := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { legacyCalls.Add(1) }))
 	defer old.Close()
 	candidate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		xyzCalls.Add(1)
+		if r.Method == "GET" && r.URL.Path == "/readyz" {
+			io.WriteString(w, `{"ready":true,"local_index":true}`)
+			return
+		}
+		if xyzCalls.Add(1) == 2 {
+			c, _, _ := w.(http.Hijacker).Hijack()
+			c.Close()
+			return
+		}
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		io.WriteString(w, `{"success":false}`)
 	}))
@@ -281,13 +309,12 @@ func TestNoReplay(t *testing.T) {
 	p := proxy{legacy: origin(old.URL, false), xyz: origin(candidate.URL, true), token: "service", stageFile: stage}
 	entry := httptest.NewServer(&p)
 	defer entry.Close()
-	for _, status := range []int{422, 502} {
-		if status == 502 {
-			candidate.Close()
-		}
+	for i, status := range []int{422, 502} {
+
 		req, _ := http.NewRequest("POST", entry.URL+"/v2/search", strings.NewReader(`{"query":"q"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", "100.65.0.1")
+		req.Header.Set("Tailscale-User-Login", "test")
 		resp, err := entry.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -300,7 +327,7 @@ func TestNoReplay(t *testing.T) {
 		if status == 422 && string(data) != `{"success":false}` {
 			t.Fatal("refusal changed")
 		}
-		if xyzCalls.Load() != 1 || legacyCalls.Load() != 0 {
+		if xyzCalls.Load() != int32(i+1) || legacyCalls.Load() != 0 {
 			t.Fatal("replayed request")
 		}
 	}
@@ -334,5 +361,76 @@ func TestStreamLegacyResults(t *testing.T) {
 	finish()
 	if _, err = io.ReadFull(resp.Body, chunk); err != nil || string(chunk) != "two" {
 		t.Fatal("last chunk missing")
+	}
+}
+
+func TestOnlyPlainSearchStartsTheCutover(t *testing.T) {
+	f := setup(t)
+	for _, stage := range []string{"canary", "search"} {
+		f.setStage(stage)
+		f.send("POST", "/v2/search", `{"query":"q","scrapeOptions":{"formats":["markdown"]}}`, "100.64.2.9", "", "firecrawl", 200)
+	}
+	f.setStage("live")
+	f.untagged = false
+	f.send("POST", "/v2/search", `{"query":"q"}`, "100.64.2.5", "", "firecrawl", 200)
+	f.send("POST", "/v2/search", `{"query":"q"}`, "100.64.2.9", "", "xyzsearch", 200)
+}
+
+func TestLegacyOptionsStayOnFirecrawl(t *testing.T) {
+	f := setup(t)
+	const source = "100.64.2.9"
+	for _, path := range []string{"/v1/scrape", "/v2/scrape"} {
+		f.send("POST", path, `{"url":"https://example.org/","waitFor":5000}`, source, "", "xyzsearch", 200)
+		f.send("POST", path, `{"url":"https://example.org/","waitFor":5001}`, source, "", "firecrawl", 200)
+	}
+	for _, args := range []string{`"lang":"en","country":"US"`, `"lang":"ja","country":"JP"`, `"lang":"ja"`, `"country":"us"`} {
+		f.send("POST", "/v2/search", `{"query":"abc",`+args+`}`, source, "", "xyzsearch", 200)
+	}
+	for _, args := range []string{`"lang":"ja","country":"US"`, `"country":"JP"`, `"lang":"de","country":"DE"`, `"lang":"zz"`} {
+		f.send("POST", "/v2/search", `{"query":"abc",`+args+`}`, source, "", "firecrawl", 200)
+	}
+	for _, stage := range []string{"legacy", "live"} {
+		f.setStage(stage)
+		f.send("POST", "/v2/scrape", `{"url":"https://example.org/","actions":[{"type":"write","text":"`+strings.Repeat("x", 66000)+`"}]}`, source, "", "firecrawl", 200)
+	}
+}
+
+func TestUnreadyBeforeDispatch(t *testing.T) {
+	f := setup(t)
+	f.unhealthy.Store(true)
+	const source = "100.64.2.9"
+	for _, path := range []string{"/v2/map", "/v2/search", "/v2/scrape", "/v1/scrape"} {
+		body := `{"url":"https://example.org/"}`
+		if path == "/v2/search" {
+			body = `{"query":"q"}`
+		}
+		f.send("POST", path, body, source, "Bearer fc-test", "firecrawl", 200)
+	}
+	f.send("POST", "/v2/search", `{"query":"q","mode":"local"}`, source, "", "xyzsearch", 200)
+	f.send("POST", "/v2/search", `{"query":"q"}`, source, "Bearer xyz_test", "xyzsearch", 200)
+	f.send("POST", "/v2/crawl", `{"url":"https://example.org/"}`, source, "", "firecrawl", 200)
+	if f.checks.Load() != 4 {
+		t.Fatal("unexpected probe count", f.checks.Load())
+	}
+	f.unhealthy.Store(false)
+	f.send("POST", "/v2/search", `{"query":"q"}`, source, "Bearer fc-test", "xyzsearch", 200)
+}
+
+func TestBoundUpstreams(t *testing.T) {
+	for _, tc := range []struct {
+		raw            string
+		legacy, native bool
+	}{
+		{"http://127.0.0.1:3002", true, true},
+		{"http://[::1]:3002/", true, true},
+		{"http://100.64.0.1:18081", false, true},
+		{"http://10.0.0.2:3002", false, false},
+		{"http://example.com:3002", false, false},
+		{"http://127.0.0.1:0", false, false},
+		{"http://127.0.0.1:3002/path", false, false},
+	} {
+		if (origin(tc.raw, false) != nil) != tc.legacy || (origin(tc.raw, true) != nil) != tc.native {
+			t.Error("unexpected destination allowed for", tc.raw)
+		}
 	}
 }

@@ -1,0 +1,30 @@
+[Unit]
+Description=Route Firecrawl and XYZSearch requests from Tailscale Serve
+After=network.target tailscaled.service docker.service
+
+[Service]
+ExecStart=/usr/local/libexec/xyzsearch-edge -listen 127.0.0.1:13002 -legacy http://127.0.0.1:3002 -xyz http://@AZURE_IP@:18081 -canary @CANARY_IP@ -stage-file /etc/xyzsearch-edge/stage -token-file %d/compat
+LoadCredential=compat:/etc/xyzsearch-edge/compat.token
+DynamicUser=yes
+Restart=always
+RestartSec=2
+TimeoutStopSec=40
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32 @AZURE_IP@/32
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

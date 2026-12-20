@@ -88,6 +88,8 @@ def matches(url, target):
 def probe(server, key, body, target):
     try:
         status, reply = request(server, key, '/v2/search', body, 45)
+        if not key and 'fallbackUsed' in reply:
+            return dict(aborted='baseline appears to route to XYZSearch')
         if key and reply.get('fallbackUsed') is True:
             return dict(aborted='candidate reported fallbackUsed=true')
         if status != 200:
@@ -142,7 +144,11 @@ def main():
                     if wait:
                         time.sleep(2)
                     wait = True
-                    rows['baseline'].append(probe(args.baseline, None, body, target))
+                    old = probe(args.baseline, None, body, target)
+                    if 'aborted' in old:
+                        print(json.dumps(dict(old, lang=lang, position=len(rows['candidate']))))
+                        return 1
+                    rows['baseline'].append(old)
         complete = True
         for name, values in rows.items():
             ranks = [row.get('rank') for row in values]

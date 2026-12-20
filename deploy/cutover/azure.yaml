@@ -21,6 +21,8 @@ services:
       XYZ_TOOLS: full
       XYZ_RENDER: auto
       XYZ_RENDER_URL: http://capture:3000
+      XYZ_BROWSER_URL: http://capture:3000
+      XYZ_SCREENSHOT_URL: http://capture:3000
       XYZ_EXTRACTOR_URL: http://extractor:8090
       FIRECRAWL_URL: ""
     healthcheck:

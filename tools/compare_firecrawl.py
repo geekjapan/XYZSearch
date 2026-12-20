@@ -124,6 +124,8 @@ def evaluate(name, reply, candidate):
                     passed=valid and (bool(links) or (not candidate and warning)))
     data = reply['data']
     if name == 'search':
+        if not candidate and 'fallbackUsed' in reply:
+            return dict(passed=False, error='baseline appears to route to XYZSearch')
         urls = [item['url'] for item in data['web']]
         docs = any(url.startswith('https://docs.python.org/') for url in urls)
         local = reply.get('fallbackUsed') is False

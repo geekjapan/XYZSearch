@@ -28,6 +28,12 @@ def results(*urls):
         dict(url=url, title='sensitive text') for url in urls]))
 
 
+def legacy_results(*urls):
+    status, reply = results(*urls)
+    del reply['fallbackUsed']
+    return status, reply
+
+
 class Quality(unittest.TestCase):
     def server(self, answer):
         server = HTTPServer(('127.0.0.1', 0), Handler)
@@ -77,7 +83,7 @@ class Quality(unittest.TestCase):
         self.assertEqual(report['candidate']['en']['ranks'].count(5), 5)
 
     def test_paired_locales_anonymous_baseline_and_top_five_cutoff(self):
-        old = self.server(lambda body: results('https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html',
+        old = self.server(lambda body: legacy_results('https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html',
                                                'https://en.wikipedia.org/wiki/Information_retrieval',
                                                'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide',
                                                'https://www.rust-lang.org/ja/'))
@@ -102,13 +108,20 @@ class Quality(unittest.TestCase):
                         (200, dict(success=False, data=dict(web=[]))),
                         (200, dict(success=True, data=dict(web={}))),
                         (200, dict(success=True, data=dict(web=[dict(url=1)])))])
-        old = self.server(lambda body: next(invalid, results()))
+        old = self.server(lambda body: next(invalid, legacy_results()))
         new = self.server(lambda body: results())
         report = self.evaluate(new, old, code=1)
         self.assertEqual(report['baseline']['ja']['success'], 16)
         self.assertEqual(report['candidate']['ja']['success'], 20)
         self.assertEqual(report['candidate']['ja']['hits_at_5'], 0)
         self.assertEqual(report['meets_baseline'], dict(ja=None, en=True))
+
+    def test_baseline_must_bypass_the_new_gateway(self):
+        old = self.server(lambda body: results())
+        new = self.server(lambda body: results())
+        report = self.evaluate(new, old, code=1)
+        self.assertIn('baseline', report['aborted'])
+        self.assertEqual((len(new.calls), len(old.calls)), (1, 1))
 
     def test_unconfirmed_local_search_cannot_score(self):
         status, reply = results('https://docs.python.org/ja/3/tutorial/')

@@ -33,8 +33,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def answer(path, request, auth):
     if path == '/v2/search':
-        return 200, dict(success=True, fallbackUsed=False, data=dict(web=[
+        reply = dict(success=True, data=dict(web=[
             dict(url='https://docs.python.org/3/tutorial/'), dict(url='https://example.org/')]))
+        if 'mode' in request:
+            reply['fallbackUsed'] = False
+        return 200, reply
     if path == '/v2/map':
         return 200, dict(success=True, links=[dict(url='https://books.toscrape.com/abc')])
     if path in ('/v1/scrape', '/v2/scrape'):
@@ -72,6 +75,11 @@ class Comparison(unittest.TestCase):
         for word in ('secret-new', 'secret-old', 'private-id', 'private-text', 'Python tutorial'):
             self.assertNotIn(word, result.stdout + result.stderr)
         return json.loads(result.stdout)
+
+    def test_baseline_must_not_compare_xyzsearch_to_itself(self):
+        self.old.answer = lambda p, r, a: answer(p, dict(r, mode='local') if p == '/v2/search' else r, a)
+        report = self.compare(code=1)
+        self.assertFalse(report['baseline']['search']['passed'])
 
     def test_separate_credentials_and_no_jobs_by_default(self):
         report = self.compare()

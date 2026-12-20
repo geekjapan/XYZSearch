@@ -28,7 +28,7 @@ def main():
         "crawl_site", "batch_scrape", "get_job_status", "get_job_results", "cancel_job",
         "list_jobs", "extract_llm",
     ]
-    lines = list(config({"XYZ_MCP_TOKEN": token()}))
+    lines = list(config({"XYZ_MCP_TOKEN": token()}, renderer_python="/usr/bin/python3"))
     lines += [f"allowed_hosts = {json.dumps(args.hosts)}", "[server]",
               f'secret_key = "{secrets.token_hex(32)}"']
     for name, tools in [("reader", search), ("compat", stateless), ("agent", agent)]:

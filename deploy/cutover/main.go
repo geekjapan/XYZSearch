@@ -23,7 +23,7 @@ func origin(raw string, xyz bool) *url.URL {
 	if !ok || err != nil || addr.Port() == 0 || addr.Addr().Zone() != "" {
 		return nil
 	}
-	if xyz && !addr.Addr().IsLoopback() && !tailnet(addr.Addr()) {
+	if !addr.Addr().IsLoopback() && !(xyz && tailnet(addr.Addr())) {
 		return nil
 	}
 	return &url.URL{Scheme: "http", Host: addr.String()}
@@ -64,7 +64,8 @@ func run(ctx context.Context) error {
 	if err != nil || p.token == "" || strings.IndexFunc(p.token, func(r rune) bool { return r < '!' || r > '~' }) != -1 {
 		return errors.New("invalid token file")
 	}
-	server := &http.Server{Addr: addr.String(), Handler: &p, ErrorLog: quiet, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+	server := &http.Server{Addr: addr.String(), Handler: &p, ErrorLog: quiet,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 90 * time.Second, IdleTimeout: 90 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	select {

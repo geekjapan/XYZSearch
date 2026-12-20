@@ -1,5 +1,8 @@
 [Unit]
 Description=XYZSearch via the Firecrawl host on Tailscale
+DefaultDependencies=no
+Before=shutdown.target
+Conflicts=shutdown.target
 After=tailscaled.service
 Wants=tailscaled.service
 
@@ -11,4 +14,4 @@ IPAddressDeny=any
 IPAddressAllow=@EDGE_IP@/32
 
 [Install]
-WantedBy=sockets.target
+WantedBy=multi-user.target

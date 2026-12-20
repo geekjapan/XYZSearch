@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 
-def config(env):
+def config(env, *, renderer_python=sys.executable):
     settings = {
         "search": {
             "autocomplete": "",
@@ -15,7 +15,7 @@ def config(env):
             "local_index_path": "/data/index-docs",
             "wikipedia_index_path": "/data/index-wikipedia",
             "page_renderer_command": [] if env.get("XYZ_RENDER") == "off" else
-            [sys.executable, "/app/render.py"],
+            [renderer_python, "/app/render.py"],
             "page_renderer_fallback": "static",
         },
         "mcp": {"http": True, "auth_token": env.get("XYZ_MCP_TOKEN", "")},

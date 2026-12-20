@@ -2,6 +2,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net"
@@ -60,7 +62,7 @@ func tailnet(ip netip.Addr) bool {
 	return tailscale4.Contains(ip) || tailscale6.Contains(ip)
 }
 
-func (p *proxy) enabled(r *http.Request, route string) bool {
+func (p *proxy) enabled(r *http.Request, route string, f fields) bool {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	xff := r.Header.Values("X-Forwarded-For")
 	if err != nil || !peer.Addr().IsLoopback() || len(xff) == 0 {
@@ -68,22 +70,48 @@ func (p *proxy) enabled(r *http.Request, route string) bool {
 	}
 	final := xff[len(xff)-1]
 	ip, err := netip.ParseAddr(strings.TrimSpace(final[strings.LastIndexByte(final, ',')+1:]))
-	if err != nil || !tailnet(ip) {
+	if err != nil || !tailnet(ip) || (ip != p.canary && strings.TrimSpace(r.Header.Get("Tailscale-User-Login")) == "") {
 		return false
 	}
 	stage, err := os.ReadFile(p.stageFile)
 	if err != nil {
 		return false
 	}
+	plain := route == "search" && f["scrapeOptions"] == nil
 	switch strings.TrimSpace(string(stage)) {
 	case "canary":
-		return ip == p.canary
+		return ip == p.canary && plain && (f["sources"] == nil || list(1, 1, oneOf("web"))(f["sources"]))
 	case "search":
-		return route == "search" || route == "map"
+		return plain || route == "map"
 	case "live":
 		return true
 	}
 	return false
+}
+
+// Only a fresh, anonymous GET may influence dispatch. Never try another
+// backend after the client's POST, even if the connection breaks.
+func (p *proxy) ready(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.xyz.String()+"/readyz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := upstream.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var state struct {
+		Ready bool `json:"ready"`
+		Index bool `json:"local_index"`
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	return err == nil && len(body) <= 65536 && json.Unmarshal(body, &state) == nil && state.Ready && state.Index
 }
 
 func (p *proxy) route(r *http.Request) (destination, int) {
