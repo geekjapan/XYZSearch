@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type received struct {
+	backend, host, uri, method, body string
+	header                           http.Header
+}
+
+type fixture struct {
+	*testing.T
+	entry, stage string
+	requests     chan received
+}
+
+func setup(t *testing.T) *fixture {
+	f := &fixture{T: t, stage: t.TempDir() + "/stage", requests: make(chan received, 10)}
+	upstream := func(backend string) *url.URL {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			f.requests <- received{backend, r.Host, r.RequestURI, r.Method, string(body), r.Header.Clone()}
+			w.Header().Set("X-XYZSearch-Backend", "bogus")
+			w.WriteHeader(200)
+			io.WriteString(w, "ok")
+		}))
+		t.Cleanup(s.Close)
+		u, _ := url.Parse(s.URL)
+		return u
+	}
+	p := proxy{legacy: upstream("firecrawl"), xyz: upstream("xyzsearch"), token: "service", stageFile: f.stage, canary: netip.MustParseAddr("100.64.2.9")}
+	entry := httptest.NewServer(&p)
+	t.Cleanup(entry.Close)
+	f.entry = entry.URL
+	f.setStage("live")
+	return f
+}
+
+func (f *fixture) setStage(stage string) {
+	f.Helper()
+	if err := os.WriteFile(f.stage+".new", []byte(stage+"\n"), 0600); err != nil {
+		f.Fatal(err)
+	}
+	if err := os.Rename(f.stage+".new", f.stage); err != nil {
+		f.Fatal(err)
+	}
+}
+
+func (f *fixture) send(method, path, body, xff, auth, backend string, status int) received {
+	f.Helper()
+	req, err := http.NewRequest(method, f.entry+path, strings.NewReader(body))
+	if err != nil {
+		f.Fatal(err)
+	}
+	req.Host = "firecrawl:3002"
+	req.Header.Set("Mcp-Session-Id", "mcp-session")
+	req.Header.Set("Cookie", "session=old")
+	req.Header.Set("X-Api-Key", "fc_key")
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	for _, v := range strings.Split(xff, "|") {
+		req.Header.Add("X-Forwarded-For", v)
+	}
+	if auth != "" {
+		for _, v := range strings.Split(auth, "|") {
+			req.Header.Add("Authorization", v)
+		}
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != status {
+		f.Fatalf("got status %d, want %d", resp.StatusCode, status)
+	}
+	if len(f.requests) == 0 && backend == "" {
+		return received{}
+	}
+	if len(f.requests) != 1 || backend == "" {
+		f.Fatalf("unexpected upstream request count %d", len(f.requests))
+	}
+	r := <-f.requests
+	if r.backend != backend || resp.Header.Get("X-XYZSearch-Backend") != backend {
+		f.Fatalf("backend %s, label %s, want %s", r.backend, resp.Header.Get("X-XYZSearch-Backend"), backend)
+	}
+	if r.uri != path || r.body != body || r.method != method || string(data) != "ok" {
+		f.Fatal("proxy changed request or response")
+	}
+	if backend == "firecrawl" && (r.host != req.Host || r.header.Get("Authorization") != auth) {
+		f.Fatal("legacy host or authorization changed")
+	}
+	return r
+}
+
+func TestStatefulFirecrawl(t *testing.T) {
+	f := setup(t)
+	for _, method := range []string{"GET", "DELETE"} {
+		f.send(method, "/v2/crawl/07e1a991-6281-4e89-9e44-d1fee9f33cb4?skip=2&n=%2F;x&z=%zz", "", "100.64.2.9", "Bearer fc-key", "firecrawl", 200)
+	}
+	f.send("POST", "/v2/browser/abc%2Fdef/execute", `{"actions":[]}`, "100.64.2.9", "", "firecrawl", 200)
+}
+
+func TestNativeXYZ(t *testing.T) {
+	f := setup(t)
+	f.setStage("legacy")
+	for _, path := range []string{"/v1/scrape", "/v2/crawl/123?skip=1", "/agents/read-only_1/mcp"} {
+		r := f.send("POST", path, "{}", "", "Bearer xyz_test", "xyzsearch", 200)
+		if r.host != "firecrawl:3002" || r.header.Get("Authorization") != "Bearer xyz_test" || r.header.Get("Mcp-Session-Id") != "mcp-session" {
+			t.Fatal("native MCP identity changed")
+		}
+		if r.header.Get("Cookie") != "" || r.header.Get("X-Api-Key") != "" {
+			t.Fatal("foreign credential reached native endpoint")
+		}
+	}
+	for _, path := range []string{"/mcp", "/agents/reader/mcp", "/agents/reader/mcp/", "/%61gents/reader/mcp", "/api/v1/admin/stats", "/api/v1/tools/search", "/metrics", "/agents/../v2/search", "/v2/crawl/id?access_token=xyz_test", "/v2/crawl/id?apiKey=xyz%5Ftest"} {
+		f.send("GET", path, "", "", "", "", 403)
+	}
+	for _, path := range []string{"/mcp", "/agents/reader/mcp/other", "/api/v1/scrape", "/v1/crawl", "/v2/../admin", "/v2/%2e%2e/metrics", "/v2%2fsearch"} {
+		f.send("POST", path, "{}", "", "Bearer xyz_test", "", 403)
+	}
+	for _, auth := range []string{"Bearer xyz_", "bearer xyz_test", "Bearer   xyz_test", "xyz_test", "Bearer fc|Bearer xyz_test", "Bearer fc, Bearer xyz_test"} {
+		f.send("POST", "/v2/search", `{"query":"x"}`, "100.64.2.9", auth, "", 403)
+	}
+}
+
+func TestStageAndTailnetSource(t *testing.T) {
+	f := setup(t)
+	for _, tc := range []struct{ stage, xff, search, scrape string }{
+		{"legacy", "100.64.2.9", "firecrawl", "firecrawl"},
+		{"canary", "203.0.113.2, 100.64.2.9", "xyzsearch", "xyzsearch"},
+		{"canary", "100.64.2.9, 100.64.2.8", "firecrawl", "firecrawl"},
+		{"canary", "100.64.2.9|100.64.2.8", "firecrawl", "firecrawl"},
+		{"search", "100.100.1.2", "xyzsearch", "firecrawl"},
+		{"search", "fd7a:115c:a1e0::1234", "xyzsearch", "firecrawl"},
+		{"live", "100.127.255.254", "xyzsearch", "xyzsearch"},
+		{"live", "100.128.1.2", "firecrawl", "firecrawl"},
+		{"live", "fd7a:115c:a1e1::1234", "firecrawl", "firecrawl"},
+		{"live", "100.64.2.9,", "firecrawl", "firecrawl"},
+		{"live", "", "firecrawl", "firecrawl"},
+		{"invalid", "100.64.2.9", "firecrawl", "firecrawl"},
+	} {
+		f.setStage(tc.stage)
+		for _, path := range []string{"/v2/search", "/v2/map", "/v2/scrape", "/v1/scrape"} {
+			body, want := `{"url":"https://example.org/"}`, tc.search
+			if path == "/v2/search" {
+				body = `{"query":"q"}`
+			}
+			if strings.HasSuffix(path, "scrape") {
+				want = tc.scrape
+			}
+			r := f.send("POST", path, body, tc.xff, "Bearer fc-key", want, 200)
+			if want == "xyzsearch" {
+				if r.header.Get("Authorization") != "Bearer service" || r.host != "firecrawl:3002" {
+					t.Fatal("incorrect translated identity")
+				}
+				for _, key := range []string{"Cookie", "X-Api-Key", "X-Forwarded-For", "Mcp-Session-Id"} {
+					if r.header.Get(key) != "" {
+						t.Fatal("forwarded", key)
+					}
+				}
+			}
+		}
+	}
+	f.setStage("live")
+	for _, path := range []string{"/v2/search/", "/v2/%73earch", "/v2/search?client=x", "/v1/search", "/v2/agent", "/v2/crawl", "/v2/batch/scrape", "/v2/interact"} {
+		f.send("POST", path, `{"query":"q"}`, "100.64.2.9", "", "firecrawl", 200)
+	}
+	f.send("GET", "/v2/search", "", "100.64.2.9", "", "firecrawl", 200)
+	if err := os.Remove(f.stage); err != nil {
+		t.Fatal(err)
+	}
+	f.send("POST", "/v2/search", `{"query":"q"}`, "100.64.2.9", "", "firecrawl", 200)
+	f.send("POST", "/v2/search", `{"query":"q","mode":"local"}`, "100.64.2.9", "", "", 422)
+}
+
+func TestRestrictedServiceToken(t *testing.T) {
+	f := setup(t)
+	const source = "100.64.2.9"
+	const sdk = `"onlyMainContent":true,"removeBase64Images":true,"blockAds":true,"fastMode":false,"mobile":false,"storeInCache":true,"maxAge":14400000`
+	for _, tc := range []struct{ path, body string }{
+		{"/v2/search", `{"query":"x","limit":2,"origin":"python-sdk","integration":"test","lang":"en","country":"US","includeDomains":["example.org"],"excludeDomains":[],"sources":["images","web","news"]}`},
+		{"/v2/search", `{"query":"x","sources":["web"],"scrapeOptions":{"formats":["markdown"],` + sdk + `}}`},
+		{"/v2/map", `{"url":"https://example.org/","search":"x","sitemap":"skip","includeSubdomains":false,"limit":200,"links":true,"searchResults":false}`},
+		{"/v2/scrape", `{"url":"https://example.org/","formats":["links","markdown"],"skipTlsVerification":false,"timeout":11000,` + sdk + `}`},
+		{"/v2/scrape", `{"url":"https://example.org/","formats":["rawHtml"],"onlyMainContent":false,"waitFor":500,"timeout":11000,"maxAge":0}`},
+		{"/v1/scrape", `{"url":"https://example.org/","formats":["markdown"]}`},
+	} {
+		f.send("POST", tc.path, tc.body, source, "", "xyzsearch", 200)
+	}
+	for _, tc := range []struct{ path, body string }{
+		{"/v2/search", `{"query":"x","limit":11}`},
+		{"/v2/search", `{"query":"x","sources":[{"type":"web"}]}`},
+		{"/v2/search", `{"query":"x","sources":["news"],"scrapeOptions":{}}`},
+		{"/v2/search", `{"query":"x","scrapeOptions":{"formats":["html"]}}`},
+		{"/v2/search", `{"query":"x","scrapeOptions":{"actions":[]}}`},
+		{"/v2/search", `{"query":"x","scrapeOptions":{"mobile":true}}`},
+		{"/v2/search", `{"query":"x","location":"here"}`},
+		{"/v2/search", `{"query":"x","scrapeOptions":null}`},
+		{"/v2/scrape?skipTlsVerification=false", `{"url":"https://example.org/"}`},
+		{"/v2/map", `{"url":"https://example.org/","sitemap":"wrong"}`},
+		{"/v2/map", `{"url":"https://example.org/","limit":201}`},
+		{"/v2/map", `{"url":"https://example.org/","limit":"1"}`},
+		{"/v1/scrape", `{"url":"https://example.org/","onlyMainContent":false}`},
+	} {
+		f.send("POST", tc.path, tc.body, source, "Bearer fc-key", "firecrawl", 200)
+	}
+	for _, opt := range []string{`"keepSession":true`, `"actions":[{"type":"click"}]`, `"formats":["pdf"]`, `"formats":[]`, `"formats":["markdown"],"onlyMainContent":false`, `"blockAds":false`, `"fastMode":true`, `"maxAge":-1`, `"timeout":0`, `"storeInCache":0`, `"headers":{}`, `"origin":{}`} {
+		f.send("POST", "/v2/scrape", `{"url":"https://example.org/",`+opt+`}`, source, "Bearer fc-key", "firecrawl", 200)
+	}
+}
+
+func TestNoPolicyDowngrade(t *testing.T) {
+	f := setup(t)
+	const source = "100.64.2.9"
+	for _, stage := range []string{"legacy", "canary", "search", "live", "bad"} {
+		f.setStage(stage)
+		for _, tc := range []struct{ path, body string }{
+			{"/v2/search", `{"query":"q","mode":"local","unknown":1}`},
+			{"/v2/search", `{"query":"q","m\u006fde":"local_only","sources":["other"]}`},
+			{"/v2/search/", `{"query":"q","mode":"local"}`},
+			{"/v2/%73earch", `{"query":"q","mode":"local_only"}`},
+			{"/v2/search?mode=local", `{"query":"q"}`},
+			{"/v2/scrape", `{"url":"u","actions":[],"skipTlsVerification":true}`},
+			{"/v1/scrape", `{"url":"u","skipTlsVerification":true}`},
+			{"/v2/search", `{"query":"q","scrapeOptions":{"skipTlsVerification":true}}`},
+		} {
+			f.send("POST", tc.path, tc.body, source, "", "", 422)
+		}
+		f.send("POST", "/v2/search", `{"query":"q","mode":"local"}`, "203.0.113.1", "", "", 422)
+		for _, path := range []string{"/v2/search", "/v2/map"} {
+			body := `{"query":"q","mode":"local_only"}`
+			if path == "/v2/map" {
+				body = `{"url":"https://example.org/","mode":"local"}`
+			}
+			if stage == "legacy" || stage == "bad" {
+				f.send("POST", path, body, source, "", "", 422)
+			} else {
+				f.send("POST", path, body, source, "", "xyzsearch", 200)
+			}
+		}
+	}
+	f.setStage("live")
+	for _, body := range []string{
+		`{"query":"q","mode":"local","mode":"auto"}`,
+		`{"query":"q","skipTlsVerification":true,"skipTlsVerification":false}`,
+		`{"query":"q","scrapeOptions":{"skipTlsVerification":true,"skipTlsVerification":false}}`,
+		`{"query":"q"} {"mode":"local"}`, `{"query":`,
+	} {
+		f.send("POST", "/v2/search", body, source, "", "", 400)
+	}
+	f.send("POST", "/v2/search", strings.Repeat(" ", 65536)+`{"query":"q"}`, source, "", "", 413)
+}
+
+func TestNoReplay(t *testing.T) {
+	var legacyCalls, xyzCalls atomic.Int32
+	old := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { legacyCalls.Add(1) }))
+	defer old.Close()
+	candidate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		xyzCalls.Add(1)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		io.WriteString(w, `{"success":false}`)
+	}))
+	defer candidate.Close()
+	stage := t.TempDir() + "/stage"
+	if err := os.WriteFile(stage, []byte("live"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := proxy{legacy: origin(old.URL, false), xyz: origin(candidate.URL, true), token: "service", stageFile: stage}
+	entry := httptest.NewServer(&p)
+	defer entry.Close()
+	for _, status := range []int{422, 502} {
+		if status == 502 {
+			candidate.Close()
+		}
+		req, _ := http.NewRequest("POST", entry.URL+"/v2/search", strings.NewReader(`{"query":"q"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", "100.65.0.1")
+		resp, err := entry.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != status || resp.Header.Get("X-XYZSearch-Backend") != "xyzsearch" {
+			t.Fatalf("unexpected status %d", resp.StatusCode)
+		}
+		if status == 422 && string(data) != `{"success":false}` {
+			t.Fatal("refusal changed")
+		}
+		if xyzCalls.Load() != 1 || legacyCalls.Load() != 0 {
+			t.Fatal("replayed request")
+		}
+	}
+}
+
+func TestStreamLegacyResults(t *testing.T) {
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "6")
+		io.WriteString(w, "one")
+		w.(http.Flusher).Flush()
+		<-release
+		io.WriteString(w, "two")
+	}))
+	defer old.Close()
+	entry := httptest.NewServer(&proxy{legacy: origin(old.URL, false)})
+	defer entry.Close()
+	defer finish()
+	client := entry.Client()
+	client.Timeout = 3 * time.Second
+	resp, err := client.Get(entry.URL + "/v2/crawl/abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	chunk := make([]byte, 3)
+	if _, err = io.ReadFull(resp.Body, chunk); err != nil || string(chunk) != "one" {
+		t.Fatal("first chunk buffered")
+	}
+	finish()
+	if _, err = io.ReadFull(resp.Body, chunk); err != nil || string(chunk) != "two" {
+		t.Fatal("last chunk missing")
+	}
+}

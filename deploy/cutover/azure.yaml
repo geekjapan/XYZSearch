@@ -1,0 +1,37 @@
+# Merge with the root compose.yaml. Start only xyzsearch, capture and extractor.
+services:
+  xyzsearch:
+    image: xyzlive-xyzsearch:${XYZ_RELEASE:?set XYZ_RELEASE}
+    restart: unless-stopped
+    ports: !override ["127.0.0.1:18081:8080"]
+    entrypoint: ["xyzsearch", "serve", "--config", "/run/xyzsearch.toml"]
+    command: ["--bind", "0.0.0.0", "--port", "8080"]
+    volumes:
+      - type: bind
+        source: ${XYZ_LIVE_SETTINGS:?set XYZ_LIVE_SETTINGS}
+        target: /run/xyzsearch.toml
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs: ["/tmp:mode=1777"]
+    environment:
+      SEARXNG_BASE_URL: ${XYZ_PUBLIC_ORIGIN:?set XYZ_PUBLIC_ORIGIN}
+      XYZ_ALLOW_INDEX: "0"
+      XYZ_ALLOW_FETCH: "1"
+      XYZ_TOOLS: full
+      XYZ_RENDER: auto
+      XYZ_RENDER_URL: http://capture:3000
+      XYZ_EXTRACTOR_URL: http://extractor:8090
+      FIRECRAWL_URL: ""
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+  capture:
+    image: xyzlive-capture:${XYZ_RELEASE:?set XYZ_RELEASE}
+    restart: unless-stopped
+  extractor:
+    image: xyzlive-extractor:${XYZ_RELEASE:?set XYZ_RELEASE}
+    restart: unless-stopped

@@ -1,0 +1,16 @@
+[Unit]
+Description=Forward the restricted Tailscale socket to XYZSearch
+Requires=xyzsearch-private.socket
+After=xyzsearch-private.socket docker.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:18081
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost

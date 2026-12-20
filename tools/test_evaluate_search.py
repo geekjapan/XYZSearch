@@ -1,0 +1,148 @@
+"""Check the search quality report against loopback /v2/search responses."""
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import StringIO
+import json
+import os
+import sys
+from threading import Thread
+import unittest
+from unittest.mock import patch
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.calls.append((self.path, self.headers.get('Authorization'), body))
+        status, reply = self.server.answer(body)
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode())
+
+
+def results(*urls):
+    return 200, dict(success=True, fallbackUsed=False, data=dict(web=[
+        dict(url=url, title='sensitive text') for url in urls]))
+
+
+class Quality(unittest.TestCase):
+    def server(self, answer):
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        server.calls = []
+        server.answer = answer
+        server.base = f'http://127.0.0.1:{server.server_port}'
+        self.addCleanup(server.server_close)
+        thread = Thread(target=server.serve_forever, args=(.01,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def evaluate(self, candidate, baseline=None, code=0):
+        import evaluate_search
+        args = ['evaluate_search.py', '--candidate', candidate.base]
+        if baseline:
+            args += ['--baseline', baseline.base]
+        with patch.object(sys, 'argv', args), patch('time.sleep'), redirect_stdout(StringIO()) as stdout, \
+                patch.dict(os.environ, XYZ_MCP_TOKEN='xyz-secret', FIRECRAWL_API_KEY='old-secret'):
+            self.assertEqual(evaluate_search.main(), code)
+        report = stdout.getvalue()
+        for text in ('xyz-secret', 'old-secret', 'sensitive text', 'Python tutorial', 'https://'):
+            self.assertNotIn(text, report)
+        return json.loads(report)
+
+    def test_candidate_sends_forty_localized_queries_and_counts_url_hits(self):
+        def answer(body):
+            return results('https://docs.python.org/ja/3/tutorial/index.html',
+                           'https://rust-lang.org/ja/',
+                           'https://developer.mozilla.org/ja/docs/Web/JavaScript/Guide/Loops_and_iteration',
+                           'https://ja.wikipedia.org/wiki/%E6%83%85%E5%A0%B1%E6%A4%9C%E7%B4%A2#history',
+                           'https://docs.python.org/3/tutorial/?x')
+        server = self.server(answer)
+        report = self.evaluate(server)
+        self.assertNotIn('baseline', report)
+        self.assertEqual(len(server.calls), 40)
+        self.assertEqual(len({body['query'] for _, _, body in server.calls}), 40)
+        for path, auth, body in server.calls:
+            self.assertEqual((path, auth), ('/v2/search', 'Bearer xyz-secret'))
+            self.assertEqual(body, dict(query=body['query'], limit=5, mode='local',
+                                        lang=body['lang'], country={'ja': 'JP', 'en': 'US'}[body['lang']]))
+        for lang, hits in [('ja', 20), ('en', 5)]:
+            summary = report['candidate'][lang]
+            self.assertEqual((summary['total'], summary['success'], summary['local']), (20, 20, 20))
+            self.assertEqual(summary['hits_at_5'], hits)
+        self.assertEqual(report['candidate']['en']['ranks'].count(5), 5)
+
+    def test_paired_locales_anonymous_baseline_and_top_five_cutoff(self):
+        old = self.server(lambda body: results('https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html',
+                                               'https://en.wikipedia.org/wiki/Information_retrieval',
+                                               'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide',
+                                               'https://www.rust-lang.org/ja/'))
+        new = self.server(lambda body: results('https://doc.rust-lang.org/bookish',
+                                               'https://en.wikipedia.org/wiki/Information_retrieval_system',
+                                               'https://developer.mozilla.org.example.org/en-US/docs/Web/JavaScript/Guide',
+                                               'https://www.rust-lang.org/ja/',
+                                               'https://www.rust-lang.org/ja/',
+                                               'https://en.wikipedia.org/wiki/Information_retrieval'))
+        report = self.evaluate(new, old, code=1)
+        self.assertEqual(len(old.calls), 40)
+        for (path, auth, body), (_, _, candidate) in zip(old.calls, new.calls):
+            self.assertEqual((path, auth), ('/v2/search', None))
+            self.assertNotIn('mode', body)
+            self.assertEqual(dict(body, mode='local'), candidate)
+        self.assertEqual(report['baseline']['en']['hits_at_5'], 15)
+        self.assertEqual(report['candidate']['en']['hits_at_5'], 0)
+        self.assertEqual(report['meets_baseline'], dict(ja=True, en=False))
+
+    def test_response_failures_are_separate_from_valid_empty_searches(self):
+        invalid = iter([(503, dict(error='sensitive text')),
+                        (200, dict(success=False, data=dict(web=[]))),
+                        (200, dict(success=True, data=dict(web={}))),
+                        (200, dict(success=True, data=dict(web=[dict(url=1)])))])
+        old = self.server(lambda body: next(invalid, results()))
+        new = self.server(lambda body: results())
+        report = self.evaluate(new, old, code=1)
+        self.assertEqual(report['baseline']['ja']['success'], 16)
+        self.assertEqual(report['candidate']['ja']['success'], 20)
+        self.assertEqual(report['candidate']['ja']['hits_at_5'], 0)
+        self.assertEqual(report['meets_baseline'], dict(ja=None, en=True))
+
+    def test_unconfirmed_local_search_cannot_score(self):
+        status, reply = results('https://docs.python.org/ja/3/tutorial/')
+        del reply['fallbackUsed']
+        new = self.server(lambda body: (status, reply))
+        report = self.evaluate(new, code=1)
+        ja = report['candidate']['ja']
+        self.assertEqual((ja['success'], ja['local'], ja['hits_at_5']), (20, 0, 0))
+
+    def test_firecrawl_omits_web_when_there_are_no_hits(self):
+        old = self.server(lambda body: (200, dict(success=True, data={})))
+        new = self.server(lambda body: results())
+        report = self.evaluate(new, old)
+        self.assertEqual(report["baseline"]["en"]["success"], 20)
+        self.assertEqual(report["baseline"]["en"]["hits_at_5"], 0)
+        report = self.evaluate(old, code=1)
+        self.assertEqual(report["candidate"]["en"]["success"], 0)
+
+    def test_explicit_fallback_stops_further_requests(self):
+        status, reply = results('https://docs.python.org/ja/3/tutorial/')
+        reply['fallbackUsed'] = True
+        new = self.server(lambda body: (status, reply))
+        old = self.server(lambda body: results())
+        report = self.evaluate(new, old, code=1)
+        self.assertEqual(len(new.calls), 1)
+        self.assertFalse(old.calls)
+        self.assertTrue(report['aborted'])
+
+    def test_cannot_send_candidate_credentials_to_the_baseline_origin(self):
+        server = self.server(lambda body: results())
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            self.evaluate(server, server)
+        self.assertFalse(server.calls)
+
+
+if __name__ == '__main__':
+    unittest.main()

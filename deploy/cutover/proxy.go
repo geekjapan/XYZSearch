@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package main
+
+import (
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+)
+
+type proxy struct {
+	legacy, xyz      *url.URL
+	token, stageFile string
+	canary           netip.Addr
+}
+
+type destination uint8
+
+const (
+	denied destination = iota
+	legacy
+	native
+	translated
+)
+
+var (
+	nativeAuth   = regexp.MustCompile(`^Bearer xyz_[^ \t,]+$`)
+	nativePath   = regexp.MustCompile(`^(/v2/[a-zA-Z0-9_./~-]+|/v1/scrape|/agents/[a-zA-Z0-9_-]+/mcp)$`)
+	reservedPath = regexp.MustCompile(`^/(agents|mcp|api/v1|admin|metrics|stats|healthz|readyz|config)(/|$)`)
+	quiet        = log.New(io.Discard, "", 0)
+	// A fresh HTTP connection disables Transport retries on reused connections.
+	upstream = &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		DisableCompression:    true,
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: 5 * time.Minute,
+	}
+)
+
+const backendHeader = "X-XYZSearch-Backend"
+
+var stateless = map[string]string{
+	"/v2/search": "search", "/v2/map": "map", "/v2/scrape": "scrape", "/v1/scrape": "scrape_v1",
+}
+
+var (
+	tailscale4 = netip.MustParsePrefix("100.64.0.0/10")
+	tailscale6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+func tailnet(ip netip.Addr) bool {
+	return tailscale4.Contains(ip) || tailscale6.Contains(ip)
+}
+
+func (p *proxy) enabled(r *http.Request, route string) bool {
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	xff := r.Header.Values("X-Forwarded-For")
+	if err != nil || !peer.Addr().IsLoopback() || len(xff) == 0 {
+		return false
+	}
+	final := xff[len(xff)-1]
+	ip, err := netip.ParseAddr(strings.TrimSpace(final[strings.LastIndexByte(final, ',')+1:]))
+	if err != nil || !tailnet(ip) {
+		return false
+	}
+	stage, err := os.ReadFile(p.stageFile)
+	if err != nil {
+		return false
+	}
+	switch strings.TrimSpace(string(stage)) {
+	case "canary":
+		return ip == p.canary
+	case "search":
+		return route == "search" || route == "map"
+	case "live":
+		return true
+	}
+	return false
+}
+
+func (p *proxy) route(r *http.Request) (destination, int) {
+	raw := r.URL.EscapedPath()
+	decoded := strings.ReplaceAll(r.URL.Path, "\\", "/")
+	cleaned := path.Clean(decoded)
+	auth := r.Header.Values("Authorization")
+	if len(auth) == 1 && nativeAuth.MatchString(auth[0]) {
+		if raw == cleaned && nativePath.MatchString(raw) {
+			return native, 0
+		}
+		return denied, http.StatusForbidden
+	}
+	for _, k := range []string{"Authorization", "Proxy-Authorization", "X-Api-Key", "X-Auth-Token", "Cookie"} {
+		if _, declared := r.Trailer[k]; declared {
+			return denied, http.StatusForbidden
+		}
+		for _, v := range r.Header.Values(k) {
+			if strings.Contains(strings.ToLower(v), "xyz_") {
+				return denied, http.StatusForbidden
+			}
+		}
+	}
+	if reservedPath.MatchString(strings.ToLower(decoded)) || reservedPath.MatchString(strings.ToLower(cleaned)) {
+		return denied, http.StatusForbidden
+	}
+	route := stateless[strings.ToLower(cleaned)]
+	for key, values := range r.URL.Query() {
+		switch strings.ToLower(key) {
+		case "token", "access_token", "apikey", "api_key", "key", "authorization":
+			for _, v := range values {
+				if strings.Contains(strings.ToLower(v), "xyz_") {
+					return denied, http.StatusForbidden
+				}
+			}
+		case "mode", "skiptlsverification":
+			if strings.EqualFold(key, "skipTlsVerification") && len(values) == 1 && values[0] == "false" {
+				continue
+			}
+			if route != "" {
+				return denied, http.StatusUnprocessableEntity
+			}
+		}
+	}
+	if route != "" && r.Method == http.MethodPost {
+		return p.stateless(r, route)
+	}
+	return legacy, 0
+}
+
+func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	dest, status := p.route(r)
+	backend := "none"
+	route := stateless[r.URL.EscapedPath()]
+	if route == "" {
+		route = "other"
+		if dest == native && strings.HasPrefix(r.URL.Path, "/agents/") {
+			route = "mcp"
+		}
+	}
+	defer func() {
+		log.Printf("backend=%s route=%s status=%d ms=%d", backend, route, status, time.Since(started).Milliseconds())
+	}()
+	if dest == denied {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	target := p.legacy
+	backend = "firecrawl"
+	if dest != legacy {
+		target = p.xyz
+		backend = "xyzsearch"
+	}
+	relay := httputil.ReverseProxy{
+		Transport: upstream, ErrorLog: quiet, FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme, pr.Out.URL.Host = target.Scheme, target.Host
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+			if dest == legacy {
+				for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"} {
+					if v := pr.In.Header.Values(name); len(v) > 0 {
+						pr.Out.Header[name] = v
+					}
+				}
+				return
+			}
+			pr.Out.Header = make(http.Header)
+			pr.Out.Trailer = nil
+			if dest == translated {
+				pr.Out.Header.Set("Content-Type", "application/json")
+				pr.Out.Header.Set("Authorization", "Bearer "+p.token)
+				return
+			}
+			for _, name := range []string{"Authorization", "Content-Type", "Content-Encoding", "Accept", "Mcp-Session-Id", "Mcp-Protocol-Version", "Last-Event-Id", "Origin"} {
+				if v := pr.In.Header.Values(name); len(v) > 0 {
+					pr.Out.Header[name] = v
+				}
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Set(backendHeader, backend)
+			status = resp.StatusCode
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			status = http.StatusBadGateway
+			w.Header().Set(backendHeader, backend)
+			http.Error(w, "upstream unavailable", status)
+		},
+	}
+	relay.ServeHTTP(w, r)
+}

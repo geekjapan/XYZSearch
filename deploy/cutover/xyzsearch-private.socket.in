@@ -1,0 +1,14 @@
+[Unit]
+Description=XYZSearch via the Firecrawl host on Tailscale
+After=tailscaled.service
+Wants=tailscaled.service
+
+[Socket]
+ListenStream=@AZURE_IP@:18081
+BindToDevice=tailscale0
+FreeBind=yes
+IPAddressDeny=any
+IPAddressAllow=@EDGE_IP@/32
+
+[Install]
+WantedBy=sockets.target
