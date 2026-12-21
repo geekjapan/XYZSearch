@@ -57,7 +57,7 @@ class ScaleTests(unittest.TestCase):
                 row['notice'] = notice
         if notice and '/' not in notice:
             (folder / notice).write_text('required terms')
-        report = {}
+        report = {'notices_sha256': {notice: sha256(b'required terms').hexdigest()} if notice else {}}
         for name, data in [('pages', rows), ('manifest', records)]:
             path = folder / (name + '.jsonl')
             path.write_text(''.join(json.dumps(x) + '\n' for x in data))
@@ -145,6 +145,65 @@ class ScaleTests(unittest.TestCase):
         (bundle / 'rights' / 'guide.LICENSE').write_text('changed')
         with self.assertRaises(ValueError):
             check_credits(bundle, receipt)
+
+    def directory_notice(self):
+        self.bundle([page('two')])
+        folder = self.source / 'licenses' / 'project'
+        folder.mkdir(parents=True)
+        manifest = self.source / 'manifest.jsonl'
+        record = json.loads(manifest.read_text())
+        manifest.write_text(json.dumps(dict(record, license_dir='licenses/project')) + '\n')
+        report = self.source / 'report.json'
+        data = json.loads(report.read_text())
+        data.update(urls=1, manifest_sha256=sha256(manifest.read_bytes()).hexdigest())
+        for name in ['LICENSE', 'NOTICE']:
+            (folder / name).write_text(name)
+            data['notices_sha256']['licenses/project/' + name] = sha256(name.encode()).hexdigest()
+        report.write_text(json.dumps(data))
+        return folder
+
+    def test_source_inventory_rejects_missing_changed_and_extra_notices(self):
+        folder = self.directory_notice()
+        for problem in ['missing', 'changed', 'extra']:
+            with self.subTest(problem=problem):
+                path = folder / ('other-LICENSE' if problem == 'extra' else 'NOTICE')
+                if problem == 'missing':
+                    path.unlink()
+                else:
+                    path.write_text('not from that archive')
+                with self.assertRaises((ValueError, OSError)):
+                    self.build(2)
+                self.assertFalse(self.next.exists())
+                if problem == 'extra':
+                    path.unlink()
+                else:
+                    path.write_text('NOTICE')
+
+    def test_release_rejects_unlisted_rights_before_the_next_stage(self):
+        from scale_credits import check_credits, sha
+
+        self.directory_notice()
+        self.build(2)
+        digest = sha(self.next / 'report.json')
+        check_credits(self.next, digest)
+        extra = self.next / 'rights/licenses/project/other-LICENSE'
+        extra.write_text('unexpected')
+        with self.assertRaises(ValueError):
+            check_credits(self.next, digest)
+
+    def test_top_level_notices_need_a_source_checksum(self):
+        self.bundle([page('two')], notice='guide.LICENSE')
+        (self.source / 'guide.LICENSE').write_text('changed')
+        with self.assertRaises(ValueError):
+            self.build(2)
+        self.assertFalse(self.next.exists())
+        (self.source / 'guide.LICENSE').write_text('required terms')
+        report = self.source / 'report.json'
+        data = json.loads(report.read_text())
+        del data['notices_sha256']
+        report.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            self.build(2)
 
     def test_notices_cannot_escape_the_selected_public_inputs(self):
         outside = self.root / 'unapproved.LICENSE'

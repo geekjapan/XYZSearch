@@ -27,8 +27,7 @@ def records(path):
 def approved(folder):
     """The caller selects an archive builder's output, never anonymous URL lists."""
     report = json.loads((folder / 'report.json').read_text())
-    if 'notices_sha256' in report and 'selected' in report:
-        check_credits(folder, sha(folder / 'report.json'))
+    check_credits(folder, sha(folder / 'report.json'), source='selected' not in report)
     for name in ('pages', 'manifest'):
         if sha(folder / (name + '.jsonl')) != report[name + '_sha256']:
             raise ValueError(f'invalid {name} checksum')

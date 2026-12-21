@@ -407,6 +407,7 @@ def build(archive, evidence, target):
                                          changes='Plain text, markup and code blocks removed.')))
                 counts['accepted_en'] += 1
         report = dict(sources={'boost': counts}, urls=counts['accepted_en'], inputs=pins,
+                      notices_sha256={'LICENSE_1_0.txt': pins['license_sha256']},
                       aliases_sha256=digest(work / 'aliases.jsonl'),
                       pages_sha256=digest(work / 'pages.jsonl'),
                       manifest_sha256=digest(work / 'manifest.jsonl'))

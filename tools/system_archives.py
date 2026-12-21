@@ -376,7 +376,9 @@ def collect(root, target, pins):
             page, record = rows[url]
             pages.write(line(page))
             manifest.write(line(record))
-    return dict(sources=sources, urls=len(rows), inputs_sha256=hashes,
+    notices = {str(path.relative_to(target)): digest(path) for path in (target / 'licenses').rglob('*')
+               if path.is_file()}
+    return dict(sources=sources, urls=len(rows), inputs_sha256=hashes, notices_sha256=notices,
                 pages_sha256=digest(target / 'pages.jsonl'), manifest_sha256=digest(target / 'manifest.jsonl'))
 
 

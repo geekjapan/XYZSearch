@@ -203,7 +203,7 @@ def build(root, output):
                     pages.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n')
                     manifest.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + '\n')
                     counts[edition]['accepted_' + row['lang']] += 1
-        report = dict(urls=len(seen), sources=counts, inputs_sha256=INPUTS,
+        report = dict(urls=len(seen), sources=counts, inputs_sha256=INPUTS, notices_sha256={},
                       pages_sha256=digest(folder / 'pages.jsonl'),
                       manifest_sha256=digest(folder / 'manifest.jsonl'))
         (folder / 'report.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')

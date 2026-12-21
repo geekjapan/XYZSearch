@@ -169,7 +169,7 @@ def check90(server, token, reference, *, same=False):
     return report
 
 
-def latency(server, token, ranks, parallelism, *, done=None):
+def latency(server, token, ranks, parallelism, *, progress=None):
     def measure(case):
         keys, body, target = case
         start = monotonic()
@@ -185,13 +185,25 @@ def latency(server, token, ranks, parallelism, *, done=None):
         )
         return duration
 
-    start = monotonic()
     with ThreadPoolExecutor(parallelism) as pool:
-        times = list(pool.map(measure, gate.CASES * 3))
-        while done and not done():
-            require(monotonic() - start < 30, 'crawl stalled during search')
+        if progress is None:
+            return summarize(list(pool.map(measure, gate.CASES * 3)))
+
+        # Read progress only between completed sets of search requests.
+        # Worker startup and shutdown must never establish an overlap.
+        times = list(pool.map(measure, gate.CASES))
+        start = monotonic()
+        before = progress()
+        while True:
             times.extend(pool.map(measure, gate.CASES))
-    return summarize(times)
+            after = progress()
+            if after['batches'] >= before['batches'] + 2:
+                break
+            require(monotonic() - start < 30, 'crawl stalled during search')
+        times.extend(pool.map(measure, gate.CASES))
+    completed = check_progress(before, after)
+    # The first batch to finish might have started before the first sample.
+    return dict(summarize(times), completed_pages=completed, overlap_lower_bound=completed - 18)
 
 
 def during_revisit(binary, pages, work, server, token, ranks):
@@ -206,24 +218,13 @@ def during_revisit(binary, pages, work, server, token, ranks):
         while not progress.is_file():
             require(child.poll() is None and monotonic() - start < 15, 'crawl failed to start')
             sleep(0.02)
-        sample = {}
-        for n in (1, 5):
-            before = load(progress)
 
-            # A short parallel search can finish before one crawl batch does.
-            # Repeat entire 90-question sets until a full batch falls inside
-            # the interval. Include every request in the latency distribution.
-            def completed(start_batch=before['batches']):
-                require(child.poll() is None, 'revisit exited before search completed')
-                return load(progress)['batches'] >= start_batch + 2
+        def sample_progress():
+            require(child.poll() is None, 'revisit exited before search completed')
+            return load(progress)
 
-            result = latency(server, token, ranks, n, done=completed)
-            after = load(progress)
-            # The first completed batch may already have started when the
-            # window opened. Only later ones ran entirely within the window.
-            result['completed_pages'] = check_progress(before, after)
-            result['overlap_lower_bound'] = result['completed_pages'] - 18
-            sample[f'c{n}'] = result
+        before = sample_progress()
+        sample = {f'c{n}': latency(server, token, ranks, n, progress=sample_progress) for n in (1, 5)}
         (control / 'stop').touch(exist_ok=False)
         require(child.wait(timeout=12) == 0, 'concurrent crawl failed')
         sample['crawl'] = load(progress)

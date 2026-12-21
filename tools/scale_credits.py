@@ -89,38 +89,60 @@ class Credits:
         return dest
 
     def collect(self, folder, entry):
-        item = entry.copy()
-        source = item['source']
-        if source in SYSTEM:
-            item.setdefault('license_dir', f'licenses/{source}')
-        elif source == DOTNET:
-            item.setdefault('notice', 'LICENSE')
-            item.setdefault('third_party_notice', 'ThirdPartyNotices')
+        item = references(entry)
         for key in ('notice', 'license_dir', 'third_party_notice'):
             if key in item:
                 item[key] = self._copy(folder, item[key], key == 'license_dir')
         return item
 
 
-def check_credits(folder, expected):
+def references(entry):
+    item = entry.copy()
+    source = item['source']
+    if source in SYSTEM:
+        item.setdefault('license_dir', f'licenses/{source}')
+    elif source == DOTNET:
+        item.setdefault('notice', 'LICENSE')
+        item.setdefault('third_party_notice', 'ThirdPartyNotices')
+    return item
+
+
+def check_notices(folder, notices, source):
+    if not isinstance(notices, dict) or len(notices) > 1024:
+        raise ValueError('invalid notices')
+    # A directory is copied recursively when its first page is retained.
+    # A stale file list must not silently propagate new or replaced notices.
+    prefix = 'licenses' if source else 'rights'
+    root = folder / prefix
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise ValueError('invalid notice directory')
+    for file in root.rglob('*'):
+        if file.is_symlink() or (not file.is_dir() and file.relative_to(folder).as_posix() not in notices):
+            raise ValueError('unlisted notice')
+    for name, checksum in notices.items():
+        data = notice_bytes(regular(folder, name))
+        if (
+            not name.startswith(prefix + '/')
+            and (not source or '/' in name)
+            or hashlib.sha256(data).hexdigest() != checksum
+        ):
+            raise ValueError('notice checksum mismatch')
+
+
+def check_credits(folder, expected, *, source=False):
     if folder.is_symlink() or sha(folder / 'report.json') != expected:
         raise ValueError('unexpected selection report')
     report = json.loads((folder / 'report.json').read_bytes())
     if sha(folder / 'manifest.jsonl') != report['manifest_sha256']:
         raise ValueError('invalid manifest checksum')
-    notices = report['notices_sha256']
-    if not isinstance(notices, dict) or len(notices) > 1024:
-        raise ValueError('invalid notices')
-    for name, checksum in notices.items():
-        data = notice_bytes(regular(folder, name))
-        if not name.startswith('rights/') or hashlib.sha256(data).hexdigest() != checksum:
-            raise ValueError('notice checksum mismatch')
+    notices = report.get('notices_sha256')
+    check_notices(folder, notices, source)
     with (folder / 'manifest.jsonl').open('rb') as stream:
         count = 0
         while line := stream.readline((2 << 20) + 1):
             if len(line) > 2 << 20:
                 raise ValueError('oversize credit record')
-            item = json.loads(line)
+            item = references(json.loads(line))
             count += 1
             for key in ('notice', 'third_party_notice'):
                 if key in item and item[key] not in notices:
@@ -129,7 +151,8 @@ def check_credits(folder, expected):
                 name.startswith(item['license_dir'] + '/') for name in notices
             ):
                 raise ValueError('unresolved notice folder')
-    if count != report['selected']:
+    expected_count = report.get('urls', report.get('accepted', count)) if source else report['selected']
+    if count != expected_count:
         raise ValueError('incomplete attribution')
     return report
 
