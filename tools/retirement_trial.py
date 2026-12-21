@@ -8,6 +8,22 @@ import sys
 from retirement import parse_operation
 from test_mcp_interop import HttpClient, initialize_request, notification, parse_rpc_body, request
 
+PUBLIC_SDK_AND_SESSION_REQUESTS = Counter({
+    ('xyzsearch', 'scrape', 200, 'native'): 1,
+    ('xyzsearch', 'crawl', 200, 'native'): 2,
+    ('xyzsearch', 'batch', 200, 'native'): 2,
+    ('xyzsearch', 'browser', 200, 'native'): 1,
+    ('xyzsearch', 'interact', 200, 'native'): 1,
+    ('xyzsearch', 'interact_execute', 200, 'native'): 2,
+    ('xyzsearch', 'interact_execute', 422, 'native'): 2,
+    ('xyzsearch', 'interact_close', 200, 'native'): 1,
+    ('xyzsearch', 'interact_close', 422, 'native'): 1,
+    ('xyzsearch', 'browser_execute', 422, 'native'): 1,
+    ('xyzsearch', 'agent', 200, 'native'): 1,
+    ('xyzsearch', 'mcp', 200, 'native'): 7,
+    ('xyzsearch', 'mcp', 202, 'native'): 1,
+})
+
 
 def role_settings(settings, authority, index):
     import tomllib
@@ -91,6 +107,11 @@ def verify_operations(lines, expected, *, public=False):
         observed[backend, action, status, reason] += 1
         if backend == 'xyzsearch' and 200 <= status < 300:
             successes[action] += 1
-    if observed != expected and not (public and expected <= observed):
+    if public:
+        expected = expected + PUBLIC_SDK_AND_SESSION_REQUESTS
+        for action in ('crawl_status', 'batch_status'):
+            if observed.pop(('xyzsearch', action, 200, 'native'), 0) < 3:
+                raise ValueError('missing successful job status polls')
+    if observed != expected:
         raise ValueError('gateway operations differ from trial requests')
     return successes
