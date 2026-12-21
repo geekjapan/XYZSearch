@@ -199,3 +199,12 @@ fn measure_statistics() {
         times[23]
     );
 }
+
+#[test]
+fn footnotes_and_separate_lines_never_become_an_invented_number() {
+    let html = "<table><tr><th>People<th>Weight<th>List<tr><td>18<sup>2</sup><td>5<br>7<td><p>3</p><p>4</p></table>";
+    let items = read(html, json!({"format":"cells"})).unwrap();
+    for cell in items.data[1]["cells"].as_array().unwrap() {
+        assert!(cell["value"].is_null(), "{cell}");
+    }
+}
