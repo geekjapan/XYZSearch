@@ -206,7 +206,14 @@ func readValue(d *json.Decoder, scope string) (any, bool) {
 			case scope == "sources" || scope == "search" && strings.EqualFold(key, "sources"):
 				value, ok = readValue(d, "sources")
 			case scope != "scrapeOptions" && strings.EqualFold(key, "scrapeOptions"):
-				value, ok = readValue(d, "scrapeOptions")
+				// Rollout eligibility has always distinguished an options
+				// object from an unsupported scalar or list.
+				var raw json.RawMessage
+				ok = d.Decode(&raw) == nil
+				if ok && raw[0] == '{' {
+					options := readFields(raw, "scrapeOptions")
+					value, ok = options, options != nil
+				}
 			default:
 				ok = d.Decode(&value) == nil
 			}
@@ -218,15 +225,11 @@ func readValue(d *json.Decoder, scope string) (any, bool) {
 		token, err = d.Token()
 		return f, err == nil && token == json.Delim('}')
 	case json.Delim('['):
+		if scope != "sources" {
+			return nil, false
+		}
 		var items []any
 		for d.More() {
-			if scope != "sources" {
-				var ignored json.RawMessage
-				if d.Decode(&ignored) != nil {
-					return nil, false
-				}
-				continue
-			}
 			value, ok := readValue(d, scope)
 			if !ok {
 				return nil, false
