@@ -497,6 +497,23 @@ mod tests {
         let url = format!("http://example.com:{}/", addr.port());
         let worker = Router::new()
             .route(
+                "/",
+                get(|| async { axum::response::Html("<main>Ready</main>") }),
+            )
+            .route(
+                "/missing",
+                get(|| async {
+                    (
+                        axum::http::StatusCode::NOT_FOUND,
+                        [("retry-after", "header-canary")],
+                    )
+                }),
+            )
+            .route(
+                "/unsolicited",
+                get(|| async { axum::http::StatusCode::NOT_MODIFIED }),
+            )
+            .route(
                 "/robots.txt",
                 get(|| async { "User-agent: *\nDisallow: /blocked" }),
             )
@@ -548,6 +565,16 @@ mod tests {
             "button"
         );
         let actions = json!([{"type":"click","selector":"button"}]);
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_env_filter("rustxng::scrape=info")
+                .with_writer(log.reopen().unwrap())
+                .without_time()
+                .with_ansi(false)
+                .with_level(false)
+                .finish(),
+        );
         let page = call("interact", json!({"session_id":ID,"actions":actions}))
             .await
             .structured_content
@@ -572,6 +599,38 @@ mod tests {
         .unwrap();
         assert_eq!(waited["http"]["status_code"], 203);
         assert_eq!(waited["http"]["content_type"], "text/html; charset=utf-8");
+
+        let direct = call("scrape_page", json!({"url":url})).await;
+        assert_eq!(direct.structured_content.unwrap()["markdown"], "Ready");
+        for (args, error) in [
+            (
+                json!({"url":format!("{url}missing?secret=query-canary")}),
+                "the page answered 404 Not Found; the site asks to retry after header-canary [upstream]",
+            ),
+            (
+                json!({"url":"http://127.0.0.1/"}),
+                "only public http(s) pages can be read [ssrf]",
+            ),
+            (
+                json!({"url":format!("{url}unsolicited")}),
+                "the page answered not-modified without being asked for it [upstream]",
+            ),
+            (
+                json!({"url":format!("{url}blocked"),"actions":actions}),
+                "browser target disallowed by robots.txt",
+            ),
+        ] {
+            let reply = call("scrape_page", args).await;
+            assert_eq!(reply.is_error, Some(true));
+            assert_eq!(reply.content[0].as_text().unwrap().text, error);
+        }
+        assert_eq!(
+            std::fs::read_to_string(log.path()).unwrap(),
+            "rustxng::scrape: scrape failed category=\"upstream\" upstream_status=404\n\
+             rustxng::scrape: scrape failed category=\"ssrf\"\n\
+             rustxng::scrape: scrape failed category=\"upstream\"\n\
+             rustxng::scrape: scrape failed category=\"browser\"\n"
+        );
         assert_eq!(
             call("browser_close", json!({"session_id":ID}))
                 .await
