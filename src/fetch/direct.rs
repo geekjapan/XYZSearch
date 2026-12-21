@@ -112,10 +112,6 @@ const MAX_CONCURRENT: usize = 4;
 /// Time for connecting, redirects and the whole body.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_REDIRECTS: usize = 5;
-/// The longest a `Retry-After` is allowed to hold one fetch, whatever the
-/// server asked for — bounded below `FETCH_TIMEOUT` so the retry still
-/// leaves room for its own answer.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(6);
 /// How long a site's robots.txt is remembered.
 const ROBOTS_TTL: Duration = Duration::from_secs(3600);
 /// Robots policies are remembered per origin; the cache is capped so a
@@ -433,8 +429,7 @@ enum PageBody {
         html_media_type: Option<&'static str>,
         /// Lower-cased media type without parameters, for structured documents.
         media_type: String,
-        /// `X-Robots-Tag` response header values, joined; a crawler must see
-        /// them to honour a `nofollow` the markup never mentions.
+        /// The response restrictions applicable to the reader's product token.
         x_robots_tag: Option<String>,
         /// `Last-Modified` of the final response, for freshness callers.
         last_modified: Option<String>,
@@ -447,6 +442,7 @@ enum PageBody {
         body_bytes: usize,
     },
     Pdf {
+        x_robots_tag: Option<String>,
         bytes: Vec<u8>,
         url: reqwest::Url,
         last_modified: Option<String>,
@@ -456,6 +452,7 @@ enum PageBody {
     },
     /// A 304: no body, but the response may carry refreshed validators.
     NotModified {
+        x_robots_tag: Option<String>,
         url: reqwest::Url,
         last_modified: Option<String>,
         etag: Option<String>,
@@ -476,6 +473,7 @@ pub enum ServedBody {
         link_header: Option<String>,
     },
     Pdf {
+        x_robots_tag: Option<String>,
         http: Option<HttpMetadata>,
         bytes: Vec<u8>,
         last_modified: Option<String>,
@@ -484,6 +482,7 @@ pub enum ServedBody {
     /// The validators the caller sent still hold: a 304 carries no body,
     /// only (possibly refreshed) validators.
     NotModified {
+        x_robots_tag: Option<String>,
         last_modified: Option<String>,
         etag: Option<String>,
     },
@@ -606,6 +605,7 @@ fn served_page_from_body(body: &PageBody, fetched_at: String) -> Option<ServedPa
         }),
         PageBody::Pdf {
             bytes,
+            x_robots_tag,
             url,
             last_modified,
             etag,
@@ -617,7 +617,7 @@ fn served_page_from_body(body: &PageBody, fetched_at: String) -> Option<ServedPa
             media_type: "application/pdf".into(),
             final_url: url.to_string(),
             fetched_at,
-            x_robots_tag: None,
+            x_robots_tag: x_robots_tag.clone(),
             link_header: None,
             redirect_hops: 0,
         }),
@@ -646,6 +646,7 @@ fn page_body_from_served(page: &ServedPage, metadata: &CacheMetadata) -> PageBod
         },
         ServedPageBody::Pdf(bytes) => PageBody::Pdf {
             bytes: bytes.clone(),
+            x_robots_tag: page.x_robots_tag.clone(),
             url: reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs"),
             last_modified: page.last_modified.clone(),
             etag: page.etag.clone(),
@@ -781,6 +782,37 @@ type ExtractedCache = Arc<Mutex<ExtractedPages>>;
 /// robots.txt policies by site, with their expiry times.
 type RobotsCache = HashMap<String, (Instant, Arc<crate::robots::Robots>)>;
 
+#[derive(Clone)]
+pub(crate) struct FetchScope {
+    pub origin: url::Origin,
+    pub include: Vec<regex::Regex>,
+    pub exclude: Vec<regex::Regex>,
+}
+
+impl From<&reqwest::Url> for FetchScope {
+    fn from(origin: &reqwest::Url) -> Self {
+        Self {
+            origin: origin.origin(),
+            include: Vec::new(),
+            exclude: Vec::new(),
+        }
+    }
+}
+
+impl FetchScope {
+    pub(super) fn permits_path(&self, url: &reqwest::Url) -> bool {
+        if self.include.is_empty() && self.exclude.is_empty() {
+            return true;
+        }
+        crate::crawl::admitted_path(url, &self.include, &self.exclude)
+            && crate::crawl::normalize_url(url.as_str())
+                .and_then(|target| reqwest::Url::parse(&target).ok())
+                .is_some_and(|target| {
+                    crate::crawl::admitted_path(&target, &self.include, &self.exclude)
+                })
+    }
+}
+
 struct FetchValidators<'a> {
     conditional: &'a ConditionalHeaders,
     cache_key: Option<&'a str>,
@@ -814,6 +846,7 @@ pub struct PageReader {
     verify_tls: bool,
     /// robots.txt per origin (scheme, host and port), kept for at most an hour.
     robots: Arc<Mutex<RobotsCache>>,
+    pacing: Arc<super::pacing::Pacing>,
     /// Optional external backend, such as a provider API. `None` keeps the
     /// direct fetcher.
     source: Option<Arc<dyn crate::fetch::PageSource>>,
@@ -874,6 +907,7 @@ impl PageReader {
             page_cache: PageCache::default(),
             extracted: ExtractedCache::default(),
             robots: Arc::new(Mutex::new(HashMap::new())),
+            pacing: Arc::default(),
             source: None,
             renderer_fallback: crate::settings::PageRendererFallback::default(),
             max_body_bytes: MAX_BODY_BYTES,
@@ -1108,9 +1142,9 @@ impl PageReader {
         };
         let _permit = self.acquire_fetch_permit().await?;
         for hop in &chain {
-            if !is_fetchable(hop) || !self.robots_allow(hop).await {
+            if let Err(error) = self.check_robots(hop).await {
                 self.remove_extracted(key);
-                return Ok(None);
+                return Err(error);
             }
         }
         // Waiting for robots.txt may have outlived the entry.
@@ -1238,10 +1272,10 @@ impl PageReader {
             .map(|(body, final_url, _)| (body, final_url))
     }
 
-    async fn raw_resolved_with_origin(
+    pub(crate) async fn raw_resolved_with_origin(
         &self,
         url: &str,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope>,
         language: &AcceptLanguage,
     ) -> Result<(String, String, Option<String>), String> {
         match self
@@ -1285,7 +1319,7 @@ impl PageReader {
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
     ) -> Result<(ServedBody, String, u16), String> {
-        self.served_resolved_with_origin(url, Some(origin), language, conditional)
+        self.served_resolved_with_origin(url, Some(origin.into()), language, conditional)
             .await
             .map(|(body, url, hops, _)| (body, url, hops))
             .map_err(String::from)
@@ -1295,7 +1329,7 @@ impl PageReader {
     pub(crate) async fn served_resolved_with_origin(
         &self,
         url: &str,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
     ) -> Result<(ServedBody, String, u16, String), FetchError> {
@@ -1331,12 +1365,14 @@ impl PageReader {
             PageBody::Pdf {
                 bytes,
                 url,
+                x_robots_tag,
                 last_modified,
                 etag,
                 ..
             } => (
                 ServedBody::Pdf {
                     http,
+                    x_robots_tag,
                     bytes,
                     last_modified,
                     etag,
@@ -1345,11 +1381,13 @@ impl PageReader {
             ),
             PageBody::NotModified {
                 url,
+                x_robots_tag,
                 last_modified,
                 etag,
                 ..
             } => (
                 ServedBody::NotModified {
+                    x_robots_tag,
                     last_modified,
                     etag,
                 },
@@ -1362,7 +1400,7 @@ impl PageReader {
     async fn fetch_served(
         &self,
         url: &str,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
     ) -> Result<Fetched, FetchError> {
@@ -1383,7 +1421,7 @@ impl PageReader {
                 parsed.clone(),
                 language,
                 true,
-                origin,
+                origin.clone(),
                 conditional,
                 &mut permit,
             ),
@@ -1407,19 +1445,21 @@ impl PageReader {
         requested: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Option<String>, FetchError> {
         if let PageBody::Text {
             url,
             content,
             html_media_type: Some(media_type),
+            x_robots_tag,
             ..
         } = &mut fetched.body
             && !self.renderer_command.is_empty()
         {
             match super::render::render(
-                &self.client,
+                self,
+                origin.clone(),
                 &self.renderer_command,
                 RenderInput {
                     url: url.to_string(),
@@ -1433,8 +1473,28 @@ impl PageReader {
             .await
             {
                 Ok(super::render::Output::Blocked(issue)) => return Err(FetchError::Access(issue)),
-                Ok(super::render::Output::Html(rendered)) => {
-                    *content = super::check_html(url, rendered).await?;
+                Ok(super::render::Output::Html(rendered, mut directives)) => {
+                    let rendered = super::check_html(url, rendered).await?;
+                    if *content != rendered && !content.is_empty() {
+                        // A script can remove a robots meta tag before the snapshot.
+                        let source = std::mem::replace(content, rendered);
+                        let original = crate::content::run_parser(move || {
+                            crate::content::parse_html(&source).map(|html| {
+                                crate::crawl::meta_directives(&html, crate::crawl::WEB_AGENT)
+                            })
+                        })
+                        .await??;
+                        directives.merge(original);
+                    } else {
+                        *content = rendered;
+                    }
+                    if let Some(tags) = x_robots_tag.as_deref() {
+                        directives.merge(crate::crawl::header_directives(
+                            tags,
+                            crate::crawl::WEB_AGENT,
+                        ));
+                    }
+                    *x_robots_tag = directives.label();
                     if let Some(pending) = fetched.pending.take() {
                         fetched.generation =
                             self.store_page(&pending.key, pending.page, pending.metadata);
@@ -1484,7 +1544,7 @@ impl PageReader {
         if !is_fetchable(&parsed) {
             return None;
         }
-        self.fetch_robots(&parsed).await.crawl_delay()
+        self.fetch_robots(&parsed).await.ok()?.crawl_delay()
     }
 
     /// Check the navigation before handing it to the sandbox, which validates
@@ -1499,75 +1559,118 @@ impl PageReader {
         {
             return Err("browser requires a public HTTP(S) URL without credentials".into());
         }
-        if !self.robots_allow(&url).await {
-            return Err("browser target disallowed by robots.txt".into());
-        }
-        Ok(())
+        self.checked_policy(&url, "browser target disallowed by robots.txt")
+            .await
+            .map(|_| ())
     }
 
-    /// Whether the site's robots.txt lets us read this page.
-    ///
-    /// The same RFC 9309 rules as the crawler, with one difference: a robots.txt
-    /// that cannot be reached at all (network failure) does not block a page
-    /// the user asked for, because the page fetch would fail the same way.
-    async fn robots_allow(&self, url: &reqwest::Url) -> bool {
-        if url.host_str().is_none() {
-            return true;
+    async fn checked_policy(
+        &self,
+        url: &reqwest::Url,
+        denied: &str,
+    ) -> Result<Arc<crate::robots::Robots>, String> {
+        let policy = self.fetch_robots(url).await?;
+        let target = &url[url::Position::BeforePath..url::Position::AfterQuery];
+        if !policy.allowed(target) {
+            return Err(denied.into());
         }
-        let target = match url.query() {
-            Some(query) => format!("{}?{query}", url.path()),
-            None => url.path().to_string(),
-        };
-        self.fetch_robots(url).await.allowed(&target)
+        Ok(policy)
     }
 
-    async fn fetch_robots(&self, url: &reqwest::Url) -> Arc<crate::robots::Robots> {
+    async fn check_robots(&self, url: &reqwest::Url) -> Result<Arc<crate::robots::Robots>, String> {
+        self.checked_policy(
+            url,
+            "the site's robots.txt asks automated tools not to read this page",
+        )
+        .await
+    }
+
+    async fn prepare_request(&self, url: &reqwest::Url) -> Result<(), String> {
+        let policy = self.check_robots(url).await?;
+        self.pacing
+            .reserve(url, policy.crawl_delay().unwrap_or_default())
+            .await
+    }
+
+    pub(super) async fn rendering_resource(
+        &self,
+        url: reqwest::Url,
+        method: reqwest::Method,
+        language: &AcceptLanguage,
+    ) -> Result<reqwest::Response, String> {
+        self.prepare_request(&url).await?;
+        let response = language
+            .apply(self.page_client.request(method, url))
+            .send()
+            .await
+            .map_err(|error| {
+                format!(
+                    "rendering resource could not be fetched: {}",
+                    error.without_url()
+                )
+            })?;
+        self.pacing.retry_after(&response)?;
+        Ok(response)
+    }
+
+    pub(crate) async fn fetch_robots(
+        &self,
+        url: &reqwest::Url,
+    ) -> Result<Arc<crate::robots::Robots>, String> {
+        if self.proxy_blocked || !is_fetchable(url) {
+            return Err("only public http(s) pages can be read".into());
+        }
         let site = url.origin().ascii_serialization();
+        let _guard = self.page_cache.inflight(&format!("robots:{site}")).await;
         if let Ok(robots) = self.robots.lock()
             && let Some((expires, policy)) = robots.get(&site)
             && *expires > Instant::now()
         {
-            return Arc::clone(policy);
+            return Ok(Arc::clone(policy));
         }
-        let request = self
+        self.pacing.reserve(url, Duration::ZERO).await?;
+        let mut response = self
             .client
             .get(format!("{site}/robots.txt"))
-            .timeout(Duration::from_secs(5));
-        let Ok(mut response) = request.send().await else {
-            return Arc::new(crate::robots::Robots::allow_all());
-        };
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|_| "robots.txt is unavailable")?;
         let status = response.status().as_u16();
+        if let Some(delay) = self.pacing.retry_after(&response)? {
+            let seconds = delay
+                .as_secs()
+                .saturating_add(u64::from(delay.subsec_nanos() != 0));
+            return Err(format!(
+                "robots.txt is unavailable (HTTP {status}); the site asks to retry after {seconds}"
+            ));
+        }
         let cache = cache_policy(response.headers()).unwrap_or_default();
         let expires = Instant::now() + cache.max_age.unwrap_or(ROBOTS_TTL).min(ROBOTS_TTL);
-        let mut reusable = matches!(status, 200 | 204 | 404 | 410)
-            && !cache.prohibited
-            && !response
-                .headers()
-                .contains_key(reqwest::header::CONTENT_RANGE)
-            && !crate::network::url_has_credentials(response.url());
-        let mut body = Vec::new();
-        loop {
-            let chunk = match response.chunk().await {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => break,
-                Err(_) => {
-                    reusable = false;
-                    break;
-                }
-            };
-            let remaining = ROBOTS_MAX_BYTES - body.len();
-            if chunk.len() > remaining {
-                body.extend_from_slice(&chunk[..remaining]);
-                reusable = false;
-                break;
-            }
-            body.extend_from_slice(&chunk);
+        if response
+            .headers()
+            .contains_key(reqwest::header::CONTENT_RANGE)
+        {
+            return Err("robots.txt is unavailable (partial response)".into());
         }
+        let reusable = matches!(status, 200 | 204 | 404 | 410)
+            && !cache.prohibited
+            && !crate::network::url_has_credentials(response.url());
+        let body = if response.status().is_success() {
+            read_capped_body(&mut response, ROBOTS_MAX_BYTES)
+                .await
+                .map_err(|_| "robots.txt is unavailable (incomplete response)")?
+        } else {
+            Vec::new()
+        };
         let policy = Arc::new(crate::robots::Robots::from_response(
             status,
             &String::from_utf8_lossy(&body),
-            "rustxng",
+            crate::crawl::WEB_AGENT,
         ));
+        if policy.is_unreachable() {
+            return Err(format!("robots.txt is unavailable (HTTP {status})"));
+        }
         if reusable
             && expires > Instant::now()
             && let Ok(mut robots) = self.robots.lock()
@@ -1579,7 +1682,7 @@ impl PageReader {
                 robots.insert(site, (expires, Arc::clone(&policy)));
             }
         }
-        policy
+        Ok(policy)
     }
 
     /// Fetch through the isolated page cache. Caller-supplied conditional
@@ -1590,7 +1693,7 @@ impl PageReader {
         url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope>,
         conditional: &ConditionalHeaders,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, FetchError> {
@@ -1626,11 +1729,7 @@ impl PageReader {
         if let Some((page, metadata)) = self.page_cache.lookup(&key, true)
             && matches_request(&page)
         {
-            if !self.robots_allow(&url).await {
-                return Err(
-                    "the site's robots.txt asks automated tools not to read this page".into(),
-                );
-            }
+            self.check_robots(&url).await?;
             self.check_cached_body(&page, &metadata, markup)?;
             return Ok(Fetched {
                 body: page_body_from_served(&page, &metadata),
@@ -1676,6 +1775,7 @@ impl PageReader {
             )
             .await?;
         if let PageBody::NotModified {
+            x_robots_tag,
             last_modified,
             etag,
             cache_policy,
@@ -1685,6 +1785,9 @@ impl PageReader {
             let (page, mut metadata) =
                 stale.ok_or("the page answered not-modified without being asked for it")?;
             let mut page = (*page).clone();
+            if let Some(tags) = x_robots_tag {
+                page.x_robots_tag = (!tags.is_empty()).then_some(tags);
+            }
             page.last_modified = last_modified.or(page.last_modified);
             page.etag = etag.or(page.etag);
             page.fetched_at = fetched.fetched_at.clone();
@@ -1803,7 +1906,7 @@ impl PageReader {
         &'a self,
         mut url: reqwest::Url,
         language: &AcceptLanguage,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope>,
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Opened, FetchError> {
@@ -1833,14 +1936,15 @@ impl PageReader {
                     "the page could not be fetched: redirect to a non-public address".into(),
                 );
             }
-            if origin.is_some_and(|origin| origin.origin() != url.origin()) {
-                return Err("redirect left the crawl's origin".into());
+            if let Some(scope) = &origin {
+                if scope.origin != url.origin() {
+                    return Err("redirect left the crawl's origin".into());
+                }
+                if redirects > 0 && !scope.permits_path(&url) {
+                    return Err("the redirect left the permitted paths".into());
+                }
             }
-            if !self.robots_allow(&url).await {
-                return Err(
-                    "the site's robots.txt asks automated tools not to read this page".into(),
-                );
-            }
+            self.prepare_request(&url).await?;
             if chain.last() != Some(&url) {
                 chain.push(url.clone());
             }
@@ -1932,18 +2036,14 @@ impl PageReader {
                 probe = false;
                 continue;
             }
-            if !rate_retried
-                && matches!(received.status().as_u16(), 429 | 503)
-                && let Some(seconds) = received
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.trim().parse::<u64>().ok())
+            if let Some(delay) = self.pacing.retry_after(&received)?
+                && !rate_retried
+                && delay <= super::MAX_RETRY_AFTER
             {
                 rate_retried = true;
                 drop(received);
                 drop(permit.take());
-                tokio::time::sleep(Duration::from_secs(seconds).min(MAX_RETRY_AFTER)).await;
+                tokio::time::sleep(delay).await;
                 *permit = Some(self.acquire_fetch_permit().await?);
                 continue;
             }
@@ -2040,7 +2140,7 @@ impl PageReader {
         url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope>,
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, FetchError> {
@@ -2093,6 +2193,11 @@ impl PageReader {
                     .and_then(|value| value.to_str().ok().map(str::to_string))
             };
             return Ok(fetched(PageBody::NotModified {
+                x_robots_tag: response.headers().contains_key("x-robots-tag").then(|| {
+                    crate::crawl::response_directives(response.headers(), crate::crawl::WEB_AGENT)
+                        .label()
+                        .unwrap_or_default()
+                }),
                 url: response.url().clone(),
                 last_modified: take(reqwest::header::LAST_MODIFIED),
                 etag: take(reqwest::header::ETAG),
@@ -2136,15 +2241,8 @@ impl PageReader {
             "application/xhtml+xml" => Some("application/xhtml+xml"),
             _ => None,
         };
-        let x_robots_tag = {
-            let values: Vec<String> = response
-                .headers()
-                .get_all("x-robots-tag")
-                .iter()
-                .filter_map(|value| value.to_str().ok().map(str::to_string))
-                .collect();
-            (!values.is_empty()).then(|| values.join(", "))
-        };
+        let x_robots_tag =
+            crate::crawl::response_directives(response.headers(), crate::crawl::WEB_AGENT).label();
         let last_modified = response
             .headers()
             .get(reqwest::header::LAST_MODIFIED)
@@ -2169,6 +2267,7 @@ impl PageReader {
         let body_bytes = body.len();
         if body.starts_with(b"%PDF-") {
             Ok(fetched(PageBody::Pdf {
+                x_robots_tag,
                 bytes: body,
                 url: response.url().clone(),
                 last_modified,
@@ -2283,11 +2382,14 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         let cases = [
-            ("", true),
+            ("", false),
             ("503 Service Unavailable\r\n\r\n", false),
-            ("200 OK\r\nContent-Length: 100\r\n\r\nUser-agent: *\n", true),
+            (
+                "200 OK\r\nContent-Length: 100\r\n\r\nUser-agent: *\n",
+                false,
+            ),
             ("429 Too Many Requests\r\n\r\n", false),
-            ("206 Partial Content\r\n\r\nUser-agent: *\n", true),
+            ("206 Partial Content\r\n\r\nUser-agent: *\n", false),
             (
                 "200 OK\r\nCache-Control: private\r\n\r\nUser-agent: *\nDisallow: /",
                 false,

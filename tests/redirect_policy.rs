@@ -13,6 +13,11 @@ use rustxng::{
     settings::Settings,
     web::{AppState, router},
 };
+use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use tower::ServiceExt;
 
 async fn serve(app: Router) -> std::net::SocketAddr {
@@ -23,19 +28,38 @@ async fn serve(app: Router) -> std::net::SocketAddr {
 }
 
 fn app(overrides: &[(String, std::net::SocketAddr)]) -> Router {
+    indexed_app(overrides, "")
+}
+
+fn indexed_app(overrides: &[(String, std::net::SocketAddr)], index: &str) -> Router {
+    configured_app(overrides, index, vec![])
+}
+
+fn configured_app(
+    overrides: &[(String, std::net::SocketAddr)],
+    index: &str,
+    renderer: Vec<String>,
+) -> Router {
     let mut settings = Settings::defaults();
     settings.engines.clear();
     settings.search.wikipedia_index_path.clear();
-    settings.search.local_index_path.clear();
+    settings.search.local_index_path = index.into();
+    settings.mcp.auth_token = "mock-agent".into();
     settings.server.secret_key = "test".into();
     let mut searcher = Searcher::new(settings).unwrap();
     searcher.page_reader = PageReader::new(&searcher.settings.outgoing, overrides).unwrap();
+    if !renderer.is_empty() {
+        searcher.page_reader = searcher
+            .page_reader
+            .with_renderer(renderer, rustxng::settings::PageRendererFallback::None);
+    }
     router(AppState::new(searcher))
 }
 
 async fn get_response(app: Router, route: &str, url: &str) -> (StatusCode, serde_json::Value) {
     let encoded: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
-    let uri = format!("{route}?url={encoded}");
+    let separator = if route.contains('?') { '&' } else { '?' };
+    let uri = format!("{route}{separator}url={encoded}");
     let response = app
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
         .await
@@ -129,4 +153,481 @@ async fn crawl_rejects_foreign_redirect_before_fetching_destination() {
             .is_some_and(|error| error.contains("origin")),
         "{result}"
     );
+}
+
+#[tokio::test]
+async fn unreachable_robots_defers_page_until_policy_can_be_checked() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let page_hits = hits.clone();
+    let site = Router::new()
+        .route(
+            "/robots.txt",
+            get(|| async {
+                Body::from_stream(futures::stream::once(async {
+                    Err::<axum::body::Bytes, _>(std::io::Error::from(
+                        std::io::ErrorKind::ConnectionReset,
+                    ))
+                }))
+            }),
+        )
+        .route(
+            "/page",
+            get(move || {
+                page_hits.fetch_add(1, Ordering::Relaxed);
+                async { "page content" }
+            }),
+        );
+    let address = serve(site).await;
+    let page = format!("http://example.com:{}/page", address.port());
+    let app = app(&[("example.com".into(), address)]);
+    for route in ["/crawl", "/scrape"] {
+        let (status, result) = get_response(app.clone(), route, &page).await;
+        assert_eq!(hits.load(Ordering::Relaxed), 0, "{route}: {status}");
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{route}: {result}");
+        assert!(result["error"].as_str().unwrap().contains("robots.txt"));
+    }
+}
+
+async fn post(app: &Router, uri: &str, data: Value) -> Value {
+    let request = Request::post(uri)
+        .header(header::AUTHORIZATION, "Bearer mock-agent")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(data.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, StatusCode::OK, "{uri}: {value}");
+    value
+}
+
+async fn run_job(app: &Router, tool: &str, args: Value) -> Value {
+    let job = post(app, &format!("/api/v1/tools/{tool}"), args).await;
+    for _ in 0..200 {
+        let status = post(
+            app,
+            "/api/v1/tools/get_job_status",
+            json!({"job_id":job["job_id"]}),
+        )
+        .await;
+        if status["status"] != "running" && status["status"] != "queued" {
+            return status;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("job did not finish: {job}");
+}
+
+#[test]
+fn crawl_site_respects_snippet_changes_and_withdrawal_in_local_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("XYZ_ALLOW_FETCH", "1")
+        .env("XYZ_ALLOW_INDEX", "1")
+        .env("XYZ_TOOLS", "full")
+        .env("XYZ_JOB_DIR", dir.path())
+        .env("XYZ_TEST_ROBOTS", "1")
+        .args(["--ignored", "--exact", "robots_job_worker"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+#[ignore = "uses a private job directory in the parent test"]
+async fn robots_job_worker() {
+    assert!(std::env::var_os("XYZ_TEST_ROBOTS").is_some());
+    let root = std::path::PathBuf::from(std::env::var("XYZ_JOB_DIR").unwrap());
+    let index = root.join("index");
+    let index = index.to_str().unwrap();
+    let version = Arc::new(AtomicUsize::new(0));
+    let current = version.clone();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let child_hits = hits.clone();
+    let site = Router::new()
+        .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
+        .route("/page", get(move || {
+            let tag = ["all", "nosnippet", "none"][current.load(Ordering::SeqCst)];
+            async move {
+                ([("x-robots-tag", tag)], axum::response::Html(
+                  "<meta name=robots content=nofollow><title>Guide</title><article>documentkeyword is searchable.<a href='/child'>Next</a></article>"))
+            }
+        }))
+        .route("/child", get(move || {
+            child_hits.fetch_add(1, Ordering::SeqCst);
+            async { "child content" }
+        }));
+    let address = serve(site).await;
+    let overrides = [("example.com".into(), address)];
+    let page = format!("http://example.com:{}/page", address.port());
+    let folder = root.join("themes/guide");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("theme.json"),
+        json!({
+            "name":"guide","keywords":["documentkeyword"],"seeds":[page],
+            "max_pages":2,"max_depth":1,"per_host":2,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for stage in 0..3 {
+        version.store(stage, Ordering::SeqCst);
+        let status = run_job(
+            &indexed_app(&overrides, index),
+            "crawl_site",
+            json!({"url":page, "max_depth":1, "index":true}),
+        )
+        .await;
+        assert_eq!(status["status"], "completed", "{status}");
+        assert_eq!(status["processed"], 1);
+        assert_eq!(status["indexed"], usize::from(stage != 2));
+        let result = post(
+            &indexed_app(&overrides, index),
+            "/v2/search",
+            json!({"query":"documentkeyword", "mode":"local"}),
+        )
+        .await;
+        let web = &result["data"]["web"];
+        if stage == 2 {
+            assert_eq!(*web, json!([]));
+        } else {
+            assert_eq!(web[0]["url"], page, "{result}");
+            if stage == 0 {
+                assert!(
+                    web[0]["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains("documentkeyword")
+                );
+            } else {
+                assert_eq!(web[0]["description"], "");
+            }
+        }
+        let app = indexed_app(&overrides, index);
+        let theme = run_job(&app, "crawl_theme", json!({"name":"guide"})).await;
+        assert_eq!(theme["processed"], 1, "{theme}");
+        assert_eq!(theme["indexed"], status["indexed"]);
+        let found = post(
+            &app,
+            "/api/v1/tools/search_theme",
+            json!({
+                "name":"guide", "query":"documentkeyword"
+            }),
+        )
+        .await;
+        if stage == 2 {
+            assert_eq!(found["results"], json!([]));
+        } else {
+            assert_eq!(found["results"][0]["url"], page);
+            assert_eq!(found["results"][0]["snippet"], web[0]["description"]);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn exclusions_apply_before_every_redirect_request() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let blocked = hits.clone();
+    let site = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Html("<a href='/public'>start</a>") }),
+        )
+        .route(
+            "/public",
+            get(|| async { axum::response::Redirect::temporary("/secret") }),
+        )
+        .route(
+            "/secret",
+            get(move || {
+                blocked.fetch_add(1, Ordering::SeqCst);
+                async { axum::response::Redirect::temporary("/allowed") }
+            }),
+        )
+        .route("/allowed", get(|| async { "article" }));
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let seed = format!("http://example.com:{}/", address.port());
+    let (status, result) = get_response(app, "/crawl?depth=1&exclude_paths=secret", &seed).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "{result}");
+    assert_eq!(result["pages"][1]["status"], "error");
+}
+
+#[tokio::test]
+async fn nofollow_blocks_refresh_and_map_discovery_without_hiding_the_page() {
+    let page =
+        "<meta http-equiv=refresh content='0;url=/hidden'><p>Door</p><a href='/hidden'>hidden</a>";
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hidden = hits.clone();
+    let site = Router::new()
+        .route(
+            "/door",
+            get(
+                move || async move { ([("x-robots-tag", "nofollow")], axum::response::Html(page)) },
+            ),
+        )
+        .route(
+            "/anchor",
+            get(|| async {
+                axum::response::Html(
+                    "<a href='/visible'>yes</a><a href='/hidden' rel='nofollow'>no</a>",
+                )
+            }),
+        )
+        .route(
+            "/hidden",
+            get(move || {
+                hidden.fetch_add(1, Ordering::SeqCst);
+                async { "hidden page" }
+            }),
+        );
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let base = format!("http://example.com:{}", address.port());
+    let door = format!("{base}/door");
+    let (_, scrape) = get_response(app.clone(), "/scrape", &door).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert_eq!(scrape["url"], door);
+    assert_eq!(scrape["robots"], "nofollow");
+    let (_, map) = get_response(app.clone(), "/map", &door).await;
+    assert_eq!(map["urls"], json!([]));
+    let (_, map) = get_response(app, "/map", &format!("{base}/anchor")).await;
+    assert_eq!(map["urls"].as_array().unwrap().len(), 1);
+    assert_eq!(map["urls"][0]["url"], format!("{base}/visible"));
+}
+
+#[tokio::test]
+async fn revalidation_applies_new_robots_headers_to_the_cached_body() {
+    let site = Router::new().route(
+        "/doc",
+        get(|headers: axum::http::HeaderMap| async move {
+            if headers.contains_key(header::IF_NONE_MATCH) {
+                (
+                    StatusCode::NOT_MODIFIED,
+                    [("x-robots-tag", "none"), ("cache-control", "max-age=60")],
+                    "",
+                )
+            } else {
+                (
+                    StatusCode::OK,
+                    [("etag", "\"1\""), ("cache-control", "max-age=0")],
+                    "article",
+                )
+            }
+        }),
+    );
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let url = format!("http://example.com:{}/doc", address.port());
+    for label in [
+        Value::Null,
+        json!("noindex,nofollow"),
+        json!("noindex,nofollow"),
+    ] {
+        let (status, result) = get_response(app.clone(), "/scrape", &url).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["robots"], label, "{result}");
+    }
+}
+
+#[tokio::test]
+async fn excessive_retry_after_defers_the_host_without_a_shortened_retry() {
+    for status in [
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let records = hits.clone();
+        let site = Router::new()
+            .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /" }))
+            .fallback(get(move || {
+                records.fetch_add(1, Ordering::SeqCst);
+                async move { (status, [(header::RETRY_AFTER, "3600")], "wait") }
+            }));
+        let address = serve(site).await;
+        let app = app(&[("example.com".into(), address)]);
+        for path in ["first", "next"] {
+            let url = format!("http://example.com:{}/{path}", address.port());
+            let (code, result) = get_response(app.clone(), "/scrape", &url).await;
+            assert_eq!(code, StatusCode::BAD_GATEWAY, "{result}");
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "{status} {path}: {result}");
+            assert!(result["error"].as_str().unwrap().contains("retry after"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn crawl_delay_applies_to_redirects_and_to_the_single_allowed_retry() {
+    use std::time::{Duration, Instant};
+    let hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let records = hits.clone();
+    let site = Router::new()
+        .route(
+            "/robots.txt",
+            get(|| async { "User-agent: *\nCrawl-delay: 0.15" }),
+        )
+        .fallback(get(move |uri: axum::http::Uri| {
+            let mut log = records.lock().unwrap();
+            log.push((uri.path().to_owned(), Instant::now()));
+            async move {
+                if uri.path() == "/start" {
+                    (StatusCode::FOUND, [(header::LOCATION, "/limited")], "")
+                } else {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "0")],
+                        "slow",
+                    )
+                }
+            }
+        }));
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let page = format!("http://example.com:{}/start", address.port());
+    let (status, _) = get_response(app, "/scrape", &page).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let log = hits.lock().unwrap();
+    let paths: Vec<_> = log.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["/start", "/limited", "/limited"]);
+    let gaps: Vec<_> = log.windows(2).map(|pair| pair[1].1 - pair[0].1).collect();
+    eprintln!("example.com: {paths:?} gaps {gaps:?}");
+    assert!(gaps.iter().all(|gap| *gap >= Duration::from_millis(140)));
+}
+
+#[tokio::test]
+async fn a_changed_robots_file_blocks_cached_pages_and_redirects() {
+    for path in ["/article", "/start"] {
+        let deny = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let switched = deny.clone();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let calls = hits.clone();
+        let site = Router::new()
+            .route(
+                "/robots.txt",
+                get(move || {
+                    let body = if switched.load(Ordering::SeqCst) {
+                        "User-agent: *\nDisallow: /article"
+                    } else {
+                        "User-agent: *\nAllow: /"
+                    };
+                    async move { ([(header::CACHE_CONTROL, "no-store")], body) }
+                }),
+            )
+            .route(
+                "/start",
+                get(|| async { axum::response::Redirect::temporary("/article") }),
+            )
+            .route(
+                "/article",
+                get(move || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    async { "article content" }
+                }),
+            );
+        let address = serve(site).await;
+        let url = format!("http://example.com:{}{path}", address.port());
+        let reader =
+            PageReader::new(&Default::default(), &[("example.com".into(), address)]).unwrap();
+        assert_eq!(
+            &*reader.read(&url, 100).await.unwrap().text,
+            "article content"
+        );
+        deny.store(true, Ordering::SeqCst);
+        assert!(
+            reader
+                .read(&url, 100)
+                .await
+                .unwrap_err()
+                .contains("robots.txt")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+}
+
+fn mock_renderer() -> Vec<String> {
+    vec![
+        "python3".into(),
+        "-c".into(),
+        r#"
+import base64, json, sys, urllib.parse
+page = json.loads(input())
+path = urllib.parse.urlparse(page['url']).path
+if path != '/document':
+    target = urllib.parse.urljoin(page['url'], path[1:] + '.js')
+    print(json.dumps(dict(type='fetch', id=1, url=target, method='GET')), flush=True)
+    assert json.loads(input())['status'] == 200
+markup = b'<meta name="robots" content="nofollow"><main>Rendered text</main>'
+print(json.dumps(dict(type='html', body=base64.b64encode(markup).decode(),
+                      xRobotsTag=['unrelated-bot: none', 'nosnippet'])))
+"#
+        .into(),
+    ]
+}
+
+#[tokio::test]
+async fn rendering_cannot_discard_static_meta_or_navigation_response_directives() {
+    let site = Router::new().route(
+        "/document",
+        get(|| async { axum::response::Html("<meta name=robots content=noindex><p>Original</p>") }),
+    );
+    let address = serve(site).await;
+    let app = configured_app(&[("example.com".into(), address)], "", mock_renderer());
+    let url = format!("http://example.com:{}/document", address.port());
+    let (status, result) = get_response(app, "/scrape", &url).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(
+        result["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Rendered text")
+    );
+    assert_eq!(result["robots"], "noindex,nofollow,nosnippet");
+}
+
+#[tokio::test]
+async fn rendering_stops_before_disallowed_resources_redirects_and_excluded_paths() {
+    let hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = hits.clone();
+    let site = Router::new()
+        .route(
+            "/robots.txt",
+            get(|| async { "User-agent: *\nDisallow: /blocked.js" }),
+        )
+        .route(
+            "/jump.js",
+            get(|| async { axum::response::Redirect::temporary("/blocked.js") }),
+        )
+        .fallback(get(move |uri: axum::http::Uri| {
+            let path = uri.path().to_owned();
+            if path.ends_with(".js") {
+                observed.lock().unwrap().push(path);
+            }
+            async { axum::response::Html("<p>Static</p>") }
+        }));
+    let address = serve(site).await;
+    let app = configured_app(&[("example.com".into(), address)], "", mock_renderer());
+    for path in ["allowed", "blocked", "jump", "excluded"] {
+        let url = format!("http://example.com:{}/{path}", address.port());
+        let (status, result) =
+            get_response(app.clone(), "/crawl?exclude_paths=excluded%5C.js", &url).await;
+        assert_eq!(*hits.lock().unwrap(), ["/allowed.js"], "{path}");
+        assert_eq!(
+            status,
+            if path == "allowed" {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            },
+            "{result}"
+        );
+    }
 }

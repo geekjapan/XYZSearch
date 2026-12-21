@@ -130,7 +130,10 @@ async fn fixture() -> (Router, String) {
         "/doc.pdf",
         axum_get(|| async {
             (
-                [(header::CONTENT_TYPE, "application/pdf")],
+                [
+                    ("content-type", "application/pdf"),
+                    ("x-robots-tag", "noindex"),
+                ],
                 include_bytes!("fixtures/japanese.pdf").as_slice(),
             )
         }),
@@ -245,6 +248,7 @@ async fn a_pdf_leaf_returns_extracted_text_and_no_links() {
     let page = page_at(&json, "/doc.pdf");
     assert_eq!(page["status"], "ok", "{json}");
     assert_eq!(page["media_type"], "pdf", "{json}");
+    assert_eq!(page["robots"], "noindex", "{json}");
     let markdown = page["markdown"].as_str().unwrap();
     assert!(!markdown.is_empty(), "{json}");
     let chunk = page["chunks"][0]["text"].as_str().unwrap();

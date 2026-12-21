@@ -42,6 +42,9 @@ async fn javascript_pages_keep_guarded_fetches_limits_and_cached_text() {
                 if (1 &lt; 2) document.querySelector('main').textContent = '日本語のXHTML本文';
                 </script></body></html>"#,
         ) }))
+        .route("/navigate", get(|| async {
+            axum::response::Html("<main>Loading</main><script>location.replace('/canary')</script>")
+        }))
         .route("/private", get(move || async move { (
             [(header::CONTENT_TYPE, "text/html")],
             format!("<main>Loading</main><script src='http://{address}/canary'></script>"),
@@ -106,6 +109,7 @@ async fn javascript_pages_keep_guarded_fetches_limits_and_cached_text() {
         rustxng::settings::PageRendererFallback::None,
     );
     for (path, expected) in [
+        ("navigate", "document navigation"),
         ("private", "only public http(s) rendering resources"),
         ("redirected-resource", "redirected rendering resources"),
         ("large-resource", "decoded resource byte limit"),

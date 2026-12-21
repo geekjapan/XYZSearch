@@ -144,6 +144,8 @@ struct Document {
     url: String,
     title: String,
     html: String,
+    #[serde(default, rename = "xRobotsTag")]
+    x_robots_tag: Vec<String>,
     http: Option<crate::fetch::HttpMetadata>,
 }
 
@@ -228,6 +230,13 @@ fn control(
 }
 
 impl Document {
+    fn header_directives(&self) -> crate::crawl::Directives {
+        crate::crawl::header_fields(
+            self.x_robots_tag.iter().map(String::as_str),
+            crate::crawl::WEB_AGENT,
+        )
+    }
+
     fn snapshot(self) -> Snapshot {
         let document = scraper::Html::parse_document(&self.html);
         let base = crate::content::document_base(&document, &self.url);
@@ -443,9 +452,9 @@ impl McpServer {
                 crate::web::scrape_api::log_scrape_failure(kind, None);
             })?;
         let served = crate::fetch::ServedBody::Markup {
+            x_robots_tag: page.header_directives().label(),
             http: page.http,
             body: page.html,
-            x_robots_tag: None,
             last_modified: None,
             etag: None,
             link_header: None,
@@ -508,6 +517,10 @@ mod tests {
             assert_eq!(body["id"], ID);
         } else {
             assert_eq!(body["url"], url);
+            assert_eq!(
+                body["robotsPolicy"]["rules"],
+                json!([{"allow":false, "pattern":"/blocked"}])
+            );
         }
         if body["actions"][0]["milliseconds"] == 75 {
             return axum::Json(json!({
@@ -526,6 +539,7 @@ mod tests {
             "scrape" if body["actions"] == json!([{"type":"wait","milliseconds":50}]) => {
                 return axum::Json(json!({
                     "url":url,"title":"Waited","html":"<main>Ready</main>",
+                    "xRobotsTag":["another-bot: noindex", "nosnippet"],
                     "http":{"status_code":203,"content_type":"text/html; charset=utf-8"}
                 }));
             }
@@ -542,6 +556,23 @@ mod tests {
             "id":ID, "url":url, "title":"Sample",
             "html":format!("<title>Sample</title><main><button>Save</button><p>{text}</p><a href='/again'>Again</a></main>")
         }))
+    }
+
+    #[test]
+    fn automatic_browser_candidates_respect_page_and_link_nofollow() {
+        for (meta, tags, expected) in [
+            ("", json!([]), true),
+            ("<meta name=robots content=none>", json!([]), false),
+            ("", json!(["nofollow"]), false),
+        ] {
+            let document: Document = serde_json::from_value(json!({
+                "url":"https://example.org/", "title":"Article", "xRobotsTag": tags,
+                "html": format!("{meta}<a href='/article'>Article</a><a href='/skip' rel='nofollow'>Skip</a>"),
+            })).unwrap();
+            let page = document.snapshot();
+            assert_eq!(page.controls[0].same_origin_link, expected);
+            assert!(!page.controls[1].same_origin_link);
+        }
     }
 
     #[tokio::test]
@@ -667,6 +698,7 @@ mod tests {
         .await
         .structured_content
         .unwrap();
+        assert_eq!(waited["robots"], "nosnippet");
         assert_eq!(waited["http"]["status_code"], 203);
         assert_eq!(waited["http"]["content_type"], "text/html; charset=utf-8");
 

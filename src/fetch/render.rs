@@ -10,8 +10,8 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use super::AcceptLanguage;
 use super::direct::{MAX_BODY_BYTES, is_fetchable};
+use super::{AcceptLanguage, FetchScope, PageReader};
 use crate::network::{CappedReadError, read_capped_body};
 
 const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -105,6 +105,8 @@ enum Message {
     },
     Html {
         body: String,
+        #[serde(default, rename = "xRobotsTag")]
+        x_robots_tag: Vec<String>,
     },
     Blocked {
         status_code: u16,
@@ -210,17 +212,18 @@ impl RenderInput {
 }
 
 pub(super) enum Output {
-    Html(String),
+    Html(String, crate::crawl::Directives),
     Blocked(super::AccessIssue),
 }
 
 pub(super) async fn render(
-    client: &reqwest::Client,
+    reader: &PageReader,
+    scope: Option<FetchScope>,
     command: &[String],
     page: RenderInput,
     language: &AcceptLanguage,
 ) -> Result<Output, String> {
-    let client = client.clone();
+    let reader = reader.clone();
     let command = command.to_vec();
     let language = language.clone();
     let (cancel, mut cancelled) = tokio::sync::oneshot::channel::<()>();
@@ -230,7 +233,7 @@ pub(super) async fn render(
             permit = RENDERERS.acquire() => permit.map_err(|error| error.to_string())?,
             _ = &mut cancelled => return Err("page rendering cancelled".into()),
         };
-        run(client, command, page, language, &mut cancelled).await
+        run(reader, scope, command, page, language, &mut cancelled).await
     })
     .await
     .map_err(|error| format!("page renderer task failed: {error}"))?;
@@ -239,7 +242,8 @@ pub(super) async fn render(
 }
 
 async fn run(
-    client: reqwest::Client,
+    reader: PageReader,
+    scope: Option<FetchScope>,
     command: Vec<String>,
     page: RenderInput,
     language: AcceptLanguage,
@@ -287,7 +291,8 @@ async fn run(
                         return Err("page rendering exceeds 64 resource requests".into());
                     }
                     let (status, headers, body) =
-                        resource(&client, &url, &method, remaining, &language).await?;
+                        resource(&reader, scope.as_ref(), &url, &method, remaining, &language)
+                            .await?;
                     remaining -= body.len();
                     write_message(
                         &mut input,
@@ -296,7 +301,7 @@ async fn run(
                     )
                     .await?;
                 }
-                Message::Html { body } => {
+                Message::Html { body, x_robots_tag } => {
                     let bytes = STANDARD
                         .decode(body)
                         .map_err(|_| "invalid rendered HTML encoding")?;
@@ -308,7 +313,11 @@ async fn run(
                     }
                     let html =
                         String::from_utf8(bytes).map_err(|_| "rendered HTML is not UTF-8")?;
-                    break Output::Html(html);
+                    let directives = crate::crawl::header_fields(
+                        x_robots_tag.iter().map(String::as_str),
+                        crate::crawl::WEB_AGENT,
+                    );
+                    break Output::Html(html, directives);
                 }
                 Message::Blocked {
                     status_code,
@@ -377,14 +386,15 @@ async fn write_message(
 }
 
 async fn resource(
-    client: &reqwest::Client,
+    reader: &PageReader,
+    scope: Option<&FetchScope>,
     url: &str,
     method: &str,
     remaining: usize,
     language: &AcceptLanguage,
 ) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), String> {
     let url = reqwest::Url::parse(url).map_err(|_| "invalid rendered resource URL")?;
-    if !is_fetchable(&url) {
+    if !is_fetchable(&url) || !url.username().is_empty() || url.password().is_some() {
         return Err("only public http(s) rendering resources can be read".into());
     }
     let method = match method {
@@ -392,12 +402,13 @@ async fn resource(
         "HEAD" => reqwest::Method::HEAD,
         _ => return Err("page rendering only supports GET and HEAD resources".into()),
     };
-    let mut response = language
-        .apply(client.request(method, url.clone()))
-        .send()
-        .await
-        .map_err(|error| format!("rendering resource could not be fetched: {error}"))?;
-    if response.url() != &url {
+    if scope.is_some_and(|scope| scope.origin != url.origin() || !scope.permits_path(&url)) {
+        return Err("rendering resource left the permitted paths".into());
+    }
+    let mut response = reader
+        .rendering_resource(url.clone(), method, language)
+        .await?;
+    if response.status().is_redirection() || response.url() != &url {
         return Err("redirected rendering resources are not supported".into());
     }
     let status = response.status().as_u16();
@@ -639,7 +650,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let (client, _) = super::super::direct::public_client(
+        let reader = PageReader::new(
             &crate::settings::Outgoing::default(),
             &[("example.test".into(), address)],
         )
@@ -652,7 +663,7 @@ mod tests {
             ("HEAD", korean.clone()),
         ] {
             assert_eq!(
-                resource(&client, &url, method, 1024, &language)
+                resource(&reader, None, &url, method, 1024, &language)
                     .await
                     .unwrap()
                     .0,
@@ -661,7 +672,7 @@ mod tests {
         }
         for (url, method) in [(format!("http://{address}/resource"), "GET"), (url, "POST")] {
             assert!(
-                resource(&client, &url, method, 1024, &korean)
+                resource(&reader, None, &url, method, 1024, &korean)
                     .await
                     .is_err()
             );
