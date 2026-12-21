@@ -705,3 +705,7 @@ impl McpServer {
 
 #[cfg(test)]
 mod receipts;
+
+#[cfg(test)]
+#[path = "agent/comparison/tests.rs"]
+mod comparison_tests;
