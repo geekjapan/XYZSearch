@@ -32,6 +32,12 @@ test('offline comparison distinguishes the requested period, observations and fa
   assert.doesNotMatch(text, /sensitive|bogus/);
   assert.equal(await page.locator('textarea').inputValue(), '');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  report.count_scope = 'known_ids';
+  report.comparison.x.effective_start = null;
+  await page.locator('textarea').fill(JSON.stringify(report));
+  await page.getByRole('button', { name: '集計を表示' }).click();
+  assert.match(await page.locator('#period').innerText(), /既知ID/);
+  assert.doesNotMatch(await page.locator('#period').innerText(), /2026-/);
   await page.locator('textarea').fill('{}');
   await page.getByRole('button', { name: '集計を表示' }).click();
   assert.equal(await rows.count(), 0);
