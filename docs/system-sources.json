@@ -1,0 +1,81 @@
+{
+  "kubernetes": {
+    "revision": "a75067ecba304468473a3bf9fee10383b9961b0f",
+    "release": "v1.38",
+    "archive": "website.tar.gz",
+    "root": "website-a75067ecba304468473a3bf9fee10383b9961b0f",
+    "url": "https://codeload.github.com/kubernetes/website/tar.gz/a75067ecba304468473a3bf9fee10383b9961b0f",
+    "archive_sha256": "77255d77717f3d34bce35f39091f1c31f05237ee6e5a567fa26063453830aa0c",
+    "publication": {
+      "en.sitemap.xml": "https://kubernetes.io/en/sitemap.xml",
+      "ja.sitemap.xml": "https://kubernetes.io/ja/sitemap.xml"
+    },
+    "licenses": {
+      "CC-BY-4.0": "LICENSE"
+    },
+    "credit": "© 2026 The Kubernetes Authors",
+    "changes": "Plain text excerpts from documentation. Removed markup, templates, comments and code blocks."
+  },
+  "linux": {
+    "revision": "7.4",
+    "release": "7.4.0",
+    "archive": "linux-7.4.tar.xz",
+    "root": "linux-7.4",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz",
+    "archive_sha256": "59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6",
+    "publication": {
+      "objects.inv": "https://docs.kernel.org/objects.inv"
+    },
+    "licenses": {
+      "GPL-2.0-only": "LICENSES/preferred/GPL-2.0",
+      "GPL-2.0-or-later": "LICENSES/preferred/GPL-2.0",
+      "GFDL-1.1-no-invariants-or-later": "LICENSES/deprecated/GFDL-1.1",
+      "MIT": "LICENSES/preferred/MIT",
+      "BSD-2-Clause": "LICENSES/preferred/BSD-2-Clause",
+      "BSD-3-Clause": "LICENSES/preferred/BSD-3-Clause"
+    },
+    "credit": "Linux kernel documentation contributors",
+    "changes": "XYZSearch plain text excerpts, 2026-12-21. Removed reStructuredText markup, directives and code blocks."
+  },
+  "man-pages": {
+    "revision": "6.20",
+    "archive": "man-pages-6.20.tar.xz",
+    "root": "man-pages-6.20",
+    "url": "https://www.kernel.org/pub/linux/docs/man-pages/man-pages-6.20.tar.xz",
+    "archive_sha256": "180f0d16a2142dd9671760ac0afeadcc25e861f695eb420293e1206a87ca083f",
+    "publication": {
+      "man-index.html": "https://man7.org/linux/man-pages/dir_by_project.html"
+    },
+    "project": "man-pages",
+    "licenses": {
+      "Linux-man-pages-copyleft": "LICENSES/Linux-man-pages-copyleft.txt",
+      "GPL-1.0-or-later": "LICENSES/GPL-1.0-or-later.txt",
+      "GPL-2.0-only": "LICENSES/GPL-2.0-only.txt",
+      "GPL-2.0-or-later": "LICENSES/GPL-2.0-or-later.txt",
+      "GPL-3.0-or-later": "LICENSES/GPL-3.0-or-later.txt",
+      "MIT": "LICENSES/MIT.txt",
+      "BSD-2-Clause": "LICENSES/BSD-2-Clause.txt",
+      "BSD-3-Clause": "LICENSES/BSD-3-Clause.txt",
+      "BSD-4-Clause-UC": "LICENSES/BSD-4-Clause-UC.txt"
+    },
+    "credit": "Linux man-pages project authors",
+    "changes": "XYZSearch plain text excerpts, 2026-12-21. Removed roff formatting, includes, synopsis, tables and examples."
+  },
+  "systemd": {
+    "revision": "26efc005a5073b2ecaf8d364a8249d6365bb2a98",
+    "release": "v263-rc3",
+    "archive": "systemd.tar.gz",
+    "root": "systemd-26efc005a5073b2ecaf8d364a8249d6365bb2a98",
+    "url": "https://codeload.github.com/systemd/systemd/tar.gz/26efc005a5073b2ecaf8d364a8249d6365bb2a98",
+    "archive_sha256": "20713f0ce0986cbf6832ba646998c2f93c5eb18a8fed5ca0b1082a72bb31ab9c",
+    "publication": {
+      "man-index.html": "https://man7.org/linux/man-pages/dir_by_project.html"
+    },
+    "project": "systemd",
+    "licenses": {
+      "LGPL-2.1-or-later": "LICENSE.LGPL2.1"
+    },
+    "credit": "systemd contributors",
+    "changes": "XYZSearch plain text excerpts, 2026-12-21. Selected descriptions, options and headings. Skipped includes and code listings."
+  }
+}
