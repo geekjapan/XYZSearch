@@ -1572,6 +1572,47 @@ mod tests {
     }
 
     #[test]
+    fn explicit_codes_and_compounds_find_their_reference_in_long_questions() {
+        let (_dir, index) = temp_index();
+        for candidate in [
+            page(
+                "https://manual.example/protocol/781",
+                "781 Invalid Credentials",
+                "A client supplied the wrong credentials.",
+            ),
+            page(
+                "https://manual.example/protocol/721",
+                "781 example",
+                "Details of only a nearby code.",
+            ),
+            page(
+                "https://manual.example/ui/border-spacing",
+                "border-spacing property",
+                "Gaps between table cells.",
+            ),
+            page(
+                "https://manual.example/ui/border-radius",
+                "border-radius property",
+                "Spacing an unrelated object.",
+            ),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+        for (query, leaf) in [
+            ("How do I handle protocol 781 on a failed login?", "/781"),
+            (
+                "How does border-spacing control layout inside tables?",
+                "/border-spacing",
+            ),
+        ] {
+            let hits = index.search(query, 10).unwrap();
+            assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+            assert!(hits[0].url.ends_with(leaf));
+        }
+    }
+
+    #[test]
     fn reference_heading_beats_members_and_partial_matches_before_pagination() {
         let (_dir, index) = temp_index();
         let exact = "https://manual.example/lib/buffer.html";
