@@ -46,6 +46,9 @@ struct Summary {
     next_check: Option<i64>,
     status: Status,
     failed_urls: Vec<String>,
+    /// A fresh manual check is required before automatic checks can resume.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paused_urls: Vec<String>,
     pending_notifications: usize,
 }
 
@@ -251,6 +254,7 @@ impl McpServer {
                 next_check: (args.interval_seconds > 0).then(now),
                 status: Status::Created,
                 failed_urls: vec![],
+                paused_urls: vec![],
                 pending_notifications: 0,
             },
         };
@@ -343,24 +347,47 @@ impl Hook {
     }
 }
 
-async fn observe(reader: &crate::fetch::PageReader, url: &str) -> Result<Option<Snapshot>, String> {
+enum Observation {
+    Current(Option<Snapshot>),
+    Withdrawn,
+    Paused,
+}
+
+async fn observe(reader: &crate::fetch::PageReader, url: &str) -> Result<Observation, String> {
     let (page, _) = crate::web::crawl_api::job_page(reader, url, 0, vec![], &[]).await?;
+    let rules = page.directives();
+    if rules.noindex {
+        return Ok(Observation::Withdrawn);
+    }
+    if matches!(
+        page.error_kind,
+        Some(
+            "robots"
+                | "challenge"
+                | "access_denied"
+                | "login_required"
+                | "indeterminate"
+                | "rate_limited"
+        )
+    ) {
+        return Ok(Observation::Paused);
+    }
     if let Some(error) = page.error {
         if error.starts_with("the page answered 404") || error.starts_with("the page answered 410")
         {
-            return Ok(None);
+            return Ok(Observation::Current(None));
         }
         return Err(error);
     }
-    Ok(Some(Snapshot {
+    Ok(Observation::Current(Some(Snapshot {
         digest: page.digest.ok_or("missing digest")?,
         excerpt: page
             .markdown
             .unwrap_or_default()
             .chars()
-            .take(4000)
+            .take(rules.max_snippet.unwrap_or(4000).min(4000))
             .collect(),
-    }))
+    })))
 }
 
 impl Monitor {
@@ -450,12 +477,40 @@ impl McpServer {
             }
         }
         let delivery_failed = state.summary.pending_notifications > 0;
-        let reader = self.pages.isolated_cache();
+        let reader = self.pages.isolated_cache().explicit_read(None);
         let mut status = Status::Unchanged;
         state.summary.failed_urls.clear();
         for url in state.summary.urls.clone() {
-            match observe(&reader, &url).await {
-                Ok(snapshot) => match state.record(url, snapshot, at)? {
+            if scheduled && state.summary.paused_urls.contains(&url) {
+                continue;
+            }
+            let observation = observe(&reader, &url).await;
+            if observation.is_ok() {
+                state
+                    .summary
+                    .paused_urls
+                    .retain(|candidate| candidate != &url);
+            }
+            match observation {
+                Ok(Observation::Paused) => {
+                    state.summary.paused_urls.push(url.clone());
+                    state.summary.failed_urls.push(url);
+                }
+                Ok(Observation::Withdrawn) => {
+                    // Drop the schedule, any saved excerpt and pending events.
+                    // A later explicitly authorized monitor can start afresh.
+                    state.pages.remove(&url);
+                    state.changes.retain(|event| event.url != url);
+                    state.summary.pending_notifications =
+                        state.changes.iter().filter(|event| event.pending).count();
+                    state.summary.urls.retain(|candidate| candidate != &url);
+                    state.summary.failed_urls.push(url);
+                    if state.summary.urls.is_empty() {
+                        state.summary.next_check = None;
+                        state.summary.active = false;
+                    }
+                }
+                Ok(Observation::Current(snapshot)) => match state.record(url, snapshot, at)? {
                     Status::Changed => status = Status::Changed,
                     Status::Baseline if status == Status::Unchanged => status = Status::Baseline,
                     _ => {}
@@ -463,7 +518,10 @@ impl McpServer {
                 Err(_) => state.summary.failed_urls.push(url),
             }
         }
-        if !state.summary.failed_urls.is_empty() {
+        if state.summary.paused_urls.len() == state.summary.urls.len() {
+            state.summary.next_check = None;
+        }
+        if !state.summary.failed_urls.is_empty() || !state.summary.paused_urls.is_empty() {
             status = Status::Incomplete;
         }
         state.summary.status = status;

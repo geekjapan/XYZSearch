@@ -13,6 +13,9 @@ use scraper::{ElementRef, Html};
 
 mod chunker;
 mod document;
+mod sources;
+pub use sources::{SourceKind, SourceLink};
+pub(crate) use sources::{advertised_kind, feed_links, source_links, source_url};
 
 pub use chunker::{ChunkKind, ContentChunk, chunk_html, chunk_markdown};
 pub use document::{RenderedDocument, render_document};
@@ -3003,35 +3006,6 @@ pub(crate) fn page_modified(html: &Html) -> Option<String> {
     meta_property(html, "article:modified_time")
         .or_else(|| meta_property(html, "dateModified"))
         .or_else(|| meta_property(html, "og:updated_time"))
-}
-
-/// Syndication feeds the page advertises through
-/// `<link rel=alternate type="application/rss+xml|atom+xml|feed+json">`,
-/// resolved like links, deduplicated, at most 8.
-pub(crate) fn feed_links(html: &Html, base: Option<&url::Url>) -> Vec<String> {
-    let Ok(selector) = scraper::Selector::parse("link[rel]") else {
-        return Vec::new();
-    };
-    let mut seen = std::collections::BTreeSet::new();
-    html.select(&selector)
-        .filter(|element| {
-            element.value().attr("rel").is_some_and(|rel| {
-                rel.split_whitespace()
-                    .any(|token| token.eq_ignore_ascii_case("alternate"))
-            })
-        })
-        .filter(|element| {
-            element.value().attr("type").is_some_and(|kind| {
-                let kind = kind.trim();
-                kind.eq_ignore_ascii_case("application/rss+xml")
-                    || kind.eq_ignore_ascii_case("application/atom+xml")
-                    || kind.eq_ignore_ascii_case("application/feed+json")
-            })
-        })
-        .filter_map(|element| resolve_link(base, element.value().attr("href")?))
-        .filter(|url| seen.insert(url.clone()))
-        .take(8)
-        .collect()
 }
 
 /// `link[rel=alternate][hreflang]` language variants, keyed by the declared

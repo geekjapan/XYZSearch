@@ -703,10 +703,11 @@ pub fn crawlable_links_limited(document: &Html, base: &Url, limit: usize) -> Vec
     let mut seen = std::collections::BTreeSet::new();
     let mut links = Vec::new();
     for element in document.select(&selector) {
-        if element
-            .value()
-            .attr("rel")
-            .is_some_and(rel_forbids_following)
+        if crate::content::advertised_kind(element).is_some()
+            || element
+                .value()
+                .attr("rel")
+                .is_some_and(rel_forbids_following)
         {
             continue;
         }

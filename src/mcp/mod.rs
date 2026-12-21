@@ -44,6 +44,7 @@ pub mod jobs;
 mod media;
 pub mod monitor;
 mod recent;
+mod source;
 mod vectors;
 mod web_agent;
 

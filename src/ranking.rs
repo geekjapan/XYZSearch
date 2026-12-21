@@ -264,6 +264,7 @@ mod tests {
             canonical: None,
             image: None,
             feeds: None,
+            alternatives: Vec::new(),
             records: None,
         }
     }

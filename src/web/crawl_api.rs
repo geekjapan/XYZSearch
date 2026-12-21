@@ -208,6 +208,8 @@ pub struct CrawledPage {
     /// Syndication feeds the page advertises — scrape parity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feeds: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<crate::content::SourceLink>,
     /// Structured records when `include_records` was set — JSON-LD,
     /// tables and definition lists, capped at [`MAX_CRAWL_RECORDS`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -389,6 +391,7 @@ struct Dissected {
     canonical: Option<String>,
     image: Option<String>,
     feeds: Option<Vec<String>>,
+    alternatives: Vec<crate::content::SourceLink>,
     records: Vec<crate::extract::Record>,
 }
 
@@ -434,6 +437,7 @@ fn dissect(
     let modified = crate::content::page_modified(&document);
     let directives = crate::crawl::page_directives(&document, x_robots_tag);
     let robots = directives.label();
+    let alternatives = crate::content::source_links(&document, url, directives);
     // RFC 8288 `Link:` targets resolve against the request URI — the
     // served URL — never the page's declared `<base href>`.
     let (next, prev) = link_header
@@ -468,10 +472,8 @@ fn dissect(
             canonical: crate::content::canonical_url(&document, None),
             image: crate::content::lead_image(&document, None),
             records,
-            feeds: {
-                let feeds = crate::content::feed_links(&document, None);
-                (!feeds.is_empty()).then_some(feeds)
-            },
+            feeds: crate::content::feed_links(&alternatives),
+            alternatives,
         });
     };
     // The served URL sets the crawl boundary; the declared `<base href>`
@@ -518,9 +520,10 @@ fn dissect(
             .select(&scraper::Selector::parse("a[href]").unwrap())
             .take(crate::crawl::MAX_PAGE_LINKS)
         {
-            if a.value()
-                .attr("rel")
-                .is_some_and(crate::crawl::rel_forbids_following)
+            if crate::content::advertised_kind(a).is_some()
+                || a.value()
+                    .attr("rel")
+                    .is_some_and(crate::crawl::rel_forbids_following)
             {
                 continue;
             }
@@ -561,10 +564,8 @@ fn dissect(
         canonical: crate::content::canonical_url(&document, Some(&base)),
         image: crate::content::lead_image(&document, Some(&base)),
         records,
-        feeds: {
-            let feeds = crate::content::feed_links(&document, Some(&base));
-            (!feeds.is_empty()).then_some(feeds)
-        },
+        feeds: crate::content::feed_links(&alternatives),
+        alternatives,
     })
 }
 
@@ -716,6 +717,7 @@ async fn fetch_page(
             canonical: parts.canonical,
             image: parts.image,
             feeds: parts.feeds,
+            alternatives: parts.alternatives,
             records: bounds.include_records.then_some(parts.records),
         },
         followable: parts.followable,
@@ -1284,7 +1286,23 @@ pub(crate) async fn job_page(
         include_sitemap: false,
     };
     let result = fetch_page(reader, url, &boundary, depth, &bounds).await;
-    Ok((result.page, result.followable))
+    let mut page = result.page;
+    if page.directives().noindex {
+        // Jobs and monitors persist their results. Keep only the outcome
+        // needed to withdraw older records and explain the missing text.
+        // The link frontier is controlled separately by nofollow.
+        page = CrawledPage {
+            url: page.url,
+            depth: page.depth,
+            status: page.status,
+            robots: page.robots,
+            fetched_at: page.fetched_at,
+            redirects: page.redirects,
+            elapsed_ms: page.elapsed_ms,
+            ..CrawledPage::default()
+        };
+    }
+    Ok((page, result.followable))
 }
 
 #[cfg(test)]
