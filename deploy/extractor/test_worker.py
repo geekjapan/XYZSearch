@@ -137,6 +137,15 @@ class Extraction(unittest.TestCase):
                 self.assertEqual(row["valid"], expected is not None)
                 self.assertNotIn("model", answer)
 
+    def test_plain_and_generated_fields_ignore_nested_products_but_keep_independent_rows(self):
+        html = """<article data-sku='A'><h2>Tea</h2><article data-sku='B'>
+                  <h2>Other</h2><b class='price'>30</b></article></article>"""
+        for generate in (False, True):
+            for syntax, selector, field in [("css","article","b"),("xpath","//article",".//b")]:
+                result = self.extract(html=html, syntax=syntax, selector=selector,
+                                      fields={"price":field}, schema={}, generate=generate)
+                self.assertEqual([r["values"]["price"] for r in result["rows"]], [None, "30"])
+
     def test_recovery_never_crosses_an_embedded_product_identity(self):
         args = dict(syntax="css", selector="li", fields={"price": "b.sale"}, schema={})
         for before, changed in [
