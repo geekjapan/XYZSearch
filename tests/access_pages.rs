@@ -78,6 +78,16 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
                 )
             }),
         )
+        .route(
+            "/retry-challenge",
+            get(|| async {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [("cf-mitigated", "Challenge"), ("retry-after", "0")],
+                    Html("<p>blockedexample</p>"),
+                )
+            }),
+        )
         .route("/members", get(move || async move { html(LOGIN) }))
         .route(
             "/unclear",
@@ -200,7 +210,10 @@ async fn job_results(app: &Router, job: &Value) -> (Value, Value) {
 async fn raw_reads_and_extraction_do_not_publish_or_cache_confirmation_screens() {
     let root = tempfile::tempdir().unwrap();
     let Fixture {
-        app, base, reader, ..
+        app,
+        base,
+        reader,
+        hits,
     } = fixture(root.path(), false).await;
     let cache = reader.page_cache();
     let url = format!("{base}/check");
@@ -228,6 +241,14 @@ async fn raw_reads_and_extraction_do_not_publish_or_cache_confirmation_screens()
             .unwrap_err()
             .ends_with("[challenge]")
     );
+    let before = hits.load(Ordering::Relaxed);
+    let error = reader
+        .raw(&format!("{base}/retry-challenge"))
+        .await
+        .unwrap_err();
+    assert!(error.ends_with("[challenge]"), "{error}");
+    assert_eq!(hits.load(Ordering::Relaxed), before + 1);
+
     let good = format!("{base}/article");
     assert!(reader.raw(&good).await.unwrap().contains("captchaexample"));
     assert!(
