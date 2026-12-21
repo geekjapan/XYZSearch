@@ -92,6 +92,12 @@ async fn fixture(root: &Path) -> Site {
         .route("/check", get(|| async { Html("<title>Just a moment...</title><p>Verify you are human. blockedbody</p>") }))
         .route("/busy", get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")], "blockedbody") }))
         .route("/guide.md", get(|| async { "# Live source with `borrow<T>()`" }))
+        .route("/mixed", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")],
+            "# Published note\n\nVisible words.\n<script type='application/json'>{\"settings\":\"privatecanary\"}</script>\n<span hidden>hiddenvalue</span>"
+        ) }))
+        .route("/sample", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")],
+            "# Code\n\n```html\n<script>example()</script>\n```"
+        ) }))
         .route("/copy", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")], "# authorizedcopy") }))
         .route("/bounce", get(|| async { Redirect::temporary("/check") }))
         .route("/published", get(|| async { Redirect::temporary("/copy") }))
@@ -629,6 +635,28 @@ async fn check_reader_provenance(site: &Site) {
         assert!(doc["retrieved_at"].is_string());
         if path == "to-private" {
             assert_eq!(doc["restrictions"], "noindex");
+        }
+    }
+    for (path, source, expected) in [
+        ("mixed", "html", "Visible words."),
+        ("sample", "markdown", "<script>example()</script>"),
+    ] {
+        let url = format!("{base}/{path}");
+        for (tool, args, field) in [
+            ("read_page", json!({"url":url}), "text"),
+            ("resolve_source", json!({"input":url}), "text"),
+            (
+                "scrape_page",
+                json!({"url":url,"formats":"markdown,records,chunks"}),
+                "markdown",
+            ),
+        ] {
+            let doc = site.tool("direct", tool, args).await;
+            let text = doc[field].as_str().unwrap();
+            assert!(text.contains(expected), "{tool} {path}");
+            assert!(!doc.to_string().contains("privatecanary"), "{tool} {path}");
+            assert!(!doc.to_string().contains("hiddenvalue"), "{tool} {path}");
+            assert_eq!(doc["body_source"], source, "{tool} {path}");
         }
     }
     let cached = format!("{base}/guide.md");
