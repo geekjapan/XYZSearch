@@ -326,3 +326,127 @@ fn uses_the_shortest_permission_and_removes_expired_archives_without_fetching() 
     );
     assert_eq!(success(run(root, "prune", &[], &Value::Null))["deleted"], 0);
 }
+
+fn unpack(data: &[u8]) -> String {
+    use std::io::Read;
+    let mut raw = String::new();
+    flate2::read::MultiGzDecoder::new(data)
+        .read_to_string(&mut raw)
+        .unwrap();
+    raw
+}
+fn compress(raw: &[u8]) -> Vec<u8> {
+    let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    writer.write_all(raw).unwrap();
+    writer.finish().unwrap()
+}
+
+#[test]
+fn rejects_damaged_containers_and_unknown_framing_before_reporting_any_difference() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let result = success(record(root, json!([response()])));
+    let id = result["id"].as_str().unwrap();
+    let file = only_file(root);
+    let data = fs::read(&file).unwrap();
+    let raw = unpack(&data);
+    assert!(raw.starts_with("WARC/1.1\r\nWARC-Type: metadata\r\n"));
+    assert!(raw.contains("WARC-Type: response\r\n"));
+    assert!(raw.contains("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"));
+    assert!(raw.contains("WARC-Payload-Digest: sha256:"));
+    assert!(!raw.contains("NOT-PERSISTED"));
+    assert!(!raw.contains("x-ignored"));
+    let damaged = compress(raw.replace("Quartz", "Qwerty").as_bytes());
+    fs::write(&file, &damaged).unwrap();
+    let assert_refused = |key: &str| {
+        let out = run(root, "replay", &[key, "text-v1", "Quartz"], &Value::Null);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("WARC"));
+    };
+    assert_refused(id);
+    // Even when a new outer checksum is supplied the inner records must
+    // still be well formed and agree with the permission manifest.
+    let forged = |bytes: &[u8]| {
+        let key = format!(
+            "{}-{}",
+            id.split_once('-').unwrap().0,
+            &rustxng::crawl::body_digest(bytes)[7..]
+        );
+        let path = root.join("vault").join(format!("xyz-warc-{key}.warc.gz"));
+        fs::File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+        assert_refused(&key);
+    };
+    forged(&damaged);
+    forged(&data[..data.len() - 5]);
+    forged(&compress(
+        raw.replace("WARC-Type: response", "WARC-Type: request")
+            .as_bytes(),
+    ));
+    forged(&compress(
+        raw.replace("Content-Length: ", "Content-Length: 18446744073709551615")
+            .as_bytes(),
+    ));
+    forged(&compress(format!("{raw}{raw}").as_bytes()));
+    forged(&compress(&vec![0; 2 * 1024 * 1024 + 1]));
+    forged(&vec![0; 2 * 1024 * 1024 + 1]);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[test]
+fn refuses_expired_incomplete_oversized_or_unlicensed_inputs() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let docs = |count: usize, bytes: usize| {
+        Value::Array(
+            (0..count)
+                .map(|i| {
+                    let mut source = response();
+                    source["url"] = json!(format!("https://example.org/{i}"));
+                    source["body"] = json!("x".repeat(bytes));
+                    source
+                })
+                .collect(),
+        )
+    };
+    for rows in [
+        docs(0, 0),
+        docs(9, 80),
+        docs(1, 256 * 1024 + 1),
+        docs(5, 220 * 1024),
+        docs(1, 2 * 1024 * 1024),
+        json!([response(), response()]),
+    ] {
+        assert!(!record(root, rows).status.success());
+    }
+    for (field, value) in [
+        ("rights", json!("uncertain")),
+        (
+            "retain_until",
+            json!((Utc::now() - Duration::seconds(10)).to_rfc3339()),
+        ),
+        (
+            "retain_until",
+            json!((Utc::now() + Duration::days(31)).to_rfc3339()),
+        ),
+        (
+            "fetched_at",
+            json!((Utc::now() + Duration::hours(1)).to_rfc3339()),
+        ),
+        ("body", json!("")),
+        ("unknown", json!(42)),
+    ] {
+        let mut source = response();
+        source[field] = value;
+        assert!(!record(root, json!([source])).status.success());
+    }
+    assert!(!root.join("vault").exists());
+}
