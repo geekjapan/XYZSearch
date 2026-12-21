@@ -28,7 +28,7 @@ class Standby(unittest.TestCase):
         self.config.chmod(0o600)
         self.bin = Path(BIN).with_name('xyzsearch')
         self.origin = 'http://127.0.0.1:38080'
-        self.common = ['--indexer', BIN, '--binary', str(self.bin)]
+        self.common = ['--indexer', BIN]
         candidate = self.root / 'candidate'
         candidate.mkdir()
         (candidate / 'sources.json').write_text('{"schema":1,"scopes":{}}')
@@ -43,13 +43,13 @@ class Standby(unittest.TestCase):
     def export(self, code=200):
         with patch.object(index_release, 'wait_ready'), patch.object(replica, 'request',
                 return_value=(code, dict(success=code == 200, fallbackUsed=False))):
-            return replica.execute(['export', *self.common, '--source', str(self.primary),
+            self.digest = replica.execute(['export', *self.common, '--source', str(self.primary),
                 '--settings', str(self.config), '--reader', 'reader', '--origin', self.origin,
-                '--bundle', str(self.bundle)])
+                '--bundle', str(self.bundle)])['grants_sha256']
 
     def sync(self):
         return replica.execute(['sync', *self.common, '--target', str(self.private),
-                                '--bundle', str(self.bundle)])
+                                '--bundle', str(self.bundle), '--expect', self.digest])
 
     def test_separate_credentials_and_corrupt_or_stale_sync(self):
         self.export()
@@ -68,12 +68,33 @@ class Standby(unittest.TestCase):
         grant.write_text(json.dumps(dict(data, verified_at=int(time.time()) - 86401)))
         with self.assertRaises(ValueError):
             self.sync()
-        grant.write_text(json.dumps(data))
+        original_digest = self.digest
+        self.digest = index_release.sha(grant)
+        with self.assertRaises(ValueError):
+            self.sync()
+        grant.write_text(json.dumps(data, sort_keys=True))
+        self.digest = original_digest
         next(self.bundle.rglob('sources.json')).write_text('{}')
         with self.assertRaises(ValueError):
             self.sync()
         self.assertEqual(grants.read_bytes(), original)
         self.assertEqual(index_release.references(self.private / 'store'), (self.stamp, None))
+
+    def test_rejects_linked_grants_and_roots(self):
+        self.export()
+        actual = self.bundle / 'grants.json'
+        hidden = self.root / 'redirect'
+        actual.rename(hidden)
+        actual.symlink_to(hidden)
+        with self.assertRaises(ValueError):
+            self.sync()
+        actual.unlink()
+        hidden.rename(actual)
+        self.bundle.rename(hidden)
+        self.bundle.symlink_to(hidden)
+        with self.assertRaises(ValueError):
+            self.sync()
+        self.assertFalse((self.private / 'grants.json').exists())
 
     def test_unverified_or_unnamed_reader_cannot_be_exported(self):
         with self.assertRaises(ValueError):
