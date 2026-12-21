@@ -170,13 +170,13 @@ func (f fields) validate(route string) (reason routeReason, scope string) {
 	return f.mismatch(scrape, sdk), route
 }
 
-func readFields(raw []byte, search bool) fields {
+func readFields(raw []byte, route string) fields {
 	if !json.Valid(raw) {
 		return nil
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
-	value, ok := readValue(d, search, true)
+	value, ok := readValue(d, route)
 	if !ok {
 		return nil
 	}
@@ -184,7 +184,10 @@ func readFields(raw []byte, search bool) fields {
 	return f
 }
 
-func readValue(d *json.Decoder, search, root bool) (any, bool) {
+// Reject duplicate keys in the request, its scrapeOptions object and the
+// entire search sources tree, including escaped copies. Other values stay
+// opaque so unsupported legacy options keep their original routing.
+func readValue(d *json.Decoder, scope string) (any, bool) {
 	token, err := d.Token()
 	if err != nil {
 		return nil, false
@@ -199,13 +202,15 @@ func readValue(d *json.Decoder, search, root bool) (any, bool) {
 				return nil, false
 			}
 			var value any
-			sources := search && (!root || strings.EqualFold(key, "sources"))
-			if sources || root && strings.EqualFold(key, "scrapeOptions") {
-				value, ok = readValue(d, sources, false)
-				if !ok {
-					return nil, false
-				}
-			} else if d.Decode(&value) != nil {
+			switch {
+			case scope == "sources" || scope == "search" && strings.EqualFold(key, "sources"):
+				value, ok = readValue(d, "sources")
+			case scope != "scrapeOptions" && strings.EqualFold(key, "scrapeOptions"):
+				value, ok = readValue(d, "scrapeOptions")
+			default:
+				ok = d.Decode(&value) == nil
+			}
+			if !ok {
 				return nil, false
 			}
 			f[key] = value
@@ -215,7 +220,14 @@ func readValue(d *json.Decoder, search, root bool) (any, bool) {
 	case json.Delim('['):
 		var items []any
 		for d.More() {
-			value, ok := readValue(d, search, false)
+			if scope != "sources" {
+				var ignored json.RawMessage
+				if d.Decode(&ignored) != nil {
+					return nil, false
+				}
+				continue
+			}
+			value, ok := readValue(d, scope)
 			if !ok {
 				return nil, false
 			}
@@ -289,7 +301,7 @@ func (p *proxy) stateless(r *http.Request, route string) decision {
 		return block(http.StatusRequestEntityTooLarge)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	f := readFields(body, route == "search")
+	f := readFields(body, route)
 	if f == nil || !utf8.Valid(body) {
 		return block(http.StatusBadRequest)
 	}

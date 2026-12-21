@@ -130,7 +130,7 @@ func (s standbyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	req = req.Clone(req.Context())
 	req.Body = io.NopCloser(bytes.NewReader(body))
-	f := readFields(body, true)
+	f := readFields(body, "search")
 	if f == nil || !utf8.Valid(body) || !oneOf("local", "local_only")(f["mode"]) ||
 		!f.webOnly() || f["scrapeOptions"] != nil || f.unsupported("search") != "" {
 		return upstream.RoundTrip(req)

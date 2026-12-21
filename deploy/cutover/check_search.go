@@ -23,7 +23,7 @@ func checkSearch(in io.Reader) searchReport {
 	if err != nil || len(body) > maxTranslated || !utf8.Valid(body) {
 		return invalid
 	}
-	f := readFields(body, true)
+	f := readFields(body, "search")
 	if f == nil {
 		return invalid
 	}
