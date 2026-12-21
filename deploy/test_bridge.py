@@ -122,6 +122,15 @@ class Bridge(unittest.TestCase):
         self.assertEqual(json.loads(output.splitlines()[0])["type"], "navigate")
         self.assertEqual(self.server.request_data[2].get("robotsPolicy"), policy)
 
+    def test_capture_keeps_visibility_separate_from_html(self):
+        self.renderer()
+        layout = "+html:2,+body:1,-main:0"
+        html = "<main>Example</main>"
+        self.server.snapshot = {"url": "https://example.org/", "html": html,
+                                "statusCode": 200, "layout": layout}
+        self.assertEqual(self.render(None, capture=True), html)
+        self.assertEqual(self.message.get("layout"), layout)
+
     def test_capture_preserves_each_robots_header_for_the_reader(self):
         self.renderer()
         tags = ["unrelated: none", "nosnippet"]

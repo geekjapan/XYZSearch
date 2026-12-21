@@ -627,6 +627,22 @@ mod tests {
     }
 
     #[test]
+    fn visibility_applies_layout_to_browser_facts_and_controls_at_the_original_positions() {
+        let document: Document = serde_json::from_value(json!({
+            "url":"https://example.org/", "title":"Article",
+            "html":"<main><p>maskedexample</p><button>maskedexample</button><button>Next</button><p>Here</p></main>",
+            "layout":"+html:2,+body:1,+main:4,-p:0,-button:0,+button:0,+p:0",
+        })).unwrap();
+        let page = document.snapshot();
+        assert_eq!(page.controls.len(), 1);
+        assert_eq!(page.controls[0].label, "Next");
+        assert!(page.controls[0].selector.ends_with(":nth-child(3)"));
+        assert!(!page.markdown.contains("maskedexample"));
+        assert_eq!(page.facts.len(), 1);
+        assert_eq!(page.facts[0].text, "Here");
+    }
+
+    #[test]
     fn automatic_browser_candidates_respect_page_and_link_nofollow() {
         for (meta, tags, expected) in [
             ("", json!([]), true),

@@ -84,6 +84,15 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route("/article", get(move || async move { html(ARTICLE) }))
         .route("/visibility", get(|| async { Html(VISIBILITY) }))
+        .route("/layout", get(|| async { Html(
+            r#"<style>.secret{display:none}.review{display:block!important}.away{position:absolute;left:-3500px}</style>
+            <main><p class="secret">maskedexample css</p>
+            <p style="display:none" class="review">Visible after CSS</p>
+            <div class="away"><p>maskedexample position</p></div>
+            <p style="margin-top:2200px">Below the fold</p>
+            <p>Visible 日本語 👩‍💻</p>
+            <script>document.querySelector('.secret').textContent += ' dynamic';</script></main>"#
+        ) }))
         .route("/check", get(move || async move { html(CHECK) }))
         .route(
             "/markdown",
@@ -620,4 +629,45 @@ async fn visibility_keeps_the_served_body_separate_from_all_readable_outputs() {
     assert!(page["records"].to_string().contains("borrow"));
     assert!(!page.to_string().contains("maskedexample"));
     assert_eq!(page["visibility"], "html_only");
+}
+
+#[tokio::test]
+#[ignore = "requires tools/page-renderer's Firefox installation"]
+async fn visibility_uses_computed_styles_without_rewriting_a_rendered_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        app,
+        base,
+        hits,
+        reader,
+    } = fixture(root.path(), true).await;
+    let url = format!("{base}/layout");
+    let (status, mut page) = get_json(
+        &app,
+        &format!("/scrape?url={url}&formats=markdown,chunks,records,raw&include_fingerprint=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let raw = page["raw"].take();
+    let html = raw.as_str().unwrap();
+    assert!(html.contains("maskedexample css dynamic"));
+    assert!(!html.contains(" hidden"));
+    assert_eq!(page["digest"], rustxng::crawl::body_digest(html.as_bytes()));
+    assert!(!page.to_string().contains("maskedexample"));
+    assert_eq!(page["visibility"], "computed_styles");
+    let read = reader.read(&url, 4096).await.unwrap();
+    let (status, crawl) = get_json(&app, &format!("/crawl?url={url}&max_pages=1")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(crawl["pages"][0]["visibility"], "computed_styles");
+    for text in [
+        &*read.text,
+        page["markdown"].as_str().unwrap(),
+        crawl["pages"][0]["markdown"].as_str().unwrap(),
+    ] {
+        assert!(text.contains("Below the fold"));
+        assert!(text.contains("Visible after CSS"));
+        assert!(text.contains("Visible 日本語 👩‍💻"));
+        assert!(!text.contains("maskedexample"));
+    }
+    assert_eq!(hits.load(Ordering::Relaxed), 3);
 }
