@@ -13,6 +13,11 @@ use rustxng::{
     settings::Settings,
     web::{AppState, router},
 };
+use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use tower::ServiceExt;
 
 async fn serve(app: Router) -> std::net::SocketAddr {
@@ -23,10 +28,15 @@ async fn serve(app: Router) -> std::net::SocketAddr {
 }
 
 fn app(overrides: &[(String, std::net::SocketAddr)]) -> Router {
+    indexed_app(overrides, "")
+}
+
+fn indexed_app(overrides: &[(String, std::net::SocketAddr)], index: &str) -> Router {
     let mut settings = Settings::defaults();
     settings.engines.clear();
     settings.search.wikipedia_index_path.clear();
-    settings.search.local_index_path.clear();
+    settings.search.local_index_path = index.into();
+    settings.mcp.auth_token = "mock-agent".into();
     settings.server.secret_key = "test".into();
     let mut searcher = Searcher::new(settings).unwrap();
     searcher.page_reader = PageReader::new(&searcher.settings.outgoing, overrides).unwrap();
@@ -133,10 +143,6 @@ async fn crawl_rejects_foreign_redirect_before_fetching_destination() {
 
 #[tokio::test]
 async fn unreachable_robots_defers_page_until_policy_can_be_checked() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
     let hits = Arc::new(AtomicUsize::new(0));
     let page_hits = hits.clone();
     let site = Router::new()
@@ -165,5 +171,118 @@ async fn unreachable_robots_defers_page_until_policy_can_be_checked() {
         assert_eq!(hits.load(Ordering::Relaxed), 0, "{route}: {status}");
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{route}: {result}");
         assert!(result["error"].as_str().unwrap().contains("robots.txt"));
+    }
+}
+
+async fn post(app: &Router, uri: &str, data: Value) -> Value {
+    let request = Request::post(uri)
+        .header(header::AUTHORIZATION, "Bearer mock-agent")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(data.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, StatusCode::OK, "{uri}: {value}");
+    value
+}
+
+async fn run_job(app: &Router, tool: &str, args: Value) -> Value {
+    let job = post(app, &format!("/api/v1/tools/{tool}"), args).await;
+    for _ in 0..200 {
+        let status = post(
+            app,
+            "/api/v1/tools/get_job_status",
+            json!({"job_id":job["job_id"]}),
+        )
+        .await;
+        if status["status"] != "running" && status["status"] != "queued" {
+            return status;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("job did not finish: {job}");
+}
+
+#[test]
+fn crawl_site_respects_snippet_changes_and_withdrawal_in_local_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("XYZ_ALLOW_FETCH", "1")
+        .env("XYZ_ALLOW_INDEX", "1")
+        .env("XYZ_TOOLS", "full")
+        .env("XYZ_JOB_DIR", dir.path())
+        .env("XYZ_TEST_ROBOTS", "1")
+        .args(["--ignored", "--exact", "robots_job_worker"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+#[ignore = "uses a private job directory in the parent test"]
+async fn robots_job_worker() {
+    assert!(std::env::var_os("XYZ_TEST_ROBOTS").is_some());
+    let index = format!("{}/index", std::env::var("XYZ_JOB_DIR").unwrap());
+    let version = Arc::new(AtomicUsize::new(0));
+    let current = version.clone();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let child_hits = hits.clone();
+    let site = Router::new()
+        .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
+        .route("/page", get(move || {
+            let tag = ["all", "nosnippet", "none"][current.load(Ordering::SeqCst)];
+            async move {
+                ([("x-robots-tag", tag)], axum::response::Html(
+                  "<meta name=robots content=nofollow><title>Guide</title><article>documentkeyword is searchable.<a href='/child'>Next</a></article>"))
+            }
+        }))
+        .route("/child", get(move || {
+            child_hits.fetch_add(1, Ordering::SeqCst);
+            async { "child content" }
+        }));
+    let address = serve(site).await;
+    let overrides = [("example.com".into(), address)];
+    let page = format!("http://example.com:{}/page", address.port());
+    for stage in 0..3 {
+        version.store(stage, Ordering::SeqCst);
+        let status = run_job(
+            &indexed_app(&overrides, &index),
+            "crawl_site",
+            json!({"url":page, "max_depth":1, "index":true}),
+        )
+        .await;
+        assert_eq!(status["status"], "completed", "{status}");
+        assert_eq!(status["processed"], 1);
+        assert_eq!(status["indexed"], usize::from(stage != 2));
+        let result = post(
+            &indexed_app(&overrides, &index),
+            "/v2/search",
+            json!({"query":"documentkeyword", "mode":"local"}),
+        )
+        .await;
+        let web = &result["data"]["web"];
+        if stage == 2 {
+            assert_eq!(*web, json!([]));
+        } else {
+            assert_eq!(web[0]["url"], page, "{result}");
+            if stage == 0 {
+                assert!(
+                    web[0]["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains("documentkeyword")
+                );
+            } else {
+                assert_eq!(web[0]["description"], "");
+            }
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 }

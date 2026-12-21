@@ -4023,6 +4023,36 @@ mod tests {
     }
 
     #[test]
+    fn recrawl_obeys_snippet_changes_even_when_the_text_is_unchanged() {
+        let stage = Arc::new(AtomicUsize::new(0));
+        let current = stage.clone();
+        let server = TestServer::new(move |_, path, _| {
+            if path == "/robots.txt" {
+                return reply(404, "", "");
+            }
+            let tag = ["all", "nosnippet", "all", "noindex"][current.load(Ordering::SeqCst)];
+            reply(
+                200,
+                &format!("Content-Type: text/html\r\nX-Robots-Tag: {tag}\r\n"),
+                "<title>Guide</title><p>documentkeyword is searchable.</p>",
+            )
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let options = crawl_options(&directory, server.url("/").as_str());
+        for version in 0..4 {
+            stage.store(version, Ordering::SeqCst);
+            crawl_with_client(&options, server.client()).unwrap();
+            let index = LocalIndex::open(&options.index).unwrap();
+            let hits = index.search("documentkeyword", 5).unwrap();
+            match version {
+                1 => assert_eq!(hits[0].snippet, ""),
+                3 => assert!(hits.is_empty()),
+                _ => assert!(hits[0].snippet.contains("documentkeyword")),
+            }
+        }
+    }
+
+    #[test]
     fn recrawls_update_changed_pages_and_remove_noindex_gone_and_duplicate_content() {
         let stage = Arc::new(AtomicUsize::new(0));
         let current = Arc::clone(&stage);
