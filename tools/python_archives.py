@@ -12,7 +12,11 @@ import socket
 import ssl
 from tempfile import NamedTemporaryFile
 from time import sleep as pause, time
-from urllib.robotparser import RobotFileParser
+
+if __package__:
+    from .archive_policy import MAX_BYTES, Robots
+else:
+    from archive_policy import MAX_BYTES, Robots
 
 HOST = 'docs.python.org'
 AGENT = 'XYZSearch/1.0'
@@ -40,7 +44,7 @@ def request(path, headers):
                     raise ValueError('origin forbids indexing or storage')
                 if response.status != 200:
                     return response.status, fields, b''
-                limit = 524288 if path == '/robots.txt' else MAX_ARCHIVE
+                limit = MAX_BYTES if path == '/robots.txt' else MAX_ARCHIVE
                 data = response.read(limit + 1)
                 if (not data or len(data) > limit or
                         int(fields.get('content-length', len(data))) != len(data)):
@@ -76,10 +80,11 @@ def checked_request(cache, path, headers):
         raise ValueError('archive connection or validation failed') from error
     now = ceil(time())
     accepted = status == 200 or (status == 304 and headers) or (status == 404 and path == '/robots.txt')
-    challenged = fields.get('cf-mitigated', '').strip().lower() == 'challenge'
+    challenged = any(part.strip().lower() == 'challenge'
+                     for part in fields.get('cf-mitigated', '').split(','))
     html_policy = path == '/robots.txt' and (data.lstrip().startswith(b'<')
                                               or 'text/html' in fields.get('content-type', '').lower())
-    if accepted and not challenged and not html_policy:
+    if accepted and not challenged and not html_policy and 'content-range' not in fields:
         return status, fields, data
     atomic_write(until, str(retry_at(fields.get('retry-after', ''), now)).encode())
     raise ValueError(f'archive origin returned HTTP {status}')
@@ -118,13 +123,13 @@ def fetch_pair(cache, series):
         until = cache / 'retry-at'
         if until.exists() and int(until.read_text()) > time():
             raise ValueError('waiting for archive retry interval')
-        _, _, body = checked_request(cache, '/robots.txt', {})
-        rules = RobotFileParser()
-        rules.parse(body.decode('utf-8').splitlines())
-        if not all(rules.can_fetch(AGENT, path) for path in paths.values()):
-            raise ValueError('archive path disallowed by robots.txt')
-        rate = rules.request_rate(AGENT)
-        delay = max(1, rules.crawl_delay(AGENT) or 0, rate.seconds if rate else 0)
+        status, _, body = checked_request(cache, '/robots.txt', {})
+        delay = 1
+        if status != 404:
+            rules = Robots(body.decode('utf-8'), AGENT.split('/')[0])
+            if not all(rules.allowed(path) for path in paths.values()):
+                raise ValueError('archive path disallowed or robots.txt unverified')
+            delay = max(delay, rules.delay)
         results, downloaded = {}, 0
         for lang, path in paths.items():
             pause(delay)

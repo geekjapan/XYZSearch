@@ -4,7 +4,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-import python_archives as docs
+if __package__:
+    from . import python_archives as docs
+else:
+    import python_archives as docs
 
 
 class Archives(unittest.TestCase):
@@ -58,6 +61,26 @@ class Archives(unittest.TestCase):
             self.fetch()
         self.assertEqual(self.calls, [('/robots.txt', {})])
 
+    def test_selected_group_sets_full_request_interval(self):
+        for directive, delay in [(b'Crawl-delay: 2.75', 2.75), (b'Request-rate: 2 / 13', 13)]:
+            self.rules = (b'User-agent: *\nDisallow: /\nCrawl-delay: 20\n'
+                          b'User-agent: xyzsearch\nAllow: /\n' + directive)
+            with self.subTest(directive=directive), patch.object(docs, 'pause') as pause:
+                self.assertEqual(self.fetch()[1], 16)
+                self.assertEqual([call.args[0] for call in pause.call_args_list], [delay, delay])
+
+    def test_missing_robots_is_distinct_from_empty_or_partial_success(self):
+        for fields, content in [({}, b''), ({}, b'Sign in to continue'),
+                                ({'content-range': 'bytes 0-12/40'}, b'User-agent: *')]:
+            with self.subTest(fields=fields, content=content), patch.object(
+                    docs, 'request', return_value=(200, fields, content)) as request:
+                with self.assertRaises(ValueError):
+                    self.fetch()
+                request.assert_called_once_with('/robots.txt', {})
+            (self.cache / 'retry-at').unlink(missing_ok=True)
+        with patch.object(docs, 'request', side_effect=[(404, {}, b''), (200, {}, b'en'), (200, {}, b'ja')]):
+            self.assertEqual(self.fetch()[1], 4)
+
     def test_retry_is_relative_to_receipt_and_challenges_never_allow_a_download(self):
         for status in (429, 503):
             now = [100.0]
@@ -69,6 +92,7 @@ class Archives(unittest.TestCase):
                     docs.checked_request(self.cache, '/robots.txt', {})
                 self.assertGreaterEqual(int((self.cache / 'retry-at').read_text()), now[0] + 600)
         for fields, content in [({'cf-mitigated': 'challenge'}, b'wait'),
+                                ({'cf-mitigated': 'other, Challenge'}, b'User-agent: *'),
                                 ({}, b'<!doctype html><title>Sign in</title>')]:
             (self.cache / 'retry-at').unlink(missing_ok=True)
             with patch.object(docs, 'request', return_value=(200, fields, content)) as request:
