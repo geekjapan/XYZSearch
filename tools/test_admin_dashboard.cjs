@@ -69,6 +69,13 @@ async function verify() {
     await click('ツールと資源');
     assert.match(await text('#resources'), /search/);
     assert.match(await text('#resources'), /MiB/);
+    if (process.env.XYZ_DASHBOARD_SECOND_SAMPLE === '1') {
+      await page.waitForFunction(() => {
+        if (/\d+(?:\.\d+)?%/.test(document.querySelector('#resources').innerText)) return true;
+        document.querySelector('#refresh').click();
+        return false;
+      }, undefined, { polling: 5000, timeout: 76000 });
+    }
     await shot('resources');
     await page.setViewportSize({ width: 390, height: 844 });
     await shot('mobile-resources');

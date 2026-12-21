@@ -145,8 +145,12 @@ async fn dashboard(app: &Router) -> Value {
     serde_json::from_str(&body).unwrap()
 }
 
-#[tokio::test]
-async fn admin_only_dashboard_counts_local_outcomes_and_authorized_tools_without_inputs() {
+#[test]
+fn admin_only_dashboard_counts_local_outcomes_and_authorized_tools_without_inputs() {
+    files::run_fixture("api");
+}
+
+async fn check_access() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     let state = instance(dir.path(), true);
@@ -192,8 +196,12 @@ async fn admin_only_dashboard_counts_local_outcomes_and_authorized_tools_without
     assert_eq!(data["gateway"]["state"], "unconfigured");
 }
 
-#[tokio::test]
-async fn collection_can_be_disabled_without_stopping_a_local_search() {
+#[test]
+fn collection_can_be_disabled_without_stopping_a_local_search() {
+    files::run_fixture("disabled");
+}
+
+async fn check_disabled() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     let state = instance(dir.path(), false);
@@ -203,9 +211,13 @@ async fn collection_can_be_disabled_without_stopping_a_local_search() {
     assert!(dashboard(&app).await["history"].is_null());
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "paired dashboard collection measurement on offline search"]
-async fn measure_admin_dashboard() {
+fn measure_admin_dashboard() {
+    files::run_fixture("measure");
+}
+
+async fn measure() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     for round in 0..5 {

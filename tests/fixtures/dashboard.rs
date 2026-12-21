@@ -101,13 +101,19 @@ fn build_gateway(path: &Path) {
     fs::write(path, output.stdout).unwrap();
 }
 
-fn run_fixture(ui: bool) {
+pub(super) fn run_fixture(mode: &str) {
     let folder = tempfile::tempdir().unwrap();
     let jobs = folder.path().join("jobs");
     let gateway = folder.path().join("gateway.json");
-    build_jobs(&jobs);
-    build_gateway(&gateway);
-    let result = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if matches!(mode, "data" | "ui") {
+        build_jobs(&jobs);
+        build_gateway(&gateway);
+        command.env("XYZ_DASHBOARD_GATEWAY", gateway);
+    } else {
+        command.env_remove("XYZ_DASHBOARD_GATEWAY");
+    }
+    let result = command
         .args([
             "--ignored",
             "--exact",
@@ -115,8 +121,12 @@ fn run_fixture(ui: bool) {
             "--nocapture",
         ])
         .env("XYZ_JOB_DIR", jobs)
-        .env("XYZ_DASHBOARD_GATEWAY", gateway)
-        .env("XYZ_DASHBOARD_TEST", if ui { "ui" } else { "data" })
+        .env("XYZ_DASHBOARD_TEST", mode)
+        .env("XYZ_TOOLS", "full")
+        .env_remove("XYZ_ALLOW_FETCH")
+        .env_remove("XYZ_ALLOW_INDEX")
+        .env_remove("XYZ_QDRANT_URL")
+        .env_remove("XYZ_WEBHOOK_URL")
         .status()
         .unwrap();
     assert!(result.success());
@@ -124,13 +134,13 @@ fn run_fixture(ui: bool) {
 
 #[test]
 fn known_job_and_gateway_counts_do_not_expose_credentials_or_page_data() {
-    run_fixture(false);
+    run_fixture("data");
 }
 
 #[test]
 #[ignore = "requires Playwright Chromium on NODE_PATH"]
 fn render_admin_dashboard() {
-    run_fixture(true);
+    run_fixture("ui");
 }
 
 #[tokio::test]
@@ -139,6 +149,13 @@ async fn fixture_worker() {
     let Ok(mode) = std::env::var("XYZ_DASHBOARD_TEST") else {
         return;
     };
+    match mode.as_str() {
+        "api" => return check_access().await,
+        "disabled" => return check_disabled().await,
+        "measure" => return measure().await,
+        "data" | "ui" => {}
+        _ => return,
+    }
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     let state = instance(dir.path(), true);

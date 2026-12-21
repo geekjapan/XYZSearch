@@ -16,7 +16,7 @@
     completed:'完了', partially_completed:'部分完了', paused:'保留', running:'実行中', queued:'待機中',
     failed:'失敗', cancelled:'中止', not_run:'未巡回', not_built:'未構築', expired:'期限切れ',
     ready:'稼働中', unavailable:'取得不可', unconfigured:'未設定', unknown:'不明', empty:'未観測',
-    coverage_saturated:'探索条件の達成', frontier_exhausted:'候補の消化', page_budget:'ページ上限',
+    interrupted:'実行中断', coverage_saturated:'探索条件の達成', frontier_exhausted:'候補の消化', page_budget:'ページ上限',
     challenge:'確認画面', robots:'取得制限', login_required:'ログイン要求', access_denied:'アクセス拒否',
     rate_limited:'頻度制限', indeterminate:'判別不能', timeout:'時間切れ', ssrf:'接続先の制限',
     upstream:'取得先の応答', redirect:'転送', validation:'入力不備', body:'本文の読取', fetch:'取得エラー',
@@ -204,6 +204,7 @@
           保留:jobs.paused,失敗:jobs.failed,中止:jobs.cancelled,不明:jobs.unknown}),
         summary({取得成功:jobs.successes,取得失敗:jobs.errors,未訪問:jobs.remaining}),
         details(jobs.remaining_unknown ? '未訪問数が不明なジョブ ' + count(jobs.remaining_unknown) + ' は未訪問数の合計から除外。' : '',
+          '終了・保留の理由　' + (reasons(jobs.stops).join('、') || 'なし'),
           '取得失敗の内訳　' + (reasons(jobs.reasons).join('、') || 'なし'))));
   }
 

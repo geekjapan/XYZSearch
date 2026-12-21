@@ -10,6 +10,8 @@ const MAX_CHECKPOINT: u64 = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Record {
+    #[serde(skip)]
+    interrupted: bool,
     theme: Option<Name>,
     progress: Counts,
     frontier: Option<Vec<IgnoredAny>>,
@@ -58,6 +60,7 @@ fn checkpoint(folder: &Path, now: u64) -> Result<Option<Record>, ()> {
         && file.try_lock().is_ok()
     {
         p.status = Phase::Paused;
+        job.interrupted = true;
     }
     Ok(Some(job))
 }
@@ -111,25 +114,34 @@ impl Record {
         result
     }
 
+    fn stop(&self) -> Option<&'static str> {
+        let p = &self.progress;
+        if matches!(p.status, Phase::Running | Phase::Queued) {
+            return None;
+        }
+        if self.interrupted {
+            return Some("interrupted");
+        }
+        Some(
+            match p
+                .exploration
+                .as_ref()
+                .and_then(|item| item.reason.as_deref())
+            {
+                Some("page_budget") => "page_budget",
+                Some("coverage_saturated") => "coverage_saturated",
+                Some("frontier_exhausted") => "frontier_exhausted",
+                Some("cancelled") => "cancelled",
+                _ => "unknown",
+            },
+        )
+    }
+
     fn overview(&self) -> Value {
         let p = &self.progress;
-        let stop = p
-            .exploration
-            .as_ref()
-            .and_then(|item| item.reason.as_deref())
-            .filter(|value| {
-                matches!(
-                    *value,
-                    "page_budget"
-                        | "coverage_saturated"
-                        | "frontier_exhausted"
-                        | "cancelled"
-                        | "failed"
-                )
-            });
         json!({"state": p.status, "successes":p.processed - p.errors,
             "remaining":self.remaining(), "indexed":p.indexed, "errors":p.errors,
-            "reasons":self.reasons(), "reason":stop,
+            "reasons":self.reasons(), "reason":self.stop(),
             "pending_index":self.pending.as_ref().map(Vec::len),
             "completed_at":p.completed_at_ms.filter(|ms| *ms > 0).map(|ms| ms/1000)})
     }
@@ -181,7 +193,9 @@ fn theme(name: &str, now: u64) -> Option<Value> {
         return None;
     }
     let index = index(&item, &base).unwrap_or_else(|| json!({"state":"unavailable"}));
-    let due = crate::localindex::dashboard::due(&base, now);
+    let due = (item.interval_hours > 0)
+        .then(|| crate::localindex::dashboard::due(&base, now))
+        .flatten();
     Some(
         json!({"name":name, "index":index,"interval_hours":item.interval_hours,
         "due":due, "latest":latest(&base,name,now)}),
@@ -203,6 +217,7 @@ struct Totals {
     remaining: usize,
     remaining_unknown: usize,
     reasons: BTreeMap<&'static str, u64>,
+    stops: BTreeMap<&'static str, usize>,
 }
 
 impl Totals {
@@ -223,6 +238,9 @@ impl Totals {
             self.remaining += count;
         } else {
             self.remaining_unknown += 1;
+        }
+        if let Some(reason) = record.stop() {
+            *self.stops.entry(reason).or_default() += 1;
         }
         for (reason, n) in record.reasons() {
             *self.reasons.entry(reason).or_default() += n;
