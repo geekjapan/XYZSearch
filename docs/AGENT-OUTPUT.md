@@ -80,6 +80,14 @@ blocks. Use `next_offset` to request the next source. A returned
 `evidence_id` can be checked on the same connection for up to 15 minutes,
 subject to the current permissions, source revision and excerpt restrictions.
 
+## Verification and comparison
+
+[`search_and_verify` and `search_and_compare`](comparison.md) return a Markdown
+table and structured findings. Follow each one-based source and block number to
+an exact quotation. Read `stop` and `unresolved` before presenting a conclusion.
+Local search is the default. Fetching a source can still contact its publisher.
+Remote reporting requires explicit opt-in and model access.
+
 ## Content trust contract
 
 `search`, `read_page`, `scrape_page`, and `research` all carry the untrusted-content notice
