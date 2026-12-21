@@ -471,27 +471,25 @@ const MAX_RAW_CONTENT_LIMIT: usize = 10;
 
 fn split_local_hosts(hits: Vec<Hit>, mode: SearchMode) -> (Vec<Hit>, Vec<Hit>) {
     const PRIMARY_PER_HOST: usize = 3;
-    let host = |hit: &Hit| {
-        url::Url::parse(&hit.url)
-            .ok()?
-            .host_str()
-            .map(str::to_owned)
-    };
-    let mut hosts = hits.iter().filter_map(host);
-    if hosts
-        .next()
-        .is_none_or(|first| hosts.all(|other| first == other))
-    {
-        return (hits, Vec::new());
-    }
-    let mut counts = std::collections::HashMap::new();
-    hits.into_iter().partition(|hit| {
+    let group = |hit: &Hit| {
+        let host = url::Url::parse(&hit.url).ok()?.host_str()?.to_owned();
         let language = if mode == SearchMode::LocalOnly {
             crate::results::page_language(&hit.url)
         } else {
             None
         };
-        let count = counts.entry((host(hit), language)).or_insert(0);
+        Some((host, language))
+    };
+    let mut groups = hits.iter().filter_map(group);
+    if groups
+        .next()
+        .is_none_or(|first| groups.all(|other| first == other))
+    {
+        return (hits, Vec::new());
+    }
+    let mut counts = std::collections::HashMap::new();
+    hits.into_iter().partition(|hit| {
+        let count = counts.entry(group(hit)).or_insert(0);
         *count += 1;
         *count <= PRIMARY_PER_HOST
     })
@@ -1523,8 +1521,17 @@ impl Searcher {
         let parts = container.into_parts();
         let mut results = parts.results;
         if !deferred.is_empty() {
-            results
-                .sort_by_key(|hit| hit.engines == ["local_index"] && deferred.contains(&hit.url));
+            let requested = request
+                .query
+                .languages
+                .first()
+                .and_then(|tag| tag.split('-').next());
+            results.sort_by_cached_key(|hit| {
+                hit.engines == ["local_index"]
+                    && deferred.contains(&hit.url)
+                    && requested
+                        .is_none_or(|lang| crate::results::page_language(&hit.url) != Some(lang))
+            });
         }
         for result in &mut results {
             self.plugins.on_result(
