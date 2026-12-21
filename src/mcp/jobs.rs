@@ -533,19 +533,31 @@ impl Checkpoint {
                 },
             )?;
             let mut indexed = false;
-            let skip_insert = previous.is_some_and(|body| body.indexed)
-                && !directives.noindex
-                && directives.max_snippet.is_none();
+            let private = isolated.is_some();
+            let duplicate = previous.filter(|body| {
+                body.indexed && !directives.noindex && directives.max_snippet.is_none()
+            });
             if self.index
+                && private
+                && let Some(body) = duplicate
+            {
+                // The new generation starts as a copy. Withdraw the old URL
+                // even when the current body already has a representative.
+                if let Some(change) =
+                    themes::Pending::duplicate(pos, &url, &page.url, &body.first_url)
+                {
+                    self.pending.push(change);
+                }
+            } else if self.index
                 && ((page.status == "ok"
-                    && !skip_insert
+                    && duplicate.is_none()
                     && (listing.is_none() || directives.noindex))
                     || page.error.as_ref().is_some_and(|e| {
                         e.starts_with("the page answered 404")
                             || e.starts_with("the page answered 410")
                     }))
             {
-                if isolated.is_some() {
+                if private {
                     let allowed = page.status == "ok" && !directives.noindex && relevant;
                     let change = themes::Pending::new(pos, &url, &page.url, allowed);
                     if page.status != "ok" || directives.noindex || directives.max_snippet.is_some()
@@ -616,7 +628,11 @@ impl Checkpoint {
                     self.bodies.insert(
                         digest.clone(),
                         Body {
-                            first_url: url.clone(),
+                            first_url: if private {
+                                page.url.clone()
+                            } else {
+                                url.clone()
+                            },
                             indexed,
                         },
                     );

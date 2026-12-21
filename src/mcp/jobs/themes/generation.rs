@@ -12,6 +12,8 @@ pub(in crate::mcp::jobs) struct Pending {
     requested: String,
     url: String,
     insert: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keep: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -36,22 +38,56 @@ impl Pending {
             requested: requested.to_owned(),
             url: url.to_owned(),
             insert,
+            keep: None,
         }
     }
 
-    pub(in crate::mcp::jobs) fn touches(&self, requested: &str, url: &str) -> bool {
-        self.url == url
-            || self.url == requested
-            || self.requested == url
-            || self.requested == requested
+    pub(in crate::mcp::jobs) fn duplicate(
+        cursor: usize,
+        requested: &str,
+        url: &str,
+        representative: &str,
+    ) -> Option<Self> {
+        if requested == representative && url == representative {
+            return None;
+        }
+        let mut change = Self::new(cursor, requested, url, false);
+        if requested == representative || url == representative {
+            change.keep = Some(representative.to_owned());
+        }
+        Some(change)
     }
 
-    fn page(&self, folder: &Path) -> Result<CrawledPage, String> {
+    pub(in crate::mcp::jobs) fn touches(&self, requested: &str, url: &str) -> bool {
+        [self.url.as_str(), self.requested.as_str()]
+            .into_iter()
+            .any(|target| {
+                self.keep.as_deref() != Some(target) && (target == requested || target == url)
+            })
+    }
+
+    fn change(&self, folder: &Path) -> Result<(String, CrawledPage, bool), String> {
         let stored: SavedPage =
             serde_json::from_reader(File::open(folder.join(self.cursor.to_string())).map_err(err)?)
                 .map_err(err)?;
         if stored.url != self.url || stored.requested_url != self.requested {
             return Err("page does not match its checkpoint".into());
+        }
+        if let Some(keep) = &self.keep {
+            // A redirect can join the first copy. Only retire its other URL.
+            let target = if keep == &stored.url {
+                stored.requested_url
+            } else {
+                stored.url
+            };
+            return Ok((
+                target.clone(),
+                CrawledPage {
+                    url: target,
+                    ..Default::default()
+                },
+                false,
+            ));
         }
         let page = CrawledPage {
             url: stored.url,
@@ -64,7 +100,7 @@ impl Pending {
         if self.insert && page.directives().noindex {
             return Err("cannot publish a withdrawn document".into());
         }
-        Ok(page)
+        Ok((stored.requested_url, page, self.insert))
     }
 }
 
@@ -294,7 +330,7 @@ impl Checkpoint {
         let published = tokio::task::spawn_blocking(move || {
             let changes = pending
                 .iter()
-                .map(|p| Ok((p.requested.clone(), p.page(&folder)?, p.insert)))
+                .map(|p| p.change(&folder))
                 .collect::<Result<Vec<_>, String>>()?;
             theme.publish(&owner, expected.as_deref(), cancel.as_deref(), &changes)
         })
