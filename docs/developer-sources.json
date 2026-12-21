@@ -1,0 +1,112 @@
+{
+  "sources": {
+    "numpy": {
+      "reader": "sphinx",
+      "base": "https://numpy.org/doc/2.5/",
+      "lang": "en",
+      "revision": "2.5",
+      "root": "",
+      "archive": "numpy.zip",
+      "catalog": "numpy.inv",
+      "scope": [
+        "reference/",
+        "user/",
+        "f2py/",
+        "building/",
+        "glossary.html",
+        "getting_started.html",
+        "numpy_2_0_migration_guide.html"
+      ],
+      "notice": "numpy.LICENSE",
+      "credit": "NumPy Developers",
+      "license": "BSD-3-Clause",
+      "license_url": "https://raw.githubusercontent.com/numpy/numpy/v2.5.0/LICENSE.txt"
+    },
+    "scipy": {
+      "reader": "sphinx",
+      "base": "https://docs.scipy.org/doc/scipy/",
+      "lang": "en",
+      "revision": "1.18.0",
+      "root": "",
+      "archive": "scipy.zip",
+      "catalog": "scipy.inv",
+      "scope": [
+        "reference/",
+        "tutorial/",
+        "building/"
+      ],
+      "notice": "scipy.LICENSE",
+      "credit": "Enthought, Inc., SciPy Developers and the SciPy community",
+      "license": "BSD-3-Clause",
+      "license_url": "https://raw.githubusercontent.com/scipy/scipy/v1.18.0/LICENSE.txt"
+    },
+    "pandas": {
+      "reader": "sphinx",
+      "base": "https://pandas.pydata.org/docs/",
+      "lang": "en",
+      "revision": "3.1.2",
+      "root": "",
+      "archive": "pandas.zip",
+      "catalog": "pandas.inv",
+      "scope": [
+        "reference/",
+        "user_guide/",
+        "getting_started/"
+      ],
+      "notice": "pandas.LICENSE",
+      "credit": "AQR Capital Management, LLC, Lambda Foundry, Inc., PyData Development Team and open source contributors",
+      "license": "BSD-3-Clause",
+      "license_url": "https://raw.githubusercontent.com/pandas-dev/pandas/v3.1.2/LICENSE"
+    }
+  },
+  "files": {
+    "numpy.zip": {
+      "url": "https://numpy.org/doc/2.5/numpy-html.zip",
+      "sha256": "42fe2b5d198db7f13669d7b51e849199afcb8c0a338d63fd70bf0dc4a93a15bb"
+    },
+    "numpy.inv": {
+      "url": "https://numpy.org/doc/2.5/objects.inv",
+      "sha256": "d16572c0fac3f941a5eb831f393a18418e90429a7f9e439976f2f01a6b3ee877"
+    },
+    "numpy.LICENSE": {
+      "url": "https://raw.githubusercontent.com/numpy/numpy/v2.5.0/LICENSE.txt",
+      "sha256": "1be1df33863f97a7bc1c4d67980bd6c69c9a6fef0a5ee76e6ad6cb91e56e8491"
+    },
+    "numpy.org.robots": {
+      "url": "https://numpy.org/robots.txt",
+      "sha256": "8fa3036c68bfcbd32365f6225d24333264093b7cd38d306e106b4dbdc934fd5b"
+    },
+    "scipy.zip": {
+      "url": "https://docs.scipy.org/doc/scipy/scipy-html-1.18.0.zip",
+      "sha256": "104a6fb25067eb7c75f26ba931cb36b9bb9f05b3624b575e2d8496a0783c4400"
+    },
+    "scipy.inv": {
+      "url": "https://docs.scipy.org/doc/scipy/objects.inv",
+      "sha256": "892a718c58cb33ce4a716ac06bd6d80c2c4c184c795159feb68213a57acb7840"
+    },
+    "scipy.LICENSE": {
+      "url": "https://raw.githubusercontent.com/scipy/scipy/v1.18.0/LICENSE.txt",
+      "sha256": "221e59f5e910fd7f94e44f0dac77436a11338c285c6346232e4a850a50da0e94"
+    },
+    "docs.scipy.org.robots": {
+      "url": "https://docs.scipy.org/robots.txt",
+      "sha256": "fd89345af6aca5dab85f2aa6a830e270a362b1fa6b5f19607ddd773a081ed651"
+    },
+    "pandas.zip": {
+      "url": "https://pandas.pydata.org/docs/pandas.zip",
+      "sha256": "46b9e62c68473ec81ffaf4d5b014bb9a6423953bcd776ebe34d17166c1e48486"
+    },
+    "pandas.inv": {
+      "url": "https://pandas.pydata.org/docs/objects.inv",
+      "sha256": "2df2f1c6e698abe5c2535e3aee2cef891b89257214fdc660264c586b4f580a8a"
+    },
+    "pandas.LICENSE": {
+      "url": "https://raw.githubusercontent.com/pandas-dev/pandas/v3.1.2/LICENSE",
+      "sha256": "9850f6b5bdef7346503065807b878deb8058b976c5c329f4c4d23bf4796ce9ae"
+    },
+    "pandas.pydata.org.robots": {
+      "url": "https://pandas.pydata.org/robots.txt",
+      "sha256": "359af9b994ea8a08fba38fb4bd5b24cf21fb66fe6fb50d598d217583f20e175e"
+    }
+  }
+}
