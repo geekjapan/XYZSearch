@@ -642,3 +642,6 @@ impl McpServer {
         Ok(Json(out))
     }
 }
+
+#[cfg(test)]
+mod receipts;
