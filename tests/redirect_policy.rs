@@ -188,7 +188,7 @@ async fn unreachable_robots_defers_page_until_policy_can_be_checked() {
     }
 }
 
-async fn post(app: &Router, uri: &str, data: Value) -> Value {
+async fn post_response(app: &Router, uri: &str, data: Value) -> (StatusCode, Value) {
     let request = Request::post(uri)
         .header(header::AUTHORIZATION, "Bearer mock-agent")
         .header(header::CONTENT_TYPE, "application/json")
@@ -197,7 +197,11 @@ async fn post(app: &Router, uri: &str, data: Value) -> Value {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    let value: Value = serde_json::from_slice(&body).unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+async fn post(app: &Router, uri: &str, data: Value) -> Value {
+    let (status, value) = post_response(app, uri, data).await;
     assert_eq!(status, StatusCode::OK, "{uri}: {value}");
     value
 }
@@ -221,6 +225,15 @@ async fn run_job(app: &Router, tool: &str, args: Value) -> Value {
 
 #[test]
 fn crawl_site_respects_snippet_changes_and_withdrawal_in_local_search() {
+    isolated_jobs("robots_job_worker");
+}
+
+#[test]
+fn robots_matrix_across_direct_rest_rendering_and_indexed_jobs() {
+    isolated_jobs("robots_matrix_worker");
+}
+
+fn isolated_jobs(worker: &str) {
     let dir = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env("XYZ_ALLOW_FETCH", "1")
@@ -228,11 +241,14 @@ fn crawl_site_respects_snippet_changes_and_withdrawal_in_local_search() {
         .env("XYZ_TOOLS", "full")
         .env("XYZ_JOB_DIR", dir.path())
         .env("XYZ_TEST_ROBOTS", "1")
-        .args(["--ignored", "--exact", "robots_job_worker"])
+        .env_remove("XYZ_EMBED_MODEL")
+        .env_remove("XYZ_QDRANT_URL")
+        .args(["--ignored", "--nocapture", "--exact", worker])
         .output()
         .unwrap();
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(
-        output.status.success(),
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
         "{} {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -637,5 +653,143 @@ async fn rendering_stops_before_disallowed_resources_redirects_and_excluded_path
             },
             "{result}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_single_page_crawl_checks_uncacheable_rules_only_once() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let policies = count.clone();
+    let site = Router::new()
+        .route(
+            "/robots.txt",
+            get(move || {
+                policies.fetch_add(1, Ordering::Relaxed);
+                async { ([("cache-control", "no-store")], "User-agent: *\nAllow: /") }
+            }),
+        )
+        .route("/page", get(|| async { "Read this page." }));
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let url = format!("http://example.com:{}/page", address.port());
+    let (status, body) = get_response(app, "/crawl?depth=0", &url).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+#[ignore = "uses a private job directory in the parent test"]
+async fn robots_matrix_worker() {
+    use axum::response::{Html, IntoResponse, Redirect};
+    assert!(std::env::var_os("XYZ_TEST_ROBOTS").is_some());
+    let root = std::path::PathBuf::from(std::env::var("XYZ_JOB_DIR").unwrap());
+    for (case, (status, rules, allowed)) in [
+        (
+            200,
+            "User-agent: *\nDisallow: /doc\nAllow: /document$",
+            true,
+        ),
+        (200, "User-agent: *\nDisallow: /doc", false),
+        (404, "", true),
+        (0, "", false),
+        (429, "", false),
+        (500, "", false),
+        (503, "", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let site = Router::new().fallback(get(move |uri: axum::http::Uri| {
+            log.lock().unwrap().push(uri.path().to_owned());
+            async move {
+                match uri.path() {
+                    "/robots.txt" if status == 0 => {
+                        Body::from_stream(futures::stream::once(async {
+                            Err::<axum::body::Bytes, _>(std::io::Error::from(
+                                std::io::ErrorKind::ConnectionReset,
+                            ))
+                        }))
+                        .into_response()
+                    }
+                    "/robots.txt" => (StatusCode::from_u16(status).unwrap(), rules).into_response(),
+                    "/start" => Redirect::temporary("/document").into_response(),
+                    "/document" => {
+                        Html("<title>Guide</title><p>documentkeyword</p>").into_response()
+                    }
+                    _ => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+        }));
+        let address = serve(site).await;
+        let host = format!("case{case}.example");
+        let url = format!("http://{host}:{}/start", address.port());
+        let overrides = [(host.clone(), address)];
+        let index = root.join(format!("index{case}"));
+        let index = index.to_str().unwrap();
+        let client = indexed_app(&overrides, index);
+        let read = PageReader::new(&Settings::defaults().outgoing, &overrides).unwrap();
+        assert_eq!(read.read(&url, 1000).await.is_ok(), allowed);
+        for route in ["/scrape", "/crawl?depth=0"] {
+            let (code, result) = get_response(client.clone(), route, &url).await;
+            assert_eq!(code.is_success(), allowed, "{route} {status}: {result}");
+        }
+        for route in ["/v2/scrape", "/api/v1/tools/scrape_page"] {
+            let (code, result) = post_response(&client, route, json!({"url":url})).await;
+            assert_eq!(code.is_success(), allowed, "{route} {status}: {result}");
+        }
+        let rendered = configured_app(&overrides, index, mock_renderer());
+        let (code, result) = get_response(rendered, "/scrape", &url).await;
+        assert_eq!(code.is_success(), allowed, "{status}: {result}");
+        if allowed {
+            assert!(
+                result["markdown"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Rendered text")
+            );
+        }
+        let name = format!("guide{case}");
+        let folder = root.join("themes").join(&name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("theme.json"),
+            json!({
+                "name":name,"keywords":["documentkeyword"],"seeds":[url],
+                "max_pages":1,"max_depth":0,"per_host":1
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for (tool, args) in [
+            ("crawl_site", json!({"url":url,"index":true,"max_depth":0})),
+            ("crawl_theme", json!({"name":name})),
+        ] {
+            let report = run_job(&client, tool, args).await;
+            assert_eq!(report["processed"], 1, "{tool} {status}: {report}");
+            assert_eq!(
+                report["indexed"],
+                usize::from(allowed),
+                "{tool} {status}: {report}"
+            );
+            assert_eq!(
+                report["errors"],
+                usize::from(!allowed),
+                "{tool} {status}: {report}"
+            );
+        }
+        let seen = requests.lock().unwrap();
+        let count = |path| seen.iter().filter(|p| *p == path).count();
+        eprintln!(
+            "{host} robots={status} allowed={allowed} checks={} redirects={} pages={}",
+            count("/robots.txt"),
+            count("/start"),
+            count("/document")
+        );
+        assert_eq!(count("/document"), if allowed { 8 } else { 0 }, "{seen:?}");
+        if !matches!(status, 200 | 404) {
+            assert_eq!(count("/start"), 0, "{seen:?}");
+        }
     }
 }
