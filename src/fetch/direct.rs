@@ -27,6 +27,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use super::AcceptLanguage;
 use super::cache::{CacheMetadata, CachePolicy, PageCache, ServedPage, ServedPageBody};
+use super::render::{InitialResponse, RenderInput};
 use crate::network::{CappedReadError, read_capped_body};
 
 /// Decoded body bytes read from one page at most.
@@ -683,6 +684,8 @@ enum Validity {
 struct Fetched {
     body: PageBody,
     http: Option<HttpMetadata>,
+    /// Only the current checked GET can supply a browser navigation.
+    initial_response: Option<InitialResponse>,
     /// A checked HTML HEAD response has no static body to fall back to.
     probe: bool,
     hops: u16,
@@ -759,6 +762,7 @@ pub struct PageReader {
     page_cache: PageCache,
     extracted: ExtractedCache,
     proxy_blocked: bool,
+    verify_tls: bool,
     /// robots.txt per origin (scheme, host and port), kept for at most an hour.
     robots: Arc<Mutex<RobotsCache>>,
     /// Optional external backend, such as a provider API. `None` keeps the
@@ -814,6 +818,7 @@ impl PageReader {
             client,
             page_client,
             proxy_blocked,
+            verify_tls: outgoing.verify,
             renderer_command: Arc::from([]),
             render_route: super::render::Route::AfterFetch,
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT)),
@@ -1365,11 +1370,14 @@ impl PageReader {
             match super::render::render(
                 &self.client,
                 &self.renderer_command,
-                url.clone(),
-                media_type,
-                (!fetched.probe).then(|| content.clone()),
+                RenderInput {
+                    url: url.to_string(),
+                    content_type: media_type,
+                    html: (!fetched.probe).then(|| content.clone()),
+                    initial_response: fetched.initial_response.take(),
+                    max_bytes: self.max_body_bytes,
+                },
                 language,
-                self.max_body_bytes,
             )
             .await
             {
@@ -1569,6 +1577,7 @@ impl PageReader {
             return Ok(Fetched {
                 body: page_body_from_served(&page, &metadata),
                 http: metadata.http,
+                initial_response: None,
                 probe: false,
                 hops: 0,
                 chain: Vec::new(),
@@ -1959,6 +1968,11 @@ impl PageReader {
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, String> {
+        let automatic_get = self.verify_tls
+            && matches!(self.render_route, super::render::Route::Prefixes(_))
+            && !validators.probe
+            && validators.conditional.is_unconditional()
+            && language.as_str().is_none();
         let Opened {
             mut response,
             redirects,
@@ -1971,6 +1985,7 @@ impl PageReader {
         } = self
             .open_page(url, language, origin, validators, permit)
             .await?;
+        let unchanged_url = redirects == 0 && chain.first() == Some(response.url());
         let http = HttpMetadata {
             status_code: response.status().as_u16(),
             content_type: response
@@ -1984,6 +1999,7 @@ impl PageReader {
         let fetched = |body| Fetched {
             body,
             http: Some(http),
+            initial_response: None,
             probe,
             hops: redirects,
             chain,
@@ -2086,9 +2102,15 @@ impl PageReader {
         } else if is_pdf {
             Err("the response is not a PDF document".into())
         } else if is_text {
-            Ok(fetched(PageBody::Text {
+            let content = decode_text(&body, &content_type);
+            let initial_response = if automatic_get && unchanged_url {
+                InitialResponse::from_get(&response, &body, &content)
+            } else {
+                None
+            };
+            let mut page = fetched(PageBody::Text {
                 url: response.url().clone(),
-                content: decode_text(&body, &content_type),
+                content,
                 html_media_type,
                 media_type: media_type.to_string(),
                 x_robots_tag,
@@ -2097,7 +2119,9 @@ impl PageReader {
                 link_header,
                 cache_policy,
                 body_bytes,
-            }))
+            });
+            page.initial_response = initial_response;
+            Ok(page)
         } else {
             let shown: String = content_type.trim().chars().take(80).collect();
             Err(format!("not a text page ({shown})"))

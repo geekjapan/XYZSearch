@@ -111,24 +111,111 @@ enum Message {
     },
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct InitialResponse {
+    #[serde(
+        rename = "strict-transport-security",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hsts: Option<String>,
+}
+
+impl InitialResponse {
+    pub(super) fn from_get(
+        response: &reqwest::Response,
+        body: &[u8],
+        content: &str,
+    ) -> Option<Self> {
+        use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, STRICT_TRANSPORT_SECURITY};
+
+        let url = response.url();
+        if response.status() != reqwest::StatusCode::OK
+            || url.scheme() != "https"
+            || !is_fetchable(url)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || body.is_empty()
+            || body.len() > 512 * 1024
+            || body.starts_with(b"\xef\xbb\xbf")
+            || body != content.as_bytes()
+        {
+            return None;
+        }
+
+        let headers = response.headers();
+        // Automatic decompression removes Content-Length. Require the original
+        // length and refuse any headers whose semantics we cannot preserve.
+        if headers.len() != headers.keys_len()
+            || !headers.keys().all(|name| {
+                matches!(
+                    name.as_str(),
+                    "date" | "content-type" | "content-length" | "strict-transport-security"
+                )
+            })
+            || headers
+                .get(CONTENT_LENGTH)?
+                .to_str()
+                .ok()?
+                .parse::<usize>()
+                .ok()?
+                != body.len()
+        {
+            return None;
+        }
+        let (mime, param) = headers.get(CONTENT_TYPE)?.to_str().ok()?.split_once(';')?;
+        let (name, value) = param.split_once('=')?;
+        if !mime.trim().eq_ignore_ascii_case("text/html")
+            || !name.trim().eq_ignore_ascii_case("charset")
+            || !value.trim().eq_ignore_ascii_case("utf-8")
+        {
+            return None;
+        }
+        let hsts = if let Some(value) = headers.get(STRICT_TRANSPORT_SECURITY) {
+            let text = value.to_str().ok()?;
+            if text.trim().is_empty()
+                || text.len() > 256
+                || text.bytes().any(|b| b.is_ascii_control())
+            {
+                return None;
+            }
+            Some(text.to_owned())
+        } else {
+            None
+        };
+        Some(Self { hsts })
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct RenderInput {
+    pub(super) url: String,
+    pub(super) content_type: &'static str,
+    pub(super) html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) initial_response: Option<InitialResponse>,
+    pub(super) max_bytes: usize,
+}
+
+impl RenderInput {
+    fn for_bridge(mut self, vars: &[&str]) -> Self {
+        if !vars.contains(&"XYZ_RENDER_URL") {
+            self.initial_response = None;
+        }
+        self
+    }
+}
+
 pub(super) async fn render(
     client: &reqwest::Client,
     command: &[String],
-    url: reqwest::Url,
-    media_type: &'static str,
-    html: Option<String>,
+    page: RenderInput,
     language: &AcceptLanguage,
-    max_bytes: usize,
 ) -> Result<String, String> {
-    let job = RenderJob {
-        client: client.clone(),
-        command: command.to_vec(),
-        url,
-        media_type,
-        html,
-        language: language.clone(),
-        max_bytes,
-    };
+    let client = client.clone();
+    let command = command.to_vec();
+    let language = language.clone();
     let (cancel, mut cancelled) = tokio::sync::oneshot::channel::<()>();
     // Keep cleanup alive after caller cancellation.
     let result = tokio::spawn(async move {
@@ -136,7 +223,7 @@ pub(super) async fn render(
             permit = RENDERERS.acquire() => permit.map_err(|error| error.to_string())?,
             _ = &mut cancelled => return Err("page rendering cancelled".into()),
         };
-        run(job, &mut cancelled).await
+        run(client, command, page, language, &mut cancelled).await
     })
     .await
     .map_err(|error| format!("page renderer task failed: {error}"))?;
@@ -144,37 +231,21 @@ pub(super) async fn render(
     result
 }
 
-/// Everything one render pass needs; [`run`] stays under Clippy's 7-arg limit.
-struct RenderJob {
+async fn run(
     client: reqwest::Client,
     command: Vec<String>,
-    url: reqwest::Url,
-    media_type: &'static str,
-    html: Option<String>,
+    page: RenderInput,
     language: AcceptLanguage,
-    max_bytes: usize,
-}
-
-async fn run(
-    job: RenderJob,
     cancelled: &mut tokio::sync::oneshot::Receiver<()>,
 ) -> Result<String, String> {
-    let RenderJob {
-        client,
-        command,
-        url,
-        media_type,
-        html,
-        language,
-        max_bytes,
-    } = job;
+    let max_bytes = page.max_bytes;
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let mut process = tokio::process::Command::new(&command[0]);
     let capture = std::env::var_os("XYZ_RENDER_URL").is_some_and(|url| !url.is_empty());
+    let vars = bridge_vars(&command, capture);
     let mut child = super::pdf::safe_child_env(&mut process)
         .envs(
-            bridge_vars(&command, capture)
-                .iter()
+            vars.iter()
                 .filter_map(|&name| std::env::var_os(name).map(|value| (name, value))),
         )
         .args(&command[1..])
@@ -191,12 +262,7 @@ async fn run(
     let output = child.stdout.take().ok_or("page renderer has no stdout")?;
     let mut lines = BufReader::new(output.take((max_bytes * 2) as u64)).lines();
     let rendering = async {
-        write_message(
-            &mut input,
-            &json!({"url": url.as_str(), "html": html,
-                "content_type": media_type, "max_bytes": max_bytes}),
-        )
-        .await?;
+        write_message(&mut input, &page.for_bridge(vars)).await?;
         let mut requests = 0;
         let mut remaining = MAX_RESOURCE_BYTES;
         let rendered = loop {
@@ -283,7 +349,7 @@ async fn run(
 
 async fn write_message(
     input: &mut tokio::process::ChildStdin,
-    message: &serde_json::Value,
+    message: &impl serde::Serialize,
 ) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(message).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
@@ -356,6 +422,145 @@ mod tests {
 
     use axum::http::{HeaderMap, header};
     use axum::{Router, routing::get};
+
+    fn html_response(url: &str, status: u16, size: usize) -> reqwest::Response {
+        use reqwest::ResponseBuilderExt;
+
+        axum::http::Response::builder()
+            .url(reqwest::Url::parse(url).unwrap())
+            .status(status)
+            .header("date", "Mon, 21 Dec 2026 00:00:00 GMT")
+            .header("content-type", "Text/HTML ; Charset = UTF-8")
+            .header("content-length", size)
+            .body(Vec::<u8>::new())
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn initial_response_preserves_only_hsts() {
+        let html = "<script>document.title='日本語'</script>";
+        let mut response = html_response("https://example.org/", 200, html.len());
+        let envelope = |response: &reqwest::Response| {
+            serde_json::to_value(InitialResponse::from_get(response, html.as_bytes(), html))
+                .unwrap()
+        };
+        assert_eq!(envelope(&response), serde_json::json!({}));
+        let hsts = "max-age=0; includeSubDomains; preload";
+        response
+            .headers_mut()
+            .insert("strict-transport-security", hsts.parse().unwrap());
+        assert_eq!(
+            envelope(&response),
+            serde_json::json!({"strict-transport-security": hsts})
+        );
+    }
+
+    #[test]
+    fn initial_response_requires_an_unchanged_https_document() {
+        let url = "https://example.org/";
+        for (target, status) in [
+            ("http://example.org/", 200),
+            ("https://localhost/", 200),
+            ("https://127.0.0.1/", 200),
+            ("https://user:pass@example.org/", 200),
+            ("https://example.org/?q=x", 200),
+            ("https://example.org/#section", 200),
+            (url, 206),
+            (url, 304),
+        ] {
+            let response = html_response(target, status, 1);
+            assert!(
+                InitialResponse::from_get(&response, b"a", "a").is_none(),
+                "{target} {status}"
+            );
+        }
+        for (bytes, decoded) in [
+            (&b"\xff"[..], "�"),
+            (&b"\xef\xbb\xbfa"[..], "a"),
+            (&b"a"[..], "b"),
+        ] {
+            let response = html_response(url, 200, bytes.len());
+            assert!(InitialResponse::from_get(&response, bytes, decoded).is_none());
+        }
+        for (size, expected) in [(512 * 1024, true), (512 * 1024 + 1, false)] {
+            let content = "a".repeat(size);
+            let response = html_response(url, 200, size);
+            assert_eq!(
+                InitialResponse::from_get(&response, content.as_bytes(), &content).is_some(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn initial_response_rejects_ambiguous_or_unpreserved_headers() {
+        let sample = || html_response("https://example.org/", 200, 1);
+        let rejected =
+            |response: &reqwest::Response| InitialResponse::from_get(response, b"a", "a").is_none();
+        for name in [
+            "set-cookie",
+            "vary",
+            "cache-control",
+            "content-security-policy",
+            "content-encoding",
+            "x-unknown",
+            "content-type",
+        ] {
+            let mut response = sample();
+            response
+                .headers_mut()
+                .append(name, "text/html; charset=utf-8".parse().unwrap());
+            assert!(rejected(&response), "{name}");
+        }
+        for name in ["content-length", "content-type"] {
+            let mut response = sample();
+            response.headers_mut().remove(name);
+            assert!(rejected(&response), "{name}");
+        }
+        for (name, value) in [
+            ("content-length", "2"),
+            ("content-type", "text/html"),
+            ("content-type", "text/html;charset=shift_jis"),
+            ("content-type", "text/html;charset=utf-8;extra=1"),
+            ("content-type", "application/xhtml+xml;charset=utf-8"),
+            ("strict-transport-security", "max-age=0\t"),
+            ("strict-transport-security", &"a".repeat(257)),
+        ] {
+            let mut response = sample();
+            response.headers_mut().insert(name, value.parse().unwrap());
+            assert!(rejected(&response), "{name} {value}");
+        }
+    }
+
+    #[test]
+    fn only_the_bundled_capture_bridge_receives_the_initial_response() {
+        let bundled = [
+            "python3".into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/render.py").into(),
+        ];
+        let request = |command: &[String], capture| {
+            let page = RenderInput {
+                url: "https://example.org/".into(),
+                content_type: "text/html",
+                html: Some("<script></script>".into()),
+                initial_response: Some(InitialResponse { hsts: None }),
+                max_bytes: 1024,
+            };
+            serde_json::to_value(page.for_bridge(bridge_vars(command, capture))).unwrap()
+        };
+        let mut expected = json!({
+            "url": "https://example.org/", "content_type": "text/html",
+            "html": "<script></script>", "max_bytes": 1024
+        });
+        assert_eq!(request(&bundled, false), expected);
+        assert_eq!(
+            request(&["custom".into(), bundled[1].clone()], true),
+            expected
+        );
+        expected["initial_response"] = json!({});
+        assert_eq!(request(&bundled, true), expected);
+    }
 
     #[test]
     fn only_the_firecrawl_bridge_receives_its_api_key() {
