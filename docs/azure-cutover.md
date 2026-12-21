@@ -16,7 +16,11 @@
 | 既存の Crawl、Batch、Browser、Interact、Extract、Agent、ジョブ照会・取消 | Firecrawl。移行中のジョブは発行元で回収する |
 | 既存の対応済み Search、Map、v1/v2 Scrape | 下表の段階に応じて Azure に移す。応答の `X-XYZSearch-Backend` は `xyzsearch` または `firecrawl` |
 | 未対応オプションや 64 KiB を超える通常の JSON | Firecrawl。旧系用でも 10 MiB を上限とする |
-| 振り分け不能な明示的な `mode`、TLS 検証無効化 | 422。重複キー・不正な JSON は 400、圧縮された振り分け対象の要求は 415 |
+| 振り分け不能な明示的な `mode`、TLS 検証無効化 | 422。不正な JSON と下記の重複キーは400、圧縮された振り分け対象の要求は415 |
+
+既存の Search、Map、v1/v2 Scrape を振り分ける際、入口は本体直下と `scrapeOptions` 直下の重複キーを拒否する。Search では `sources` の配下全体と、`scrapeOptions.formats` 配列の各オブジェクト直下も対象になる。未対応の入れ子全体を検査する機能はない。`origin` と `integration` は省略するか文字列で送る。`null` は旧系を必要とする指定に含まれる。専用認証で直送した Search と Map は、項目名が重複した本体を XYZSearch が422で拒否する。
+
+[公式クライアントの Search と Map](retirement.md#公式クライアントの検索と-map)に対応する版へは、検索サーバー、入口の順に更新する。入口だけ先に更新すると、従来は旧系に送った要求を古い検索サーバーが422で拒否する。
 
 `xyz_` は新しい資格情報の予約接頭辞。旧系のキーは新系へ渡さない。変換時にクライアントの Cookie、キー、Tailscale の識別情報を取り除き、専用の `compat` 権限だけで処理する。ローカルの転送元と Serve の最後の転送元アドレスを検査し、指定端末または Serve がユーザーを識別した接続に限定する。タグ付き端末など、利用者を識別できない端末は指定端末を除き旧系を使う。旧機のローカルプロセスは信頼境界内に置く。Serve へのアクセス権は tailnet 側でも制限する。
 

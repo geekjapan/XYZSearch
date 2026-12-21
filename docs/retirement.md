@@ -33,6 +33,15 @@ printf '%s\n' '{"query":"example","mode":"local","scrapeOptions":{"formats":[]}}
 
 この検査は、転送元を確認済みで主系が利用可能な `live` 段階の `POST /v2/search` を想定する。正規のパス、クエリー文字列なし、非圧縮の `application/json` が前提。専用 Bearer での直接呼び出し、実クライアントの接続先、権限、定期実行の確認は別途行う。検査結果を停止判定の利用者確認に転記しない。
 
+[CLI や MCP の試験](#公式クライアントの検索と-map)と同じ指定も、実際の検索語や認証情報を入力せずに確認できる。上で作った入口の実行ファイルを使う。
+
+```bash
+printf '%s\n' '{"query":"example","mode":"local","sources":[{"type":"web"}],"domainTools":false,"toolDetail":"compact","enrichment":false,"scrapeOptions":{"formats":[{"type":"markdown"}]}}' |
+  "$trial_dir/edge" -check-search
+```
+
+この場合は `compatible` になる。実行時に `local` が制限するのは検索語の外部送信。本文取得を指定すると `scrape_page` が必要になり、検索結果の URL へアクセスする。`sources` を `["web","alexandria"]` に変えると、理由は `unsupported_value`、自前限定の判定は `blocked` となる。
+
 ## 旧系の操作名を確認する
 
 **集計器を先に更新し、主系の準備を確認してから入口を更新する。** 新しい `tools/retirement.py` は以前の記録も読める。古い集計器で新しい操作名を読むと未分類になり、日別件数から漏れる。切り戻しで入口を以前の版に戻しても、集計器は新しい版を使う。
@@ -305,3 +314,51 @@ cargo test --locked --offline --lib auto_falls_back_on_timeout_and_unavailable_i
 固定 HTML の Markdown はすべて一致した。別の確認で、両版とも `waitFor: 150` を付けると JavaScript が後から追加した本文を取得できた。数値には外部サイトの通信時間を含まない。
 
 リポジトリだけで待機と権限の回帰を確認するには `cargo test --locked --test access_pages scrape_and_crawl_only_accept_the_article -- --exact` を使う。上記の性能測定とブラウザーを含む多条件の比較は別の隔離試験で行った。
+
+### 公式クライアントの検索と Map
+
+2026年12月21日、[Firecrawl CLI 1.32.0](https://github.com/firecrawl/cli/blob/v1.32.0/src/commands/search.ts#L232-L263)、[Firecrawl MCP 3.46.0](https://github.com/firecrawl/firecrawl-mcp-server/blob/ccf883ae892b8d1f2c37b2de94d5b6aa84f5a1bb/src/server.ts#L2600-L2616)、[JavaScript SDK 4.61.0](https://www.npmjs.com/package/firecrawl/v/4.61.0) を使い、`8b7c556` と `b25f311` を比較した。実際の利用者が使っているクライアントや、稼働中の入口の `unknown_field` の原因は未確認。
+
+**検索サーバーを先に更新し、入口を後から更新する。** 両方を戻す場合は入口から先に戻す。Search 7例と Map 1例の従来形式で、入口が古いと主系の版にかかわらず全件が旧系の代役に転送された。入口だけ新しい場合は全件が主系で422になり、両方の更新後は全件が主系で成功した。4構成とも自前限定の要求と誤った専用認証は旧系に送られず、専用トークンの漏れは0件だった。
+
+次の54件ではループバックだけを使い、旧系への転送を無効にした。Node.js 22 で CLI、MCP の標準入出力、JavaScript SDK から各操作を呼び、テスト用の接続先へ送った。Tailscale Serve で利用者を確認した状態を模擬した。各クライアントでキーなし、旧形式のテストキー、XYZSearch の専用テストキーの3通りを使った。運用時には必要な権限を持つ専用認証を維持する。
+
+| 操作 | 件数 | 更新前の成功 | 更新後の成功 |
+| --- | ---: | ---: | ---: |
+| Search | 30 | 3 | 16 |
+| Map | 15 | 6 | 15 |
+| Scrape | 9 | 9 | 9 |
+
+検索は標準設定、追加情報の無効化、Markdown 取得を各クライアントで試し、CLI ではさらに `--sources web --no-domain-tools --no-enrichment` を試した。Map は標準設定に加えて MCP と SDK で `ignoreQueryParameters: false` を明示した。v4 の試験文書1件と固定 HTML を使い、検索ヒット、Markdown、クエリが異なるリンク2件を照合した。54件のクライアント呼び出しに対し入口の POST は54件。旧系への接続試行とホスト外への接続試行は0件。
+
+**残る14件の検索は未対応。** キーを設定した CLI と MCP は検索元に `alexandria` を加え、CLI では上記の3オプションを付けても残った。XYZSearch はその検索元を無視して成功扱いにしない。通常の互換経路は旧系への転送対象となり、旧系の遮断中や専用認証では422になる。Web 検索だけが必要なら、専用認証で XYZSearch の MCP `search` または [v2 の検索](v2.md)を使う。検索語を自前索引に限定する場合は `mode: "local"` を明示する。[CLI の `--keyless`](https://github.com/firecrawl/cli/blob/v1.32.0/src/utils/client.ts#L35-L48) はクラウド向けで、専用の接続先には使わない。
+
+#### 入力と権限の確認
+
+- `mode: "local"` の Search と Map に、真偽値の反転、型違い、混在、重複項目、追加条件など687通りを入力した。互換経路、専用認証、Search の `-check-search` を照合した。期待と異なる判定は17件から0件になった。Map の専用認証では、重複した項目の最後の値が使われていたが、更新後は重複した項目と位置順の配列を422で拒否する。
+- 4段階の切替設定で、利用者の識別4通り、認証3通り、自前限定の有無、通常検索・本文付き検索・Map を組み合わせた288件を確認した。修正版は140件が成功し、148件を拒否した。拒否時のページ取得は0件だった。
+- 取得権限を持たない互換用・検索専用の2種類と取得可能な専用権限で、ローカルの模擬検索エンジンも使い `local`、`external`、`auto` を比較した。180件中96件が成功、48件は権限不足、36件は不正な形式だった。拒否した84件からの検索先・ページ取得先への送信はいずれも0件。キー付きの未対応検索を外部サービスで実行する試験は行っていない。
+
+リポジトリの回帰テストは次のコマンドで実行できる。公式クライアント、複数世代の組合せ、負荷と予備系の計測は別の隔離試験で行った。
+
+```sh
+(cd deploy/cutover && go test -count=1 -run 'Test(ClientDefaultsWithoutLegacy|NoPolicyDowngrade|RestrictedServiceToken)$' .)
+cargo test --locked --test access_pages scrape_and_crawl_only_accept_the_article -- --exact
+cargo build --locked --bin xyzsearch
+python3 tools/test_v2.py "${CARGO_TARGET_DIR:-target}/debug/xyzsearch"
+```
+
+#### 10万ページでの応答時間と予備系の確認
+
+公式クライアントの標準設定27件は、固定文書1件での試験と同じく成功18件から23件になった。残りはキー付きの CLI と MCP による検索4件。Map の固定 HTML には `?id=1` と `?id=2` のほか、追跡用の値だけを変えたリンク2件を置き、結果が2件になることを確認した。
+
+固定90問、上位5件、v4 の自前索引、論理 CPU 4個、同時1で HTTP の接続開始から応答読み取り完了までを測った。両版で `sources: [{"type":"web"}]` と `ignoreInvalidURLs: false` を使い、追加指定は `domainTools: false`、`enrichment: false`、`toolDetail: "compact"` の3項目とした。経路ごとに各条件を日英1問ずつで準備し、同じ問の4条件の順を入れ替えた。成功時の上位 URL と順序は全問一致。表は接続監視を外した3回の p95 の中央値で、実際のネットワーク遅延は含まない。
+
+| 経路 | 更新前・追加なし | 更新前・追加あり | 更新後・追加なし | 更新後・追加あり |
+| --- | ---: | ---: | ---: | ---: |
+| 互換転送 | 5.366 ms | 全問422 | 4.543 ms | 4.830 ms |
+| 専用認証 | 4.793 ms | 全問422 | 4.819 ms | 4.973 ms |
+
+測定準備中に使い捨ての入口が1回起動せず、原因は未確定。隔離空間で試験用ポートを自動割当範囲と分けてから全条件を取り直した。別に同条件で接続を監視した3回でも、ホスト外の接続試行、模擬外部検索、旧系への送信は0件だった。
+
+3ロールの MCP 操作18件が成功し、別ロール6件と匿名3件を拒否した。3セッションを終了し、旧系を遮断した区間の接続試行と認証漏れは0件。切り戻し1.737 ms、主系の再起動から復帰まで95.396 ms。記録を欠落・改変させた7例はすべて検査で検出した。予備系の試験3回では初回応答43.303〜56.168 ms、主系復帰141.794〜144.870 ms で各90問の順位は変わらなかった。追加指定ありの別試験も90問の順位が一致し、主系停止中に自前限定の Web 検索3件を予備系で実行した。本文取得や外部検索を含む対象外の9件はすべて予備系への転送を拒否した。
