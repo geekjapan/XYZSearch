@@ -274,8 +274,42 @@ def man_page(name, text, published):
     return Page(url, f'{command}({section})', 'en', plain, ids[0])
 
 
+def systemd_page(name, text, published):
+    start = re.search(r'<refentry(?:\s|>)', text)
+    if not start:
+        return 'not_a_manual'
+    ids = re.findall(r'SPDX-License-Identifier: ([\w.+-]+)', text[:start.start()])
+    if ids != ['LGPL-2.1-or-later']:
+        return 'unsupported_license'
+    xml = text[start.start():]
+    if re.search(r'<!DOCTYPE|<!ENTITY', xml):
+        return 'unsupported_metadata'
+    xml = re.sub(r'&(?!(?:lt|gt|amp|quot|apos);)[\w.-]+;', '', xml)
+    root = ET.fromstring(xml)
+    command = root.findtext('refmeta/refentrytitle')
+    section = root.findtext('refmeta/manvolnum')
+    if name != f'man/{command}.xml' or not re.fullmatch('[1-9]', section or ''):
+        return 'unsupported_metadata'
+    url = f'{MAN}man{section}/{command}.{section}.html'
+    if url not in published:
+        return 'not_published'
+    for cite in root.iter('citerefentry'):
+        label = cite.findtext('refentrytitle', '')
+        volume = cite.findtext('manvolnum', '')
+        cite[:] = []
+        cite.text = f'{label}({volume})'
+    parts = [''.join(node.itertext()) for node in root.findall('refnamediv/refpurpose')]
+    for section_node in root.findall('refsect1'):
+        if section_node.findtext('title', '').casefold() in ('see also', 'examples'):
+            continue
+        for node in section_node.iter():
+            if node.tag in ('title', 'term', 'para'):
+                parts.append(''.join(node.itertext()))
+    return Page(url, f'{command}({section})', 'en', ' '.join(' '.join(parts).split()), ids[0])
+
+
 def credit(pin, text):
-    names = re.findall(r'(?im)^(?:\.\. |\.\\\" )?(:authors?: .+|copyright .+)$', text[:4096])
+    names = re.findall(r'(?im)^(?:\.\. |\.\\\" | +)?(:authors?: .+|copyright .+)$', text[:4096])
     notices = (re.sub(r'\s*<[^<>]*@[^<>]*>', '', name).strip() for name in names)
     return ' / '.join(dict.fromkeys([pin['credit'], *notices]))
 
@@ -284,6 +318,7 @@ READERS = {
     'kubernetes': (r'content/(en|ja)/docs/[a-zA-Z0-9_./-]+\.md', kube_urls, kube_page),
     'linux': (r'Documentation/[\w./+-]+\.rst', kernel_urls, kernel_page),
     'man-pages': (r'man/man([1-9][a-z]*)/[\w.+-]+\.\1', man_urls, man_page),
+    'systemd': (r'man/[\w@.+:-]+\.xml', man_urls, systemd_page),
 }
 
 

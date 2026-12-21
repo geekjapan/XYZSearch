@@ -180,6 +180,32 @@ hidden_example()
         self.assertEqual(counts['not_published'], 1)
         self.assertEqual(counts['alias'], 1)
 
+    def test_systemd_uses_the_primary_refentry_without_processing_external_xml(self):
+        xml = '''<?xml version="1.0"?>
+<!DOCTYPE refentry [<!ENTITY private SYSTEM "file:///etc/hostname">]>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<refentry id="systemctl" xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refmeta><refentrytitle>systemctl</refentrytitle><manvolnum>1</manvolnum></refmeta>
+  <refnamediv><refname>systemctl</refname><refname>alias</refname>
+    <refpurpose>Control <emphasis>system</emphasis> services</refpurpose></refnamediv>
+  <refsect1><title>Description</title>
+    <para><command>systemctl</command> lists the service units managed by
+      <citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry>.
+      It can also stop and start a service. &private;</para>
+    <xi:include href="file:///etc/hostname"/>
+    <programlisting>invisible code</programlisting>
+  </refsect1>
+</refentry>'''
+        index = ('<a id="systemd"></a><pre><a href="man1/systemctl.1.html">systemctl(1)</a>'
+                 '<a href="man1/alias.1.html">alias(1)</a></pre>')
+        self.prepare('systemd', {'man/systemctl.xml': xml, 'man/alias.xml': xml}, {'man-index.html': index})
+        system.build(self.root, self.out)
+        row, = records(self.out / 'pages.jsonl')
+        self.assertEqual(row['url'], 'https://man7.org/linux/man-pages/man1/systemctl.1.html')
+        self.assertEqual(row['title'], 'systemctl(1)')
+        self.assertEqual(row['body'], 'Control system services Description systemctl lists the service units '
+                         'managed by systemd(1). It can also stop and start a service.')
+
 
 def sitemap(prefix, *paths):
     return '<urlset>' + ''.join(f'<url><loc>{prefix}{path}/</loc></url>' for path in paths) + '</urlset>'

@@ -60,5 +60,22 @@
     },
     "credit": "Linux man-pages project authors",
     "changes": "XYZSearch plain text excerpts, 2026-12-21. Removed roff formatting, includes, synopsis, tables and examples."
+  },
+  "systemd": {
+    "revision": "26efc005a5073b2ecaf8d364a8249d6365bb2a98",
+    "release": "v263-rc3",
+    "archive": "systemd.tar.gz",
+    "root": "systemd-26efc005a5073b2ecaf8d364a8249d6365bb2a98",
+    "url": "https://codeload.github.com/systemd/systemd/tar.gz/26efc005a5073b2ecaf8d364a8249d6365bb2a98",
+    "archive_sha256": "20713f0ce0986cbf6832ba646998c2f93c5eb18a8fed5ca0b1082a72bb31ab9c",
+    "publication": {
+      "man-index.html": "https://man7.org/linux/man-pages/dir_by_project.html"
+    },
+    "project": "systemd",
+    "licenses": {
+      "LGPL-2.1-or-later": "LICENSE.LGPL2.1"
+    },
+    "credit": "systemd contributors",
+    "changes": "XYZSearch plain text excerpts, 2026-12-21. Selected descriptions, options and headings. Skipped includes and code listings."
   }
 }
