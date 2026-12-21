@@ -240,3 +240,6 @@ async fn measure_admin_dashboard() {
         }
     }
 }
+
+#[path = "fixtures/dashboard.rs"]
+mod files;
