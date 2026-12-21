@@ -44,6 +44,7 @@ use rustxng::crawler::frontier::{
 };
 use rustxng::crawler::metadata::{ChangeOutcome, UrlMetaStore, bounded_validator};
 use rustxng::crawler::politeness::{HostPermit, HostPoliteness};
+use rustxng::fetch::AccessIssue;
 use rustxng::localindex::schedule::{self, CrawlPlan, PlannedSite, Schedule};
 use rustxng::localindex::vector::{
     MAX_VECTOR_BYTES, MAX_VECTORS, VECTOR_FILE_BASE_BYTES, VECTORS_FILE, VectorEncoder,
@@ -1225,6 +1226,7 @@ enum Resource {
 
 #[derive(Debug)]
 enum FetchError {
+    Access(AccessIssue),
     RobotsBlocked,
     Backoff,
     Failed,
@@ -1806,7 +1808,13 @@ impl Crawl {
                 }
             }
             let response = request.send().map_err(|_| FetchError::Failed)?;
+            if resource == Resource::Page && AccessIssue::challenged(response.headers()) {
+                return Err(FetchError::Access(AccessIssue::Challenge));
+            }
             if matches!(response.status().as_u16(), 429 | 503) {
+                if response.status().as_u16() == 429 {
+                    eprintln!("{host} {}", AccessIssue::RateLimited);
+                }
                 let pause = retry_after(&response);
                 self.back_off(host, pause);
                 if resource == Resource::Sitemap {
@@ -3435,6 +3443,12 @@ fn fetch(
             (None, None, None)
         };
     let conditional = if_none_match.is_some() || if_modified_since.is_some();
+    let denied = |issue| {
+        eprintln!("{} {issue}", host_key(url));
+        counters.failed.fetch_add(1, Ordering::Relaxed);
+        crawl.note_discovery_incomplete();
+        Fetch::Skipped
+    };
     let response = match crawl.request_validated(
         client,
         parsed,
@@ -3449,6 +3463,7 @@ fn fetch(
             crawl.note_discovery_incomplete();
             return Fetch::Skipped;
         }
+        Err(FetchError::Access(issue)) => return denied(issue),
         Err(FetchError::Backoff) => return Fetch::Backoff,
         Err(FetchError::Failed) => return Fetch::Transient,
         Err(FetchError::Interrupted) => return Fetch::Interrupted,
@@ -3478,6 +3493,9 @@ fn fetch(
             }),
             _ => Fetch::Transient,
         };
+    }
+    if let Some(issue) = AccessIssue::for_status(response.status().as_u16()) {
+        return denied(issue);
     }
     if matches!(response.status().as_u16(), 404 | 410) {
         return Fetch::Remove {
@@ -3553,6 +3571,9 @@ fn fetch(
             Fetch::Skipped
         };
     };
+    if let Some(issue) = AccessIssue::in_document(&base, &html) {
+        return denied(issue);
+    }
     let meta = crawl::meta_directives(&html, crawl::PRODUCT);
     directives.noindex |= meta.noindex;
     directives.nofollow |= meta.nofollow;
@@ -4367,6 +4388,54 @@ mod tests {
         );
         assert!(index.has_url(server.url("/").as_str()));
         assert!(index.has_url(server.url("/kept").as_str()));
+    }
+
+    #[test]
+    fn an_access_screen_does_not_replace_or_prune_existing_pages() {
+        for (status, headers, body) in [
+            (200, "", "<main>Verify you are human to continue.</main>"),
+            (200, "cf-mitigated: challenge\r\n", "<main>Blocked</main>"),
+            (
+                200,
+                "X-Robots-Tag: noindex\r\n",
+                "<form><input type=password></form>",
+            ),
+            (403, "", "Forbidden"),
+            (503, "cf-mitigated: challenge\r\nRetry-After: 0\r\n", "Wait"),
+        ] {
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" => reply(200, "", ""),
+                "/" => reply(
+                    status,
+                    &format!("Content-Type: text/html\r\n{headers}"),
+                    body,
+                ),
+                _ => panic!("unexpected request: {path}"),
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let mut options = crawl_options(&directory, server.url("/").as_str());
+            options.prune_missing = true;
+            let index = LocalIndex::open_for_write(&options.index).unwrap();
+            for path in ["/", "/unseen"] {
+                index
+                    .add(&Page {
+                        url: server.url(path).as_str(),
+                        title: "Previous article",
+                        body: "savedcontent",
+                        lang: "en",
+                        snippet: "",
+                    })
+                    .unwrap();
+            }
+            index.commit().unwrap();
+            drop(index);
+
+            let summary = crawl_with_client(&options, server.client()).unwrap();
+            assert_eq!((summary.failed, summary.indexed), (1, 0), "{status} {body}");
+            assert_eq!(server.paths(), ["/robots.txt", "/"]);
+            let db = LocalIndex::open(&options.index).unwrap();
+            assert_eq!(db.search("savedcontent", 5).unwrap().len(), 2);
+        }
     }
 
     #[test]
