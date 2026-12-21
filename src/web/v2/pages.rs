@@ -124,6 +124,7 @@ pub(super) async fn scrape(session: Session, Input { data: input, .. }: Input<Sc
 async fn scrape_document(session: Session, input: Scrape) -> Answer {
     let url = input.url;
     let mut options = input.options;
+    options.wait_for = options.wait_for.filter(|&ms| ms > 0);
     if input.keep_session {
         if !options.markdown_only() {
             return Err(invalid(
