@@ -104,6 +104,7 @@ const CJK_PROXIMITY_BOOST: f32 = 0.5;
 /// Longest stored snippet, in characters.
 const SNIPPET_CHARS: usize = 300;
 const MAX_INDEX_URL_BYTES: usize = 8192;
+const RERANK_WINDOW: usize = 128;
 const MAX_QUERY_BYTES: usize = 16_384;
 pub(crate) const MAX_SEARCH_WINDOW: usize = 10_000;
 /// Memory shared by the indexing threads.
@@ -868,23 +869,12 @@ impl LocalIndex {
         let mut required: Vec<Box<dyn Query>> = vec![Box::new(
             BooleanQuery::union_with_minimum_required_clauses(terms, needed),
         )];
-        if self.uses_v4_tokenizers() && !options.loose && words.len() >= 3 {
-            let identifiers: HashSet<_> = trimmed
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|&term| {
-                    term.as_bytes()
-                        .windows(2)
-                        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
-                })
-                .map(str::to_ascii_lowercase)
-                .collect();
-            for word in words.iter().filter(|word| identifiers.contains(*word)) {
-                required.push(Box::new(BooleanQuery::intersection(vec![
-                    term_in_fields(word, &[(self.fields.title, 1.0)]),
-                    term_in_fields(word, &[(self.fields.url_text, 1.0)]),
-                ])));
-            }
-        }
+        let searcher = self.reader.searcher();
+        let identifiers = if self.uses_v4_tokenizers() && !options.loose && words.len() >= 3 {
+            self.named_references(&searcher, trimmed, &words, &mut required)?
+        } else {
+            HashSet::new()
+        };
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
         if self.uses_v4_tokenizers() && words.len() > 1 && cjk_query && is_plain_query(trimmed) {
@@ -952,7 +942,6 @@ impl LocalIndex {
                 Box::new(ConstScoreQuery::new(Box::new(recent), 0.0)),
             ));
         }
-        let searcher = self.reader.searcher();
         if let Some(urls) = urls
             && let Some(filter) = self.url_filter(&searcher, urls)?
         {
@@ -963,19 +952,17 @@ impl LocalIndex {
         }
         let query = BooleanQuery::new(clauses);
         // Always rerank the same prefix before slicing, including across page boundaries.
-        const CANDIDATES: usize = 128;
-        let graph = if use_local_signals && range.start < CANDIDATES {
+        let graph = if use_local_signals && range.start < RERANK_WINDOW {
             self.graph.load()
         } else {
             None
         };
         let references = self.uses_v4_tokenizers()
             && !options.loose
-            && range.start < CANDIDATES
-            && trimmed.is_ascii()
-            && is_plain_query(trimmed);
+            && range.start < RERANK_WINDOW
+            && (!identifiers.is_empty() || (trimmed.is_ascii() && is_plain_query(trimmed)));
         let (offset, count) = if graph.is_some() || references {
-            (0, range.end.max(CANDIDATES))
+            (0, range.end.max(RERANK_WINDOW))
         } else {
             (range.start, limit)
         };
@@ -994,9 +981,9 @@ impl LocalIndex {
             hits.push(self.hit(&document, score));
         }
         if graph.is_some() || references {
-            let end = hits.len().min(CANDIDATES);
+            let end = hits.len().min(RERANK_WINDOW);
             if references {
-                rank_references(&mut hits[..end], &words);
+                rank_references(&mut hits[..end], &words, &identifiers);
             }
             if let Some(graph) = &graph {
                 graph.rerank(&mut hits[..end], &words);
@@ -1005,6 +992,86 @@ impl LocalIndex {
             hits.drain(..range.start.min(hits.len()));
         }
         Ok(hits)
+    }
+
+    /// Find named references even when the surrounding question is in a
+    /// different language. Every part of a name must occur in both fields.
+    fn named_references(
+        &self,
+        searcher: &tantivy::Searcher,
+        text: &str,
+        words: &[String],
+        alternatives: &mut Vec<Box<dyn Query>>,
+    ) -> Result<HashSet<String>, String> {
+        let mut identifiers = HashSet::new();
+        let mut remaining = query::MAX_QUERY_TERMS;
+        let mut seen = HashSet::new();
+        // A bare number is ambiguous. Require one code and a second URL term.
+        let mut numbers = words
+            .iter()
+            .filter(|word| word.len() >= 3 && word.bytes().all(|b| b.is_ascii_digit()));
+        let code = numbers.next().filter(|_| numbers.next().is_none());
+        for term in
+            text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+        {
+            let name = term.trim_matches(['-', '_', '.']);
+            let number = code.is_some_and(|num| num == name);
+            let camel = name
+                .as_bytes()
+                .windows(2)
+                .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase());
+            if name.len() > 256
+                || !(number || camel || name.contains(['-', '_']))
+                || !seen.insert(name)
+            {
+                continue;
+            }
+            let name = name.to_ascii_lowercase();
+            let parts: Vec<_> = name.split(['-', '_', '.']).collect();
+            if parts.len() > remaining || !parts.iter().all(|part| words.iter().any(|w| w == part))
+            {
+                continue;
+            }
+            remaining -= parts.len();
+            let compound = parts.len() > 1 || number;
+            let (title, url) = if compound {
+                (TITLE_BOOST, URL_BOOST)
+            } else {
+                (1.0, 1.0)
+            };
+            let mut labels = Vec::new();
+            for part in &parts {
+                labels.push(term_in_fields(part, &[(self.fields.title, title)]));
+                labels.push(term_in_fields(part, &[(self.fields.url_text, url)]));
+            }
+            if number {
+                let context: Vec<_> = words
+                    .iter()
+                    .filter(|w| w.bytes().any(|c| c.is_ascii_alphabetic()))
+                    .map(|w| term_in_fields(w, &[(self.fields.url_text, 1.0)]))
+                    .collect();
+                if context.is_empty() {
+                    continue;
+                }
+                labels.push(Box::new(BooleanQuery::union(context)));
+            }
+            alternatives.push(Box::new(BooleanQuery::intersection(labels)));
+            // A broad category with more URLs than the reranked prefix can
+            // cover gets no promotion over its individual reference pages.
+            if compound
+                || searcher
+                    .doc_freq(&Term::from_field_text(self.fields.url_text, &name))
+                    .map_err(|e| format!("search: {e}"))?
+                    <= RERANK_WINDOW as u64
+            {
+                identifiers.insert(
+                    name.rsplit_once('.')
+                        .map_or(name.as_str(), |(_, member)| member)
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(identifiers)
     }
 
     fn hit(&self, document: &TantivyDocument, score: f32) -> Hit {
@@ -1182,8 +1249,8 @@ fn recency_boost(
 
 /// A standalone heading and matching file name identify the documented item
 /// more precisely than an incidental occurrence in a short member title.
-/// Require every content word in the heading, with exact token boundaries.
-fn rank_references(hits: &mut [Hit], words: &[String]) {
+/// Plain phrases need all their words. Explicit symbols need a whole title token.
+fn rank_references(hits: &mut [Hit], words: &[String], identifiers: &HashSet<String>) {
     let identifier = &words[0];
     for hit in hits.iter_mut() {
         let heading = hit
@@ -1192,25 +1259,29 @@ fn rank_references(hits: &mut [Hit], words: &[String]) {
             .next()
             .unwrap_or("")
             .trim();
-        if !heading.eq_ignore_ascii_case(identifier) {
-            continue;
-        }
         let path = hit
             .url
             .split(['?', '#'])
             .next()
             .unwrap_or("")
             .trim_end_matches('/');
-        if !Path::new(path)
-            .file_stem()
-            .is_some_and(|stem| stem.eq_ignore_ascii_case(identifier))
-        {
+        let Some(stem) = Path::new(path).file_stem().and_then(|s| s.to_str()) else {
             continue;
-        }
-        let title = hit.title.to_ascii_lowercase();
-        let tokens: HashSet<_> = title.split(|c: char| !c.is_ascii_alphanumeric()).collect();
-        if words.iter().all(|term| tokens.contains(term.as_str())) {
-            hit.score *= TITLE_BOOST;
+        };
+        let stem = stem.to_ascii_lowercase();
+        if identifiers.contains(&stem)
+            && hit
+                .title
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+                .any(|term| term.eq_ignore_ascii_case(&stem))
+        {
+            hit.score *= TITLE_BOOST * PHRASE_BOOST;
+        } else if heading.eq_ignore_ascii_case(identifier) && stem == *identifier {
+            let title = hit.title.to_ascii_lowercase();
+            let tokens: HashSet<_> = title.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+            if words.iter().all(|term| tokens.contains(term.as_str())) {
+                hit.score *= TITLE_BOOST;
+            }
         }
     }
     hits.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -1609,6 +1680,18 @@ mod tests {
             let hits = index.search(query, 10).unwrap();
             assert_eq!(hits.len(), 1, "{query}: {hits:?}");
             assert!(hits[0].url.ends_with(leaf));
+            assert!(
+                index
+                    .search_filtered(query, 10, &[], &["manual.example".into()], false)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        for query in [
+            "How do I handle system 781 on a failed login?",
+            "What are the access rules in protocol 781 versus 721?",
+        ] {
+            assert!(index.search(query, 10).unwrap().is_empty());
         }
     }
 
@@ -1700,7 +1783,7 @@ mod tests {
             hit("buffer — A reusable type", "https://manual.example/member"),
             hit("buffered --- 別の型", url),
         ];
-        rank_references(&mut hits, &words);
+        rank_references(&mut hits, &words, &HashSet::new());
         assert_eq!(hits[0].score, hits[1].score);
         assert!(hits[1].score > hits[2].score);
         assert_eq!(hits[2].score, hits[3].score);
