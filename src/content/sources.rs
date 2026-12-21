@@ -37,7 +37,11 @@ pub enum SourceScope {
 /// A feed is often served as generic XML. Determine its kind from the
 /// document, ignoring the declared type of the page that linked it.
 pub(crate) fn feed_kind(body: &str, mime: &str) -> Option<SourceKind> {
-    use quick_xml::events::Event;
+    use quick_xml::{
+        events::Event,
+        name::{Namespace, ResolveResult::Bound},
+    };
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
     if mime == "application/feed+json" {
         return Some(SourceKind::JsonFeed);
     }
@@ -55,12 +59,7 @@ pub(crate) fn feed_kind(body: &str, mime: &str) -> Option<SourceKind> {
                 return match tag.local_name().as_ref() {
                     "rss" => Some(SourceKind::Rss),
                     "RDF"
-                        if namespace
-                            == quick_xml::name::ResolveResult::Bound(
-                                quick_xml::name::Namespace(
-                                    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
-                                ),
-                            )
+                        if namespace == Bound(Namespace(RDF))
                             && tag.attributes().flatten().any(|attr| {
                                 (attr.key.as_ref() == "xmlns"
                                     || attr.key.as_ref().starts_with("xmlns:"))

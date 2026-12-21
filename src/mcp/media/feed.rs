@@ -22,6 +22,8 @@ pub(in crate::mcp) struct Record {
     // Only a separate, explicitly selected research source can use excerpts.
     #[serde(skip)]
     pub summary: String,
+    #[serde(skip)]
+    pub(super) rebased: bool,
 }
 
 pub(in crate::mcp) struct Listing {
@@ -77,6 +79,7 @@ pub(in crate::mcp) fn parse(kind: SourceKind, body: &str, base: &Url) -> Result<
                     language: language(field("language"))
                         .or_else(|| language(feed["language"].as_str()?)),
                     summary: field("summary").to_owned(),
+                    rebased: false,
                 }
             })
             .collect();
@@ -106,8 +109,18 @@ struct Entry {
     about: String,
     #[serde(rename = "@xml:lang")]
     lang: String,
-    summary: String,
-    description: String,
+    #[serde(rename = "@xml:base")]
+    base: Option<String>,
+    summary: Summary,
+    description: Summary,
+}
+
+// Nested XHTML must not break an otherwise valid feed. Only plain text or
+// escaped markup in a summary is available for a bounded excerpt.
+#[derive(Deserialize, Default)]
+struct Summary {
+    #[serde(default, rename = "$text")]
+    text: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -117,21 +130,42 @@ struct Link {
     href: String,
     #[serde(rename = "@rel")]
     rel: String,
+    #[serde(rename = "@xml:base")]
+    base: Option<String>,
+}
+
+fn joined(base: &Url, reference: &str) -> Option<Url> {
+    if reference.len() > 4096 {
+        return None;
+    }
+    let url = base.join(reference.trim()).ok()?;
+    source_url(url.as_str())
 }
 
 impl Entry {
-    fn into_record(self, base: &Url, rdf: bool) -> Record {
+    fn into_record(self, base: &Url, root: Option<&Url>, rdf: bool) -> Record {
+        let mut rebased = false;
         let url = self
             .links
             .iter()
             .find(|link| {
                 matches!(link.rel.as_str(), "" | "alternate") && !link.href.trim().is_empty()
             })
-            .and_then(|link| base.join(link.href.trim()).ok())
-            .and_then(|link| source_url(link.as_str()))
-            .map(String::from);
+            .and_then(|link| {
+                let mut target = root?.clone();
+                for relative in [self.base.as_deref(), link.base.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    target = joined(&target, relative)?;
+                }
+                let resolved = joined(&target, &link.href)?;
+                rebased = target != *base && joined(base, &link.href).as_ref() != Some(&resolved);
+                Some(String::from(resolved))
+            });
         Record {
             url,
+            rebased,
             title: self.title,
             published: if self.published.is_empty() && rdf {
                 self.date
@@ -143,10 +177,10 @@ impl Entry {
                 .or_else(|| entry_id(&self.guid))
                 .or_else(|| entry_id(&self.about)),
             language: language(&self.lang),
-            summary: if self.summary.is_empty() {
-                self.description
+            summary: if self.summary.text.is_empty() {
+                self.description.text
             } else {
-                self.summary
+                self.summary.text
             },
         }
     }
@@ -173,6 +207,7 @@ fn xml(body: &str, base: &Url) -> Result<Listing, ()> {
     let mut entries = Vec::new();
     let mut removed = BTreeMap::new();
     let mut default_lang = None;
+    let mut xml_base = Some(base.clone());
     let mut has_more = false;
     let mut root = None;
     let mut channel = false;
@@ -187,6 +222,9 @@ fn xml(body: &str, base: &Url) -> Result<Listing, ()> {
                     return Err(());
                 }
                 root = Some(name.as_ref().to_owned());
+                if let Some(relative) = attribute(&tag, "xml:base") {
+                    xml_base = joined(base, &relative);
+                }
                 default_lang = attribute(&tag, "xml:lang").and_then(|v| language(&v));
             }
             Event::Start(tag) => {
@@ -196,6 +234,9 @@ fn xml(body: &str, base: &Url) -> Result<Listing, ()> {
                 let name = tag.local_name();
                 let item = match (root.as_deref(), channel, name.as_ref()) {
                     (Some("rss"), false, "channel") => {
+                        if let Some(relative) = attribute(&tag, "xml:base") {
+                            xml_base = xml_base.and_then(|url| joined(&url, &relative));
+                        }
                         channel = true;
                         continue;
                     }
@@ -226,7 +267,11 @@ fn xml(body: &str, base: &Url) -> Result<Listing, ()> {
                     if entries.len() <= ROW_CAP {
                         let raw = &body[start..reader.buffer_position() as usize];
                         let parsed: Entry = quick_xml::de::from_str(raw).map_err(|_| ())?;
-                        entries.push(parsed.into_record(base, root.as_deref() == Some("RDF")));
+                        entries.push(parsed.into_record(
+                            base,
+                            xml_base.as_ref(),
+                            root.as_deref() == Some("RDF"),
+                        ));
                     } else {
                         has_more = true;
                     }
@@ -278,10 +323,10 @@ mod tests {
         </feed>"#;
         let rows = feed_entries(body, &url).unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["entry_id"], "a");
-        assert!(rows[1]["url"].is_null());
-        assert!(rows[1]["entry_id"].is_null());
-        assert!(!format!("{rows:?}").contains("hidden"));
+        assert_eq!(rows[0].entry_id.as_deref(), Some("a"));
+        assert!(rows[1].url.is_none());
+        assert!(rows[1].entry_id.is_none());
+        assert!(!json!(rows).to_string().contains("hidden"));
     }
 
     #[test]
@@ -313,5 +358,11 @@ mod tests {
         assert_eq!(page.data[0]["title"], "Rust guide");
         assert!(!format!("{:?}", page.data).contains("hidden-canary"));
         assert!(page.data[1]["url"].is_null());
+        assert!(
+            feed_entries(xml, &base)
+                .unwrap()
+                .iter()
+                .all(|row| row.url.is_none())
+        );
     }
 }

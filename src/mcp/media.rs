@@ -212,13 +212,19 @@ pub(super) fn feed_rows(
     .map(|rows| rows.0)
 }
 
-pub(super) fn feed_entries(xml: &str, base: &Url) -> Result<Vec<Value>, String> {
+pub(super) fn feed_entries(xml: &str, base: &Url) -> Result<Vec<feed::Record>, String> {
     let kind = crate::content::feed_kind(xml, "").ok_or("expected RSS or Atom XML")?;
     let listing = feed::parse(kind, xml, base)?;
     if listing.rdf {
         return Err("RSS 1.0 bookmark discovery requires an explicit read".into());
     }
-    Ok(listing.entries.into_iter().map(|row| json!(row)).collect())
+    // New references resolved via xml:base are metadata-only. Keep the existing
+    // theme crawl limited to the destinations it previously discovered.
+    Ok(listing
+        .entries
+        .into_iter()
+        .filter(|row| !row.rebased)
+        .collect())
 }
 
 impl McpServer {
@@ -643,7 +649,7 @@ mod tests {
             r#"<feed><entry><link href="/post"/></entry></feed>"#,
         ] {
             let data = feed_entries(xml, &base).unwrap();
-            assert_eq!(data[0]["url"], "https://example.org/post");
+            assert_eq!(data[0].url.as_deref(), Some("https://example.org/post"));
         }
     }
     #[test]
