@@ -69,6 +69,12 @@ impl IntoResponse for Error {
     }
 }
 
+impl From<JsonRejection> for Error {
+    fn from(err: JsonRejection) -> Self {
+        Self(err.status(), err.body_text())
+    }
+}
+
 impl From<tools::Error> for Error {
     fn from((status, error): tools::Error) -> Self {
         let message = error
@@ -200,9 +206,7 @@ impl<T: DeserializeOwned> FromRequest<AppState> for Input<T> {
     type Rejection = Error;
 
     async fn from_request(req: Request, state: &AppState) -> Result<Self, Error> {
-        let Json(mut body) = Json::<Value>::from_request(req, state)
-            .await
-            .map_err(|err| Error(err.status(), err.body_text()))?;
+        let Json(mut body) = Json::<Value>::from_request(req, state).await?;
         // Only the response shape depends on the SDK hint. Authentication
         // and authorization never use these caller-supplied tracking fields.
         let python_sdk = body
@@ -363,7 +367,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 }
 
 async fn search(session: Session, body: Result<Json<Object<Search>>, JsonRejection>) -> Answer {
-    let Json(Object(input)) = body.map_err(|err| Error(err.status(), err.body_text()))?;
+    let Json(Object(input)) = body?;
     with_timeout(
         session.started,
         input.timeout,

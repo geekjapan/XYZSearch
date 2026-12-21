@@ -221,7 +221,7 @@ pub(super) async fn map(
     session: Session,
     body: Result<Json<Object<Map>>, JsonRejection>,
 ) -> Answer {
-    let Json(Object(input)) = body.map_err(|err| Error(err.status(), err.body_text()))?;
+    let Json(Object(input)) = body?;
     let mut args = json!({"url":input.url,"limit":input.limit.unwrap_or(200),"search":input.search,
         "sitemap":input.sitemap,"include_subdomains":input.include_subdomains,
         "mode":input.mode,"links":input.links,"search_results":input.search_results});

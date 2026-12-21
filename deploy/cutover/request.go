@@ -172,13 +172,31 @@ func (f fields) validate(route string) (reason routeReason, scope string) {
 	return f.mismatch(scrape, sdk), route
 }
 
+type parseScope uint8
+
+const (
+	requestRoot parseScope = iota
+	searchRoot
+	flatObject
+	searchOptions
+	sourceTree
+)
+
 func readFields(raw []byte, route string) fields {
+	scope := requestRoot
+	if route == "search" {
+		scope = searchRoot
+	}
+	return readObject(raw, scope)
+}
+
+func readObject(raw []byte, scope parseScope) fields {
 	if !json.Valid(raw) {
 		return nil
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
-	value, ok := readValue(d, route)
+	value, ok := readValue(d, scope)
 	if !ok {
 		return nil
 	}
@@ -197,7 +215,7 @@ func readSearchFormats(d *json.Decoder) (any, bool) {
 	for i, raw := range items {
 		switch raw[0] {
 		case '{':
-			object := readFields(raw, "flat")
+			object := readObject(raw, flatObject)
 			if object == nil {
 				return nil, false
 			}
@@ -213,7 +231,7 @@ func readSearchFormats(d *json.Decoder) (any, bool) {
 
 // Reject duplicate keys in the request, its scrapeOptions object, search
 // format objects and the entire search sources tree, including escaped copies.
-func readValue(d *json.Decoder, scope string) (any, bool) {
+func readValue(d *json.Decoder, scope parseScope) (any, bool) {
 	token, err := d.Token()
 	if err != nil {
 		return nil, false
@@ -229,21 +247,21 @@ func readValue(d *json.Decoder, scope string) (any, bool) {
 			}
 			var value any
 			switch {
-			case scope == "sources" || scope == "search" && strings.EqualFold(key, "sources"):
-				value, ok = readValue(d, "sources")
-			case scope == "searchScrape" && key == "formats":
+			case scope == sourceTree || scope == searchRoot && strings.EqualFold(key, "sources"):
+				value, ok = readValue(d, sourceTree)
+			case scope == searchOptions && key == "formats":
 				value, ok = readSearchFormats(d)
-			case scope != "flat" && scope != "searchScrape" && strings.EqualFold(key, "scrapeOptions"):
+			case (scope == requestRoot || scope == searchRoot) && strings.EqualFold(key, "scrapeOptions"):
 				// Rollout eligibility has always distinguished an options
 				// object from an unsupported scalar or list.
 				var raw json.RawMessage
 				ok = d.Decode(&raw) == nil
 				if ok && raw[0] == '{' {
-					nested := "flat"
-					if scope == "search" && key == "scrapeOptions" {
-						nested = "searchScrape"
+					nested := flatObject
+					if scope == searchRoot && key == "scrapeOptions" {
+						nested = searchOptions
 					}
-					options := readFields(raw, nested)
+					options := readObject(raw, nested)
 					value, ok = options, options != nil
 				}
 			default:
@@ -257,7 +275,7 @@ func readValue(d *json.Decoder, scope string) (any, bool) {
 		token, err = d.Token()
 		return f, err == nil && token == json.Delim('}')
 	case json.Delim('['):
-		if scope != "sources" {
+		if scope != sourceTree {
 			return nil, false
 		}
 		var items []any
