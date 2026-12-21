@@ -205,7 +205,12 @@ pub async fn sync(page: &CrawledPage, allowed: bool) -> Result<(), String> {
             .as_deref()
             .unwrap_or_default()
             .chars()
-            .take(SNIPPET_CHARS)
+            .take(
+                page.directives()
+                    .max_snippet
+                    .unwrap_or(SNIPPET_CHARS)
+                    .min(SNIPPET_CHARS),
+            )
             .collect(),
     });
     store.update(&page.url, doc).await
@@ -235,11 +240,21 @@ fn combine(
         hit.score += 1.0 / (61 + rank) as f64;
     };
     lexical.enumerate().for_each(&mut add);
-    semantic
-        .into_iter()
-        .filter(|d| db.has_url(&d.url))
-        .enumerate()
-        .for_each(add);
+    // A vector payload can predate a withdrawal or a stricter snippet policy.
+    let mut rank = 0;
+    for vector in semantic {
+        if let Some(hit) = db.result_for_url(&vector.url)? {
+            add((
+                rank,
+                Document {
+                    url: hit.url,
+                    title: hit.title,
+                    snippet: hit.snippet,
+                },
+            ));
+            rank += 1;
+        }
+    }
     let mut results: Vec<_> = scores.into_values().collect();
     results.sort_by(|a, b| b.score.total_cmp(&a.score));
     results.truncate(limit);
@@ -314,6 +329,36 @@ mod tests {
         let fallback = combine(&db, "needle", Err("offline".into()), 1).unwrap();
         assert!(fallback.warning.is_some());
         assert_eq!(fallback.results.len(), 1);
+    }
+
+    #[test]
+    fn stale_vectors_cannot_restore_restricted_excerpts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = LocalIndex::open_for_write(dir.path()).unwrap();
+        let url = "https://example.com";
+        let page = Page {
+            url,
+            title: "Guide",
+            body: "日本語の本文",
+            lang: "ja",
+            snippet: "",
+        };
+        for (policy, expected) in [("max-snippet: 3", "日本語"), ("nosnippet", "")] {
+            db.add_with_directives(
+                &page,
+                None,
+                crate::crawl::header_directives(policy, crate::crawl::WEB_AGENT),
+            )
+            .unwrap();
+            db.commit().unwrap();
+            let stale = Document {
+                url: url.into(),
+                title: "Old".into(),
+                snippet: "stale".into(),
+            };
+            let hits = combine(&db, "absent", Ok(vec![stale]), 5).unwrap();
+            assert_eq!(hits.results[0].document.snippet, expected);
+        }
     }
 
     #[tokio::test]

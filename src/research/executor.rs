@@ -948,13 +948,7 @@ fn dissect(
 ) -> Result<(PageRead, Option<String>), String> {
     let document = crate::content::parse_html(body)?;
     let base = crate::content::document_base(&document, &url);
-    let mut directives = crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
-    if let Some(value) = x_robots_tag {
-        directives.merge(crate::crawl::header_directives(
-            value,
-            crate::crawl::WEB_AGENT,
-        ));
-    }
+    let directives = crate::crawl::page_directives(&document, x_robots_tag);
     let links = match &base {
         Some(base) if !directives.nofollow => {
             crate::crawl::crawlable_links_limited(&document, base, MAX_PAGE_LINKS)

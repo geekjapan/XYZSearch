@@ -853,17 +853,7 @@ pub(crate) async fn scrape_markup(
                 let feeds = crate::content::feed_links(&document, base.as_ref());
                 (!feeds.is_empty()).then_some(feeds)
             },
-            robots: {
-                let mut directives =
-                    crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
-                if let Some(value) = x_robots_tag.as_deref() {
-                    directives.merge(crate::crawl::header_directives(
-                        value,
-                        crate::crawl::WEB_AGENT,
-                    ));
-                }
-                directives.label()
-            },
+            robots: crate::crawl::page_directives(&document, x_robots_tag.as_deref()).label(),
             alternates: {
                 let alternates = crate::content::language_alternates(&document, base.as_ref());
                 (!alternates.is_empty()).then_some(alternates)

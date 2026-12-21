@@ -1170,6 +1170,7 @@ struct Fetched {
     title: String,
     body: String,
     lang: String,
+    directives: Directives,
     check: PageCheck,
     links: Vec<String>,
 }
@@ -2657,28 +2658,32 @@ impl CrawlWriter {
                 let fingerprint = (page.lang.clone(), crawl::content_fingerprint(&page.body));
                 if self.fingerprints.insert(fingerprint.clone()) {
                     self.content_hashes.insert(page.url.clone(), fingerprint);
+                    let document = Page {
+                        url: &page.url,
+                        title: &page.title,
+                        body: &page.body,
+                        lang: &page.lang,
+                        snippet: "",
+                    };
                     // The reader cannot see pending deletions by URL or by canonical language.
                     let already_stored = !self.staged_urls.contains(&page.url)
                         && (page.url == page.canonical
                             || !self.staged_aliases.contains(&alias_key))
                         && crawl.matching_meta_hash(&page.url) == Some(page.check.hash)
                         && match index {
-                            Some(index) => {
-                                index.matches_crawled(&page.url, &page.lang, &page.canonical)?
-                            }
+                            Some(index) => index.matches_crawled_page(
+                                &document,
+                                &page.canonical,
+                                page.directives,
+                            )?,
                             None => false,
                         };
                     if !already_stored {
                         if let Some(index) = index.filter(|_| !crawl.dry_run) {
-                            index.add_crawled(
-                                &Page {
-                                    url: &page.url,
-                                    title: &page.title,
-                                    body: &page.body,
-                                    lang: &page.lang,
-                                    snippet: "",
-                                },
-                                &page.canonical,
+                            index.add_with_directives(
+                                &document,
+                                Some(&page.canonical),
+                                page.directives,
                             )?;
                             self.dirty = true;
                         }
@@ -3486,16 +3491,7 @@ fn fetch(
     if !response.status().is_success() {
         return Fetch::Transient;
     }
-    let mut directives = response
-        .headers()
-        .get_all("x-robots-tag")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .map(|value| crawl::header_directives(value, crawl::PRODUCT))
-        .fold(Directives::default(), |all, one| Directives {
-            noindex: all.noindex || one.noindex,
-            nofollow: all.nofollow || one.nofollow,
-        });
+    let mut directives = crawl::response_directives(response.headers(), crawl::PRODUCT);
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -3551,9 +3547,7 @@ fn fetch(
             Fetch::Skipped
         };
     };
-    let meta = crawl::meta_directives(&html, crawl::PRODUCT);
-    directives.noindex |= meta.noindex;
-    directives.nofollow |= meta.nofollow;
+    directives.merge(crawl::meta_directives(&html, crawl::PRODUCT));
 
     let follow = depth < max_depth && !directives.nofollow;
     // Links that may not be followed still matter to a deletion pass: pages
@@ -3606,6 +3600,7 @@ fn fetch(
         title,
         body: text,
         lang,
+        directives,
         check: PageCheck {
             hash,
             etag: etag.filter(|_| same_document),

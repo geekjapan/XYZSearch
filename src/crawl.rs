@@ -78,18 +78,25 @@ pub fn normalize_url(raw: &str) -> Option<String> {
 pub struct Directives {
     pub noindex: bool,
     pub nofollow: bool,
+    /// Maximum excerpt length in characters. Zero represents nosnippet.
+    pub max_snippet: Option<usize>,
 }
 
 impl Directives {
     /// A compact `"noindex,nofollow"`-style label for API answers; `None`
     /// when the page restricts nothing — the usual case stays absent.
     pub fn label(self) -> Option<String> {
-        let mut tokens = Vec::with_capacity(2);
+        let mut tokens = Vec::with_capacity(3);
         if self.noindex {
-            tokens.push("noindex");
+            tokens.push("noindex".to_string());
         }
         if self.nofollow {
-            tokens.push("nofollow");
+            tokens.push("nofollow".to_string());
+        }
+        match self.max_snippet {
+            Some(0) => tokens.push("nosnippet".to_string()),
+            Some(n) => tokens.push(format!("max-snippet:{n}")),
+            None => {}
         }
         (!tokens.is_empty()).then(|| tokens.join(","))
     }
@@ -99,22 +106,43 @@ impl Directives {
     pub fn merge(&mut self, other: Directives) {
         self.noindex |= other.noindex;
         self.nofollow |= other.nofollow;
+        if let Some(n) = other.max_snippet {
+            self.limit_snippet(n);
+        }
+    }
+
+    fn limit_snippet(&mut self, limit: usize) {
+        self.max_snippet = Some(self.max_snippet.map_or(limit, |n| n.min(limit)));
     }
 
     fn absorb(&mut self, text: &str) {
         let lowered = text.to_ascii_lowercase();
-        for token in lowered
+        let mut tokens = lowered
             .split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace())
-            .map(str::trim)
-        {
+            .filter(|s| !s.is_empty())
+            .peekable();
+        while let Some(token) = tokens.next() {
             match token {
                 "noindex" => self.noindex = true,
                 "nofollow" => self.nofollow = true,
+                "nosnippet" => self.limit_snippet(0),
+                "max-snippet:" => {
+                    if let Some(n) = tokens.peek().and_then(|s| s.parse().ok()) {
+                        self.limit_snippet(n);
+                    }
+                }
                 "none" => {
                     self.noindex = true;
                     self.nofollow = true;
                 }
-                _ => {}
+                _ => {
+                    if let Some(n) = token
+                        .strip_prefix("max-snippet:")
+                        .and_then(|s| s.parse().ok())
+                    {
+                        self.limit_snippet(n);
+                    }
+                }
             }
         }
     }
@@ -191,9 +219,15 @@ pub fn header_directives(value: &str, our_agent: &str) -> Directives {
         match part.split_once(':') {
             Some((agent, rest)) if !agent.is_empty() && !agent.contains(char::is_whitespace) => {
                 let agent = agent.trim().to_ascii_lowercase();
+                if agent == "max-snippet" {
+                    if applies {
+                        directives.absorb(part);
+                    }
+                    continue;
+                }
                 if matches!(
                     agent.as_str(),
-                    "max-snippet" | "max-image-preview" | "max-video-preview" | "unavailable_after"
+                    "max-image-preview" | "max-video-preview" | "unavailable_after"
                 ) {
                     continue;
                 }
@@ -214,6 +248,28 @@ pub fn header_directives(value: &str, our_agent: &str) -> Directives {
             _ if applies => directives.absorb(part),
             _ => {}
         }
+    }
+    directives
+}
+
+/// A user-agent prefix only scopes the header field where it appears.
+pub fn response_directives(headers: &reqwest::header::HeaderMap, agent: &str) -> Directives {
+    let mut directives = Directives::default();
+    for value in headers
+        .get_all("x-robots-tag")
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+    {
+        directives.merge(header_directives(value, agent));
+    }
+    directives
+}
+
+/// Merge the served document and the reader's response directives.
+pub fn page_directives(html: &Html, headers: Option<&str>) -> Directives {
+    let mut directives = meta_directives(html, WEB_AGENT);
+    if let Some(value) = headers {
+        directives.merge(header_directives(value, WEB_AGENT));
     }
     directives
 }
@@ -782,6 +838,24 @@ mod tests {
     }
 
     #[test]
+    fn the_strictest_applicable_snippet_limit_wins_across_fields_and_markup() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.append("x-robots-tag", "other: noindex, nosnippet".parse().unwrap());
+        headers.append("x-robots-tag", "max-snippet: 9".parse().unwrap());
+        headers.append("x-robots-tag", "rustxng: nofollow".parse().unwrap());
+        let fields = response_directives(&headers, WEB_AGENT);
+        assert_eq!(fields.label().as_deref(), Some("nofollow,max-snippet:9"));
+        let html = Html::parse_document("<meta name=robots content='MAX-SNIPPET:4'>");
+        let merged = page_directives(&html, fields.label().as_deref());
+        assert_eq!(merged.label().as_deref(), Some("nofollow,max-snippet:4"));
+        for limit in ["nosnippet", "max-snippet:0", "rustxng: max-snippet: 0"] {
+            let mut d = merged;
+            d.merge(header_directives(limit, WEB_AGENT));
+            assert_eq!(d.label().as_deref(), Some("nofollow,nosnippet"));
+        }
+    }
+
+    #[test]
     fn meta_directives_are_read_from_robots_meta() {
         let html = Html::parse_document(
             r#"<head><meta name="robots" content="noindex,follow"></head><body>x</body>"#,
@@ -790,7 +864,8 @@ mod tests {
             meta_directives(&html, PRODUCT),
             Directives {
                 noindex: true,
-                nofollow: false
+                nofollow: false,
+                max_snippet: None,
             }
         );
         let other = Html::parse_document(r#"<meta name="googlebot" content="noindex">"#);

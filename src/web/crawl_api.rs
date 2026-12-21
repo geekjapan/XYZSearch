@@ -285,6 +285,15 @@ impl PageOutcome {
     }
 }
 
+impl CrawledPage {
+    pub(crate) fn directives(&self) -> crate::crawl::Directives {
+        crate::crawl::header_directives(
+            self.robots.as_deref().unwrap_or_default(),
+            crate::crawl::WEB_AGENT,
+        )
+    }
+}
+
 impl BudgetedPage for CrawledPage {
     fn parts(&mut self) -> PageParts<'_> {
         PageParts {
@@ -441,13 +450,7 @@ fn dissect(
     let author = crate::content::page_author(&document);
     let published = crate::content::page_published(&document);
     let modified = crate::content::page_modified(&document);
-    let mut directives = crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
-    if let Some(value) = x_robots_tag {
-        directives.merge(crate::crawl::header_directives(
-            value,
-            crate::crawl::WEB_AGENT,
-        ));
-    }
+    let directives = crate::crawl::page_directives(&document, x_robots_tag);
     let robots = directives.label();
     // RFC 8288 `Link:` targets resolve against the request URI — the
     // served URL — never the page's declared `<base href>`.

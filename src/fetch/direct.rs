@@ -431,8 +431,7 @@ enum PageBody {
         html_media_type: Option<&'static str>,
         /// Lower-cased media type without parameters, for structured documents.
         media_type: String,
-        /// `X-Robots-Tag` response header values, joined; a crawler must see
-        /// them to honour a `nofollow` the markup never mentions.
+        /// The response restrictions applicable to the reader's product token.
         x_robots_tag: Option<String>,
         /// `Last-Modified` of the final response, for freshness callers.
         last_modified: Option<String>,
@@ -2075,15 +2074,8 @@ impl PageReader {
             "application/xhtml+xml" => Some("application/xhtml+xml"),
             _ => None,
         };
-        let x_robots_tag = {
-            let values: Vec<String> = response
-                .headers()
-                .get_all("x-robots-tag")
-                .iter()
-                .filter_map(|value| value.to_str().ok().map(str::to_string))
-                .collect();
-            (!values.is_empty()).then(|| values.join(", "))
-        };
+        let x_robots_tag =
+            crate::crawl::response_directives(response.headers(), crate::crawl::WEB_AGENT).label();
         let last_modified = response
             .headers()
             .get(reqwest::header::LAST_MODIFIED)

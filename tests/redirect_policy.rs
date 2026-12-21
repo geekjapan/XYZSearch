@@ -229,7 +229,9 @@ fn crawl_site_respects_snippet_changes_and_withdrawal_in_local_search() {
 #[ignore = "uses a private job directory in the parent test"]
 async fn robots_job_worker() {
     assert!(std::env::var_os("XYZ_TEST_ROBOTS").is_some());
-    let index = format!("{}/index", std::env::var("XYZ_JOB_DIR").unwrap());
+    let root = std::path::PathBuf::from(std::env::var("XYZ_JOB_DIR").unwrap());
+    let index = root.join("index");
+    let index = index.to_str().unwrap();
     let version = Arc::new(AtomicUsize::new(0));
     let current = version.clone();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -250,10 +252,21 @@ async fn robots_job_worker() {
     let address = serve(site).await;
     let overrides = [("example.com".into(), address)];
     let page = format!("http://example.com:{}/page", address.port());
+    let folder = root.join("themes/guide");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("theme.json"),
+        json!({
+            "name":"guide","keywords":["documentkeyword"],"seeds":[page],
+            "max_pages":2,"max_depth":1,"per_host":2,
+        })
+        .to_string(),
+    )
+    .unwrap();
     for stage in 0..3 {
         version.store(stage, Ordering::SeqCst);
         let status = run_job(
-            &indexed_app(&overrides, &index),
+            &indexed_app(&overrides, index),
             "crawl_site",
             json!({"url":page, "max_depth":1, "index":true}),
         )
@@ -262,7 +275,7 @@ async fn robots_job_worker() {
         assert_eq!(status["processed"], 1);
         assert_eq!(status["indexed"], usize::from(stage != 2));
         let result = post(
-            &indexed_app(&overrides, &index),
+            &indexed_app(&overrides, index),
             "/v2/search",
             json!({"query":"documentkeyword", "mode":"local"}),
         )
@@ -282,6 +295,24 @@ async fn robots_job_worker() {
             } else {
                 assert_eq!(web[0]["description"], "");
             }
+        }
+        let app = indexed_app(&overrides, index);
+        let theme = run_job(&app, "crawl_theme", json!({"name":"guide"})).await;
+        assert_eq!(theme["processed"], 1, "{theme}");
+        assert_eq!(theme["indexed"], status["indexed"]);
+        let found = post(
+            &app,
+            "/api/v1/tools/search_theme",
+            json!({
+                "name":"guide", "query":"documentkeyword"
+            }),
+        )
+        .await;
+        if stage == 2 {
+            assert_eq!(found["results"], json!([]));
+        } else {
+            assert_eq!(found["results"][0]["url"], page);
+            assert_eq!(found["results"][0]["snippet"], web[0]["description"]);
         }
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
