@@ -15,6 +15,7 @@ func TestDisabledLegacyNeverReceivesARequest(t *testing.T) {
 	const fresh = "Bearer xyz_test"
 	// Both a compatibility search and a dedicated job remain possible.
 	f.send("POST", "/v2/search", query, source, old, "xyzsearch", 200)
+	f.send("POST", "/v2/search", `{"query":"q","sources":[{"type":"web"}]}`, source, old, "xyzsearch", 200)
 	f.send("POST", "/v2/crawl", "{}", source, fresh, "xyzsearch", 200)
 	f.send("GET", "/v2/crawl/job", "", source, fresh, "xyzsearch", 200)
 	f.send("DELETE", "/v2/crawl/job", "", source, fresh, "xyzsearch", 200)
