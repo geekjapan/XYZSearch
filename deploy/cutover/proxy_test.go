@@ -159,7 +159,7 @@ func TestRoutingLog(t *testing.T) {
 		path, body, auth, backend, route, reason string
 		status                                   int
 	}{
-		{"/v2/crawl/private-job", query, key, "firecrawl", "crawl", "legacy_only", 200},
+		{"/v2/crawl/private-job", query, key, "firecrawl", "other", "legacy_only", 200},
 		{"/agents/private-agent/mcp", query, "Bearer xyz_private", "xyzsearch", "mcp", "native", 200},
 		{"/v2/search", query, key, "xyzsearch", "search", "translated", 200},
 		{"/v2/%73earch", query, key, "firecrawl", "other", "noncanonical", 200},

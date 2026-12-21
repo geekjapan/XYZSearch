@@ -44,6 +44,45 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(message=bad), self.assertRaises(ValueError):
                 parse_operation(bad)
 
+    def test_legacy_only_operations_remain_dependencies(self):
+        operations = """
+            root production_check liveness readiness search_v1 map_v1 scrape_status
+            crawl_preview crawl_active crawl_ongoing crawl_errors batch_errors
+            extract_status agent_status agent_cancel browser_list interact_list
+            browser_replay interact_replay browser_replay_page interact_replay_page
+        """.split()
+        for op in operations:
+            for backend, status in [('firecrawl', 200), ('none', 409)]:
+                with self.subTest(op=op, backend=backend):
+                    message = f'backend={backend} route={op} status={status} ms=1 reason=legacy_only'
+                    self.assertEqual(parse_operation(message), (backend, op, status, 1, 'legacy_only'))
+                    data = report(series() + [event(message)], CLEAR, now=END)
+                    self.assertEqual(data['blockers'], ['legacy_dependency_or_cycle'])
+                    self.assertEqual(data['old_dispatches'], int(backend == 'firecrawl'))
+                    self.assertEqual(data['blocked_handoffs'], int(backend == 'none'))
+                    self.assertFalse(data['eligible'])
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                parse_operation(OK.replace('route=search', f'route={op}'))
+
+    def test_legacy_labels_cannot_clear_an_unsupported_request(self):
+        for message in [
+            'backend=xyzsearch route=agent_status status=404 ms=1 reason=native',
+            'backend=firecrawl route=crawl_active status=200 ms=1 reason=noncanonical',
+            'backend=none route=browser_list status=422 ms=1 reason=blocked',
+            'backend=none route=agent_cancel status=422 ms=1 reason=legacy_only',
+            'backend=firecrawl route=agent_status status=200 ms=1',
+            'backend=firecrawl route=agent_get status=200 ms=1 reason=legacy_only',
+        ]:
+            with self.subTest(message=message):
+                data = report(series() + [event(message)], CLEAR, now=END)
+                self.assertEqual(data['unclassified'], 1)
+                self.assertFalse(data['eligible'])
+        historical = 'backend=firecrawl route=other status=200 ms=1 reason=legacy_only'
+        data = report(series() + [event(historical)], CLEAR, now=END)
+        self.assertEqual(data['unknown_operation'], 1)
+        self.assertEqual(data['old_dispatches'], 1)
+        self.assertFalse(data['eligible'])
+
     def test_dashboard_retains_seven_utc_days_of_counts_only(self):
         rows = series() + [
             event('backend=firecrawl route=search status=503 ms=1', END),
@@ -152,6 +191,28 @@ class RetirementTests(unittest.TestCase):
                 self.assertFalse(historical['eligible'])
                 self.assertEqual(historical['missing_reason'], 1)
                 self.assertEqual(historical['unclassified'], 0)
+
+    def test_unrecognized_native_operation_cannot_hide_behind_a_successful_window(self):
+        self.assertTrue(report(series(), CLEAR, now=END)['eligible'])
+        for status in (200, 404, 405):
+            with self.subTest(status=status):
+                row = event(f'backend=xyzsearch route=other status={status} ms=1 reason=native', END)
+                data = report(series() + [row], CLEAR, now=END)
+                self.assertFalse(data['eligible'])
+                self.assertEqual(data['unknown_operation'], 1)
+                self.assertEqual(data['observation']['last_disqualifying_utc'], utc(END))
+
+    def test_dashboard_counts_old_operations_without_exporting_their_names(self):
+        rows = [
+            event('backend=firecrawl route=crawl_active status=200 ms=1 reason=legacy_only', END),
+            event('backend=none route=agent_status status=409 ms=1 reason=legacy_only', END),
+        ]
+        view = dashboard(rows, now=END)
+        self.assertEqual(view['unclassified'], 0)
+        self.assertEqual(view['days'], [dict(day=END // DAY * DAY, requests=2, firecrawl=1,
+                                             standby=0, blocked=1, missing_reason=0)])
+        self.assertNotIn('agent_status', json.dumps(view))
+        self.assertNotIn('crawl_active', json.dumps(view))
 
     def test_denied_handoffs_require_the_gateway_status(self):
         for reason, status in [('cycle', 508), ('legacy_only', 409), ('unverified_identity', 403),
