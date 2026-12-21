@@ -19,11 +19,12 @@ class DeveloperArchivesTests(unittest.TestCase):
                          root='', revision='2.5', lang='en', catalog='numpy.inv', notice='numpy.LICENSE',
                          credit='NumPy Developers', license='BSD-3-Clause', license_url='https://numpy.org/license',
                          scope=['reference/'])
-        (self.root / 'numpy.org.robots').write_text('User-agent: *\nDisallow: /doc/2.5/reference/blocked')
+        (self.root / 'numpy.org.robots').write_text('User-agent: *\nDisallow: /doc/*/blocked.html$')
         (self.root / 'numpy.LICENSE').write_text('Redistribution terms\n')
 
     def convert(self, site=None, **files):
-        pins = {p.name: dict(sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+        pins = {p.name: dict(sha256=hashlib.sha256(p.read_bytes()).hexdigest(), status=200,
+                             url='https://numpy.org/' + ('robots.txt' if p.suffix == '.robots' else p.name))
                 for p in self.root.iterdir() if p.is_file()}
         pins.update(files)
         return build(self.root, self.target, {'files': pins, 'sources': {'sample': site or self.site}})
@@ -131,6 +132,51 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual(row['url'], self.site['base'] + suffix)
         self.assertEqual(row['title'], 'String#include?')
         self.assertEqual(row['body'], one + ' ' + two)
+
+
+    def test_markdown_sources_require_public_paths_and_exclude_drafts(self):
+        text = 'Understand how the container runtime manages the process and filesystem of a running container.'
+        raw = '---\ntitle: Containers\n---\n' + text
+        draft = raw.replace('title:', 'draft: true\ntitle:')
+        site = self.archive({'content/manuals/engine/_index.md': raw, 'content/manuals/engine/draft.md': draft,
+                             'content/manuals/engine/not-listed.md': raw}, ['engine/', 'engine/draft/'])
+        self.convert(dict(site, reader='docker', scope=['engine/']))
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['url'], self.site['base'] + 'engine/')
+        self.assertEqual(row['body'], text)
+
+    def test_go_strips_legacy_html_extension_and_omits_templates(self):
+        text = 'In this tutorial you will install the programming language and build a command using modules.'
+        page = '<!--{"Title": "Get started"}--><p>' + text + '</p>{{template "download"}}'
+        site = self.archive({'_content/doc/tutorial/start.html': page}, [])
+        (self.root / 'site.xml').write_text('<a href="/doc/tutorial/start.html">A tutorial</a>')
+        self.convert(dict(site, reader='go'))
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['title'], 'Get started')
+        self.assertEqual(row['body'], text)
+        self.assertTrue(row['url'].endswith('/doc/tutorial/start'))
+
+    def test_typescript_uses_public_permalink(self):
+        text = 'Narrowing a union type allows TypeScript to refine a variable inside a conditional statement.'
+        page = '---\ntitle: Narrowing\npermalink: /docs/handbook/2/narrowing.html\n---\n' + text
+        site = self.archive({'packages/documentation/copy/en/handbook-v2/Narrowing.md': page}, [])
+        (self.root / 'site.xml').write_text('<a href="/docs/handbook/2/narrowing.html">Types</a>')
+        self.convert(dict(site, reader='typescript'))
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['title'], 'Narrowing')
+        self.assertTrue(row['url'].endswith('/docs/handbook/2/narrowing.html'))
+
+
+    def test_archive_redirect_must_have_an_allowed_policy(self):
+        (self.root / 'mirror.org.robots').write_text('User-agent: *\nDisallow: /*.zip$')
+        (self.root / 'numpy.zip').write_bytes(b'archive')
+        mirror = dict(status=200, url='https://mirror.org/robots.txt',
+                      sha256=hashlib.sha256((self.root / 'mirror.org.robots').read_bytes()).hexdigest())
+        archive = dict(url='https://numpy.org/numpy.zip', redirects=['https://mirror.org/numpy.zip'],
+                       sha256=hashlib.sha256(b'archive').hexdigest())
+        with self.assertRaises(ValueError):
+            self.convert(**{'mirror.org.robots': mirror, 'numpy.zip': archive})
+        self.assertFalse(self.target.exists())
 
 
 if __name__ == '__main__':

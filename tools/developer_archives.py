@@ -11,10 +11,10 @@ import stat
 import tarfile
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
-from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 import zlib
 
+from archive_policy import Robots
 from manual_archives import digest, line, prose
 
 
@@ -22,13 +22,32 @@ PINS = Path(__file__).resolve().parents[1] / 'docs/developer-sources.json'
 MAX_CATALOG = 8 << 20
 
 
+def allowed(policies, url):
+    host = urlsplit(url).hostname
+    if host not in policies:
+        raise ValueError(f'Missing robots file for {host}')
+    return policies[host] is None or policies[host].allowed(url)
+
+
 def verify_inputs(root, files):
+    policies = {}
     for name, pin in files.items():
         path = root / name
         limit = 192 << 20 if name.endswith(('.zip', '.tar.gz')) else MAX_CATALOG
         if (path.is_symlink() or not path.is_file() or path.stat().st_size > limit
                 or digest(path) != pin['sha256']):
             raise ValueError(f'Unexpected size, type or checksum for {name}')
+        if name.endswith('.robots'):
+            host = name.removesuffix('.robots')
+            if pin['url'] != f'https://{host}/robots.txt' or pin['status'] not in (200, 404):
+                raise ValueError(f'Unverified robots file {name}')
+            policies[host] = None if pin['status'] == 404 else Robots(path.read_text())
+    for name, pin in files.items():
+        if not name.endswith('.robots'):
+            for url in [pin['url'], *pin.get('redirects', [])]:
+                if not allowed(policies, url):
+                    raise ValueError(f'Blocked input URL {url}')
+    return policies
 
 
 def documents(path, source, matches):
@@ -226,13 +245,66 @@ def ruby(root, source, counts):
             yield name, suffix, title, ' '.join(parts)
 
 
-READERS = {'sphinx': sphinx, 'postgres': postgres, 'ruby': ruby}
+def guides(root, source, counts):
+    reader = source['reader']
+    if reader == 'docker':
+        published = sitemap(root, source, counts)
+        pattern = r'content/(manuals|reference)/.+\.md'
+    else:
+        page = (root / source['catalog']).read_text()
+        if hidden(page):
+            raise ValueError('Hidden contents page')
+        published = set(re.findall(r'href="/((?:docs?|ref)/[^"?#]+)"', page))
+        if reader == 'go':
+            published = {path.removesuffix('.html') for path in published}
+            pattern = r'_content/(doc|ref)/.+\.(md|html)'
+        else:
+            pattern = r'packages/documentation/copy/en/.+\.md'
+        counts['published'] = len(published)
+    for name, raw in documents(root / source['archive'], source, re.compile(pattern).fullmatch):
+        if raw.startswith('<!--{') and reader == 'go':
+            meta, _, body = raw[4:].partition('-->')
+            fields = {k.lower(): v for k, v in json.loads(meta).items()}
+        elif raw.startswith('---\n'):
+            meta, _, body = raw[4:].partition('\n---\n')
+            fields = {k: v.strip().strip('"\'') for k, v in re.findall(r'(?m)^(\w+): *(.*)$', meta)}
+        else:
+            counts['hidden_or_invalid'] += 1
+            continue
+        title = fields.get('title')
+        if (not title or 'draft' in title.lower() or hidden(body)
+                or fields.keys() & {'draft', 'hidden', 'noindex', 'redirect', 'archived', 'robots'}):
+            counts['hidden_or_invalid'] += 1
+            continue
+        if reader == 'docker':
+            path = name.removeprefix('content/').removeprefix('manuals/').removesuffix('.md')
+            suffix = fields.get('url', path.removesuffix('/_index') + '/').lstrip('/')
+            if (not suffix.startswith(tuple(source['scope'])) or 'release-notes' in suffix
+                    or suffix.endswith('/feedback/') or suffix.startswith(
+                        ('security/security-announcements/', 'security/authentication/2fa/'))):
+                counts['outside_scope'] += 1
+                continue
+        elif reader == 'go':
+            suffix = name.removeprefix('_content/').rsplit('.', 1)[0].removesuffix('/index')
+            if suffix + '/' in published:
+                suffix += '/'
+        else:
+            suffix = fields.get('permalink', '').lstrip('/')
+        if suffix not in published:
+            counts['unpublished'] += 1
+            continue
+        body = re.sub(r'(?s)\{\{.*?\}\}|\{#[^}]*\}', ' ', body)
+        yield name, suffix, title, prose(body)
+
+
+READERS = {'sphinx': sphinx, 'postgres': postgres, 'ruby': ruby,
+           'go': guides, 'typescript': guides, 'docker': guides}
 
 
 def build(root, target, pins=None):
     if pins is None:
         pins = json.loads(PINS.read_text())
-    verify_inputs(root, pins['files'])
+    policies = verify_inputs(root, pins['files'])
     target.mkdir(parents=True)
     totals = {}
     accepted, unique = set(), {}
@@ -241,8 +313,6 @@ def build(root, target, pins=None):
         for key, source in pins['sources'].items():
             counts = Counter()
             lang, base = source['lang'], source['base']
-            rules = RobotFileParser()
-            rules.parse((root / (urlsplit(base).hostname + '.robots')).read_text().splitlines())
             notice = source['notice']
             (target / notice).write_bytes((root / notice).read_bytes())
             credit = {k: source[k] for k in ('revision', 'license', 'license_url', 'credit', 'notice')}
@@ -252,7 +322,7 @@ def build(root, target, pins=None):
                     counts['invalid_url'] += 1
                     continue
                 url = base + suffix
-                if not rules.can_fetch('XYZSearch', url):
+                if not allowed(policies, url):
                     counts['blocked'] += 1
                     continue
                 if not title or len(body) < 80 or (lang == 'ja' and not re.search('[ぁ-んァ-ン一-龠]', body)):
