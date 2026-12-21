@@ -65,7 +65,21 @@ def test(binary):
         python.write_text(CHILD)
         python.chmod(stat.S_IRWXU)
         scope = d / 'scope'
-        scope.write_text(json.dumps(dict(theme='docs', agents=['accepted'], urls=[a, b])))
+        # Both the first local result window and a multi-host cap used to be
+        # applied before permission filtering. The only eligible article is
+        # weaker than every denied title match and has no dense candidate.
+        authorized = 'https://manual.example/authorized'
+        command('upsert-url', authorized, '--title', 'permitted',
+                '--body', 'scopeboundary hostboundary')
+        for number in range(24):
+            command('upsert-url', f'https://rank{number}.example/denied',
+                    '--title', f'scopeboundary {number}', '--body', 'scopeboundary')
+        for number in range(4):
+            command('upsert-url', f'https://manual.example/denied/{number}',
+                    '--title', f'hostboundary {number}', '--body', 'hostboundary')
+        command('upsert-url', 'https://another.example/denied',
+                '--title', 'hostboundary different host', '--body', 'hostboundary')
+        scope.write_text(json.dumps(dict(theme='docs', agents=['accepted'], urls=[a, b, authorized])))
         options = dict(XYZ_VECTOR_GENERATION=tmp, XYZ_VECTOR_PYTHON=str(python),
                        XYZ_VECTOR_MODELS=tmp, XYZ_VECTOR_MODEL='e5', XYZ_VECTOR_SCOPE=str(scope))
 
@@ -77,6 +91,11 @@ def test(binary):
             status, result = query()
             assert status == 200 and 'Missing local embedding model' in result['warning']
             assert [hit['url'] for hit in result['results']] == [a]
+            for word in ['scopeboundary', 'hostboundary']:
+                for keywords_only in (True, False):
+                    status, result = query(query=word, keywords_only=keywords_only)
+                    assert status == 200 and result['ranking'] == 'keyword', result
+                    assert [hit['url'] for hit in result['results']] == [authorized], (word, result)
 
         (d / 'e5').mkdir()
         for name in ('model.onnx', 'tokenizer.json'):
