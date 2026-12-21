@@ -231,6 +231,7 @@ components:
         ready: { type: boolean }
         engines: { type: integer, minimum: 0 }
         local_index: { type: boolean }
+        generation: { type: string, pattern: "^[0-9a-f]{64}$", description: Active verified release ID. Omitted for a plain index. }
         reasons:
           type: array
           items: { type: string }
