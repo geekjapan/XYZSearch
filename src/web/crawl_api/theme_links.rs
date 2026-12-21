@@ -28,7 +28,7 @@ impl JobScope {
         let mut seen = BTreeSet::new();
         let mut topical = Vec::new();
         let mut other = Vec::new();
-        let visible = html.select(&anchors).filter(|anchor| {
+        let scoped = html.select(&anchors).filter(|anchor| {
             scope.as_ref().is_none_or(|css| {
                 css.matches(anchor)
                     || anchor
@@ -37,7 +37,7 @@ impl JobScope {
                         .any(|parent| css.matches(&parent))
             })
         });
-        for anchor in visible.take(crate::crawl::MAX_PAGE_LINKS) {
+        for anchor in scoped.take(crate::crawl::MAX_PAGE_LINKS) {
             if anchor
                 .attr("rel")
                 .is_some_and(crate::crawl::rel_forbids_following)
@@ -54,9 +54,15 @@ impl JobScope {
             let Some(url) = crate::crawl::normalize_url(target.as_str()) else {
                 continue;
             };
-            let label = anchor
-                .text()
-                .flat_map(str::chars)
+            // field_nodes yields the anchor first only when it is readable.
+            // A hidden anchor must not qualify even through its URL path.
+            let mut nodes = crate::content::field_nodes(anchor);
+            if nodes.next().is_none() {
+                continue;
+            }
+            let label = nodes
+                .filter_map(|node| node.value().as_text())
+                .flat_map(|text| crate::content::visibility::prose_chars(text).map(|(_, c)| c))
                 .take(512)
                 .collect::<String>();
             let context = format!("{label} {}", target.path()).to_lowercase();
