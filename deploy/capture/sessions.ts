@@ -285,7 +285,7 @@ async function snapshot(session: Session, persistent: boolean, options: unknown)
   const html = await page.content();
   if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
   const snapshot = await page.evaluate(readLayout, { limit: 2000000, html });
-  const safe = persistent ? await page.evaluate(sessionHTML) : { html, title: await page.title() };
+  const safe = persistent ? await sessionHTML(page) : { html, title: await page.title() };
   const accessibility = options === undefined ? undefined :
     await (session.accessibility ??= new AccessibleControls(page, session.cdp)).take(options);
   session.checkAccess();
