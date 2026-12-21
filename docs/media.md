@@ -13,7 +13,7 @@
 | `get_feed` | RSS または Atom の URL を指定する。タイトル、リンク、公開日、更新日を返す。 |
 | `get_sitemap` | XML サイトマップかサイトマップ索引の URL を指定する。子サイトマップは自動でたどらない。 |
 | `get_site_graph` | ページから同じオリジンへの直接リンクを `from` と `to` で返す。 |
-| `extract_tables`、`extract_lists`、`extract_schema` | HTML の表の行、リスト項目、有効な JSON-LD ブロックをそれぞれ文書順に返す。 |
+| `extract_tables`、`extract_lists`、`extract_schema` | HTML の表の行、リスト項目、有効な JSON-LD ブロックをそれぞれ文書順に返す。表は[型付きセルとグラフの出典](tables.md)も選べる。 |
 | `extract_content`、`refresh_page`、`read_pdf` | `read_page` と同じ文字単位の `offset` と `max_chars` を使う。`refresh_page` はセッションの本文キャッシュを使わず再取得する。PDF は Poppler の `pdftotext` が必要で、OCR は行わない。 |
 | `get_screenshot` | `url` の最終 URL を確認し、`data[0].screenshot` に撮影結果を返す。Compose 標準の出力は 1280 × 800 の JPEG データ URL。応答全体の上限は 2 MB。 |
 
