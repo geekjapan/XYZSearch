@@ -35,7 +35,7 @@ python3 tools/index_standby.py sync --target "$REPLICA" --bundle "$INCOMING" \
   --expect "$GRANTS_SHA256"
 ```
 
-4. 予備は専用のサービスアカウントで、外部通信を禁じ、保存先を読み取り専用にして起動する。書き込める作業ディレクトリは別に設ける。稼働中の更新では起動済みの予備に SIGHUP を送る。予備の `/readyz` の `generation` と送信元の `generation` を照合する。
+4. 予備は専用のサービスアカウントで、外部通信を禁じ、公開済み世代を変更できない設定で起動する。Tantivy が使うロックファイルへの書き込みは許可する。書き込める作業ディレクトリは別に設ける。稼働中の更新では起動済みの予備に SIGHUP を送る。予備の `/readyz` の `generation` と送信元の `generation` を照合する。
 
 ```sh
 XYZ_ALLOW_INDEX=0 XYZ_ALLOW_FETCH=0 XYZ_JOB_DIR="$SCRATCH" \

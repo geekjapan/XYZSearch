@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
@@ -56,7 +57,7 @@ func (s *standbySearch) permitted(authorization string) string {
 		return ""
 	}
 	age := time.Since(time.Unix(grant.VerifiedAt, 0))
-	if age < 0 || age > 24*time.Hour || len(grant.Generation) != 64 {
+	if age < 0 || age >= 24*time.Hour || len(grant.Generation) != 64 {
 		return ""
 	}
 	if _, err := hex.DecodeString(grant.Generation); err != nil {
@@ -77,15 +78,22 @@ func dialFailure(err error) bool {
 // Only a connection failure can start failover. Received HTTP errors, a
 // broken response or a timeout after sending a request are never replayed.
 func probe(ctx context.Context, base *url.URL, generation string) (ready, disconnected bool) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String()+"/readyz", nil)
 	if err != nil {
 		return false, false
 	}
-	resp, err := upstream.RoundTrip(req)
+	// The probe deadline is shorter than the normal dial timeout. A deadline
+	// while still connecting preserves failover. After TCP connected, an
+	// unanswered health check is a live but unready primary.
+	var connected atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+	resp, err := upstream.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	if err != nil {
-		return false, dialFailure(err)
+		dialTimeout := !connected.Load() && errors.Is(ctx.Err(), context.DeadlineExceeded)
+		return false, parent.Err() == nil && (dialFailure(err) || dialTimeout)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
