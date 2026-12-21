@@ -102,3 +102,84 @@ fn captures_only_on_request_and_replays_without_touching_live_data() {
     assert!(!root.join("jobs").exists());
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
+
+#[test]
+fn one_restricted_source_prevents_the_entire_archive() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let deny = |mut row: Value| {
+        if row["url"] == "https://example.org/guide" {
+            row["url"] = json!("https://example.org/other");
+        }
+        let output = record(root, json!([response(), row]));
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("archive rejected"), "{error}");
+        assert!(!error.contains("HUSH"));
+        assert!(!root.join("vault").exists());
+    };
+    for key in ["rights", "retain_until", "fetched_at", "origin"] {
+        let mut src = response();
+        src.as_object_mut().unwrap().remove(key);
+        deny(src);
+    }
+    for (key, value) in [
+        ("status", json!(403)),
+        ("robots_allowed", json!(false)),
+        ("status", json!(206)),
+    ] {
+        let mut src = response();
+        src["origin"][key] = value;
+        deny(src);
+    }
+    for (name, value) in [
+        ("X-Robots-Tag", "noindex"),
+        ("X-Robots-Tag", "noarchive"),
+        ("x-robots-tag", "nosnippet"),
+        ("Cache-Control", "max-age=30, no-store"),
+        ("Cache-Control", "private"),
+        ("cf-mitigated", "challenge"),
+        ("Cookie", "HUSH"),
+        ("Set-Cookie", "HUSH"),
+        ("Authorization", "Bearer HUSH"),
+        ("X-Api-Key", "HUSH"),
+        ("Content-Type", "application/pdf"),
+    ] {
+        let mut src = response();
+        src["origin"]["headers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([name, value]));
+        deny(src);
+    }
+    for url in [
+        "http://127.0.0.1/private",
+        "https://HUSH@example.org/",
+        "https://example.org/page?key=HUSH",
+        "https://example.org/page#HUSH",
+        "https://example.org/token/HUSH",
+        "https://example.org/path%3Fsession%3DHUSH",
+    ] {
+        let mut src = response();
+        src["url"] = json!(url);
+        deny(src);
+    }
+    for body in [
+        "<title>Checking your browser</title><p>Verify you are human</p>",
+        "<form><input type=password value='HUSH'></form>",
+        "<meta name=robots content=noindex><article>HUSH</article>",
+        "<meta name=robots content=noarchive><article>HUSH</article>",
+        "<meta http-equiv=cache-control content='no-store'><article>HUSH</article>",
+        "<article><a href='https://example.org/?key=HUSH'>link</a></article>",
+        "<article data-token='HUSH'>Hello</article>",
+        "<article>Authorization: Bearer HUSH</article>",
+        "<article>API_KEY=HUSH</article>",
+        "<article>Cookie: sid=HUSH</article>",
+        "<article><script>window.api_key='HUSH'</script></article>",
+    ] {
+        let mut src = response();
+        src["body"] = json!(body);
+        deny(src);
+    }
+}
