@@ -341,7 +341,7 @@ def build(root, policy, out):
                 counts['accepted'] += 1
                 views[source['view']] += 1
         report = dict(counts, views=views, published=len(urls), unmatched=len(urls) - counts.total(),
-                      inputs=pins['sha256'], revision=pins['revision'])
+                      inputs=pins['sha256'], notices_sha256=pins['notices'], revision=pins['revision'])
         for name in ('pages', 'manifest'):
             report[name + '_sha256'] = sha256((target / (name + '.jsonl')).read_bytes()).hexdigest()
         (target / 'report.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')

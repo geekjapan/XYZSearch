@@ -472,6 +472,8 @@ def build(root, target, pins=None):
             totals[key] = dict(counts)
     result = dict(sources=totals, urls=len(unique), pages_sha256=digest(target / 'pages.jsonl'),
                   manifest_sha256=digest(target / 'manifest.jsonl'), aliases_sha256=digest(target / 'aliases.jsonl'),
+                  notices_sha256={s['notice']: pins['files'][s['notice']]['sha256']
+                                   for s in pins['sources'].values()},
                   inputs_sha256={name: data['sha256'] for name, data in pins['files'].items()})
     (target / 'report.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
