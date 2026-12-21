@@ -433,6 +433,7 @@ async fn run() -> ExitCode {
     let mut state = AppState::new(searcher).with_shutdown(stop_rx.clone());
     rustxng::mcp::jobs::themes::schedule(&state);
     rustxng::mcp::monitor::schedule(&state);
+    rustxng::mcp::schedule_rule_cleanup();
 
     let address = address.expect("the listen address is resolved before serving");
     let listener = match tokio::net::TcpListener::bind(address).await {

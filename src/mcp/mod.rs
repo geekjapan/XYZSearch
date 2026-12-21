@@ -39,6 +39,7 @@ mod benchmark;
 mod browser;
 mod document;
 mod extraction;
+pub use extraction::schedule_rule_cleanup;
 mod firecrawl;
 pub mod jobs;
 mod media;
@@ -1013,6 +1014,7 @@ fn grounded_passages(text: &str, query: &str, url: &str, fetched_at: String) -> 
 
 /// Serve MCP over stdin/stdout until the client disconnects.
 pub async fn serve_stdio(searcher: Searcher) -> Result<(), String> {
+    schedule_rule_cleanup();
     let service = McpServer::new(Arc::new(searcher))?
         .serve(rmcp::transport::stdio())
         .await

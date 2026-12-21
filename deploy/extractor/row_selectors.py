@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Optional selectors over a public DOM. A field sees a detached row only."""
 from copy import deepcopy
+import json
 import re
 from urllib.parse import unquote, urlsplit
 
@@ -8,6 +9,8 @@ from lxml import etree, html
 from lxml.cssselect import CSSSelector
 
 from row_recovery import Shape, field_role, identity, match_rows, product, recover, shape, tag, value_kind
+
+RESPONSE_LIMIT = 120_000
 
 PUBLIC = {"href", "src", "alt", "title", "lang", "datetime", "itemprop", "data-sku", "data-product-id"}
 # These support ordinary selectors, never attribute extraction or retention.
@@ -124,10 +127,12 @@ def extract(markup, syntax, selector, fields, validator, *, attributes, generate
     matches = elements(compile_selector(syntax, selector), document)
     compiled = {k: compile_selector(syntax, fields[k], field=True) for k in sorted(fields)}
     rows, learned = [], []
+    remaining = RESPONSE_LIMIT
     adaptive = capture or model is not None
     for position, (original, prior, match) in enumerate(match_rows(document, matches, model or []), 1):
         row = restrict_products(deepcopy(original)) if original is not None else None
         values, selectors, decisions, patterns = {}, {}, {}, []
+        row_bytes = 0
         for i, (name, select) in enumerate(compiled.items()):
             saved = Shape(*prior["fields"][i]) if prior and prior["fields"][i] else None
             found = elements(select, row) if row is not None else []
@@ -140,6 +145,12 @@ def extract(markup, syntax, selector, fields, validator, *, attributes, generate
             else:
                 node, reason = found[0], "exact"
             value = value_of(node, attributes.get(name)) if node is not None else None
+            # A nested selector can repeat a large value across many fields
+            # and rows. Stop before retaining it or computing its shape.
+            if value is not None:
+                row_bytes += len(value.encode())
+                if row_bytes > remaining:
+                    raise OverflowError
             if value is None and node is not None:
                 reason = "missing"
             elif saved and value is not None and product(node) != saved.product:
@@ -169,6 +180,10 @@ def extract(markup, syntax, selector, fields, validator, *, attributes, generate
             result["selectors"] = {"row": paths(original), "fields": selectors}
         if capture:
             learned.append({"id": identity(original), "tag": tag(original), "fields": patterns})
+            remaining -= len(json.dumps(learned[-1]).encode())
+        remaining -= len(json.dumps(result, ensure_ascii=False).encode())
+        if remaining < 0:
+            raise OverflowError
         rows.append(result)
     result = {"rows": rows, "truncated": len(matches) > 50}
     if capture:
