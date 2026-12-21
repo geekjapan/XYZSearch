@@ -20,6 +20,7 @@ crawl crawl_status crawl_cancel batch batch_status batch_cancel
 browser browser_close browser_execute interact interact_close interact_execute
 extract agent
 """.split())
+BLOCKED_STATUSES = {400, 403, 413, 415, 422}
 OPERATIONS_BY_REASON = {'primary_unreachable': {'search'}, 'translated': STATELESS}
 LEGACY_REASONS = set("""
 legacy_only noncanonical content unverified_identity rollout_stage unknown_field
@@ -34,7 +35,7 @@ REASONS = {
 LINE = re.compile(
     r'(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d )?'
     r'backend=(firecrawl|xyzsearch|standby|none) route=([a-z0-9_]+) '
-    r'status=([1-5][0-9]{2}) ms=(\d{1,10})(?: reason=([a-z_]+))?', re.ASCII)
+    r'status=([1-5][0-9]{2}) ms=(\d{1,10})(?: reason=([^\s=]*))?', re.ASCII)
 CONFIRM = ('cycle_observed', 'coverage_verified', 'clients_verified', 'authority_verified',
            'required_scenarios_passed', 'external_fallback_verified', 'local_standby_verified',
            'results_collected')
@@ -86,13 +87,13 @@ def parse(line, now):
         raise ValueError
     backend, op, status, ms, reason = match.groups()
     if reason is not None and reason not in REASONS[backend]:
-        if backend != 'firecrawl':
+        if backend != 'firecrawl' or not reason.isprintable():
             raise ValueError
         reason = 'invalid'
     if op not in OPERATIONS_BY_REASON.get(reason, OPERATIONS):
         raise ValueError
     status = int(status)
-    if reason == 'blocked' and 200 <= status < 300:
+    if reason == 'blocked' and status not in BLOCKED_STATUSES:
         raise ValueError
     raw = record['__REALTIME_TIMESTAMP']
     if not isinstance(raw, str) or not re.fullmatch(r'[0-9]{15,17}', raw):
