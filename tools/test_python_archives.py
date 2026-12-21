@@ -52,6 +52,24 @@ class Archives(unittest.TestCase):
             self.fetch()
         self.assertEqual(len(self.calls), 1)
 
+    def test_retry_is_relative_to_receipt_and_challenges_never_allow_a_download(self):
+        for status in (429, 503):
+            now = [100.0]
+            def delayed(path, headers):
+                now[0] += 15.25
+                return status, {'retry-after': '600', 'cf-mitigated': 'challenge'}, b''
+            with patch.object(docs, 'time', lambda: now[0]), patch.object(docs, 'request', delayed):
+                with self.assertRaises(ValueError):
+                    docs.checked_request(self.cache, '/robots.txt', {})
+                self.assertGreaterEqual(int((self.cache / 'retry-at').read_text()), now[0] + 600)
+        for fields, content in [({'cf-mitigated': 'challenge'}, b'wait'),
+                                ({}, b'<!doctype html><title>Sign in</title>')]:
+            (self.cache / 'retry-at').unlink(missing_ok=True)
+            with patch.object(docs, 'request', return_value=(200, fields, content)) as request:
+                with self.assertRaises(ValueError):
+                    self.fetch()
+                self.assertEqual(request.call_count, 1)
+
     def test_failure_does_not_replace_content_or_allow_immediate_retries(self):
         for status in [429, 503, 'timeout']:
             with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
