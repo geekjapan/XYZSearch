@@ -26,6 +26,7 @@ type Session = {
   owner: string;
   page: Page;
   initialStatus: number;
+  readonly robotsHeaders: Promise<string[] | undefined>;
   readonly reloadStatus?: Promise<number | undefined>;
   initialDocument?: { url: string; contentType?: string };
   security: ContextSecurityState;
@@ -92,6 +93,12 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     page.setDefaultTimeout(5000);
     context.on('page', popup => void popup.close().catch(() => {}));
     const initial = await readInitialDocument(url, token);
+    let robotsHeaders: Session['robotsHeaders'] = Promise.resolve([]);
+    page.on('response', response => {
+      if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
+        robotsHeaders = response.headerValues('x-robots-tag').catch(() => undefined);
+      }
+    });
     let reloadStatus: Session['reloadStatus'];
     if (initial) {
       await page.route(target => target.href === url, (route, request) => {
@@ -122,6 +129,7 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     const contentType = response.headers()['content-type'];
     const session: Session = {
       owner, page, initialStatus: response.status(), security: securityState, state: 'idle',
+      get robotsHeaders() { return robotsHeaders; },
       get reloadStatus() { return reloadStatus; },
       initialDocument: { url: response.url(), contentType: contentType && Buffer.byteLength(contentType) <= 512 ? contentType : undefined },
       expire: setTimeout(() => void dispose(id), lifetime),
@@ -140,19 +148,21 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
 }
 
 async function snapshot(session: Session) {
-  const { page, security, reloadStatus } = session;
+  const { page, security, reloadStatus, robotsHeaders } = session;
+  const xRobotsTag = await robotsHeaders;
+  if (!xRobotsTag) throw new Error('Missing navigation headers');
   const statusCode = reloadStatus ? await reloadStatus : session.initialStatus;
   if (!statusCode) throw new Error('Reload failed');
   const url = page.url();
   await assertSafeTargetUrl(url);
   const title = await page.title();
   const html = await page.content();
-  if (security.blockedNavigationRequestUrl || session.reloadStatus !== reloadStatus ||
+  if (security.blockedNavigationRequestUrl || session.robotsHeaders !== robotsHeaders || session.reloadStatus !== reloadStatus ||
       page.url() !== url || session.state === 'closed') {
     throw new Error('Page changed during read');
   }
   if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
-  return { url, title, html, statusCode };
+  return { url, title, html, statusCode, xRobotsTag };
 }
 
 type BrowserAction =

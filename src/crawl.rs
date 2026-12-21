@@ -254,15 +254,30 @@ pub fn header_directives(value: &str, our_agent: &str) -> Directives {
 
 /// A user-agent prefix only scopes the header field where it appears.
 pub fn response_directives(headers: &reqwest::header::HeaderMap, agent: &str) -> Directives {
+    header_fields(
+        headers
+            .get_all("x-robots-tag")
+            .iter()
+            .filter_map(|h| h.to_str().ok()),
+        agent,
+    )
+}
+
+pub(crate) fn header_fields<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+    agent: &str,
+) -> Directives {
     let mut directives = Directives::default();
-    for value in headers
-        .get_all("x-robots-tag")
-        .iter()
-        .filter_map(|h| h.to_str().ok())
-    {
+    for value in values {
         directives.merge(header_directives(value, agent));
     }
     directives
+}
+
+pub(crate) fn admitted_path(url: &Url, include: &[regex::Regex], exclude: &[regex::Regex]) -> bool {
+    let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+    !exclude.iter().any(|pattern| pattern.is_match(path))
+        && (include.is_empty() || include.iter().any(|pattern| pattern.is_match(path)))
 }
 
 /// Merge the served document and the reader's response directives.

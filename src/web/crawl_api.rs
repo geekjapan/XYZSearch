@@ -358,31 +358,14 @@ fn path_patterns(value: Option<&str>, name: &str) -> Result<Vec<regex::Regex>, S
     Ok(patterns)
 }
 
-/// What `include_paths`/`exclude_paths` match against: the candidate's path
-/// with its query. The parameters name *paths*, so `^/docs` anchors work
-/// the way the caller writes them; matching against the whole URL would
-/// silently defeat every anchored pattern.
-fn path_target(url: &str) -> String {
-    match Url::parse(url) {
-        Ok(url) => match url.query() {
-            Some(query) => format!("{}?{query}", url.path()),
-            None => url.path().to_string(),
-        },
-        Err(_) => url.to_string(),
-    }
-}
-
 /// Whether a discovered link may enter the frontier: `exclude_paths` wins,
 /// then `include_paths` must match when any were given.
 fn admitted(candidate: &str, bounds: &CrawlBounds) -> bool {
     if bounds.include.is_empty() && bounds.exclude.is_empty() {
         return true;
     }
-    let path = path_target(candidate);
-    if bounds.exclude.iter().any(|pattern| pattern.is_match(&path)) {
-        return false;
-    }
-    bounds.include.is_empty() || bounds.include.iter().any(|pattern| pattern.is_match(&path))
+    Url::parse(candidate)
+        .is_ok_and(|url| crate::crawl::admitted_path(&url, &bounds.include, &bounds.exclude))
 }
 
 /// The parse-time facts of one fetched body.
@@ -600,14 +583,10 @@ async fn fetch_page(
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down", started);
     };
-    let permits_redirect = |target: &Url| {
-        admitted(target.as_str(), bounds)
-            && crate::crawl::normalize_url(target.as_str())
-                .is_some_and(|url| admitted(&url, bounds))
-    };
     let scope = crate::fetch::FetchScope {
-        origin: boundary,
-        permits_redirect: Some(&permits_redirect),
+        origin: boundary.origin(),
+        include: bounds.include.clone(),
+        exclude: bounds.exclude.clone(),
     };
     let (served_body, final_url, hops, fetched_at) = match reader
         .served_resolved_with_origin(
@@ -1221,7 +1200,12 @@ mod tests {
             let read: Vec<_> = report
                 .pages
                 .iter()
-                .map(|page| (page.status, path_target(&page.url)))
+                .map(|page| {
+                    (
+                        page.status,
+                        Url::parse(&page.url).unwrap().path().to_owned(),
+                    )
+                })
                 .collect();
             assert_eq!(read, [("ok", "/".into()), ("ok", "/a".into())], "{time:?}");
             assert!(report.truncated);

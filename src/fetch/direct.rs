@@ -764,18 +764,34 @@ type ExtractedCache = Arc<Mutex<ExtractedPages>>;
 /// robots.txt policies by site, with their expiry times.
 type RobotsCache = HashMap<String, (Instant, Arc<crate::robots::Robots>)>;
 
-#[derive(Clone, Copy)]
-pub(crate) struct FetchScope<'a> {
-    pub origin: &'a reqwest::Url,
-    pub permits_redirect: Option<&'a (dyn Fn(&reqwest::Url) -> bool + Sync)>,
+#[derive(Clone)]
+pub(crate) struct FetchScope {
+    pub origin: url::Origin,
+    pub include: Vec<regex::Regex>,
+    pub exclude: Vec<regex::Regex>,
 }
 
-impl<'a> From<&'a reqwest::Url> for FetchScope<'a> {
-    fn from(origin: &'a reqwest::Url) -> Self {
+impl From<&reqwest::Url> for FetchScope {
+    fn from(origin: &reqwest::Url) -> Self {
         Self {
-            origin,
-            permits_redirect: None,
+            origin: origin.origin(),
+            include: Vec::new(),
+            exclude: Vec::new(),
         }
+    }
+}
+
+impl FetchScope {
+    pub(super) fn permits_path(&self, url: &reqwest::Url) -> bool {
+        if self.include.is_empty() && self.exclude.is_empty() {
+            return true;
+        }
+        crate::crawl::admitted_path(url, &self.include, &self.exclude)
+            && crate::crawl::normalize_url(url.as_str())
+                .and_then(|target| reqwest::Url::parse(&target).ok())
+                .is_some_and(|target| {
+                    crate::crawl::admitted_path(&target, &self.include, &self.exclude)
+                })
     }
 }
 
@@ -1241,7 +1257,7 @@ impl PageReader {
     pub(crate) async fn raw_resolved_with_origin(
         &self,
         url: &str,
-        origin: Option<FetchScope<'_>>,
+        origin: Option<FetchScope>,
         language: &AcceptLanguage,
     ) -> Result<(String, String, Option<String>), String> {
         match self
@@ -1295,7 +1311,7 @@ impl PageReader {
     pub(crate) async fn served_resolved_with_origin(
         &self,
         url: &str,
-        origin: Option<FetchScope<'_>>,
+        origin: Option<FetchScope>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
     ) -> Result<(ServedBody, String, u16, String), FetchError> {
@@ -1366,7 +1382,7 @@ impl PageReader {
     async fn fetch_served(
         &self,
         url: &str,
-        origin: Option<FetchScope<'_>>,
+        origin: Option<FetchScope>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
     ) -> Result<Fetched, FetchError> {
@@ -1387,7 +1403,7 @@ impl PageReader {
                 parsed.clone(),
                 language,
                 true,
-                origin,
+                origin.clone(),
                 conditional,
                 &mut permit,
             ),
@@ -1411,19 +1427,21 @@ impl PageReader {
         requested: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<FetchScope<'_>>,
+        origin: Option<FetchScope>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Option<String>, FetchError> {
         if let PageBody::Text {
             url,
             content,
             html_media_type: Some(media_type),
+            x_robots_tag,
             ..
         } = &mut fetched.body
             && !self.renderer_command.is_empty()
         {
             match super::render::render(
-                &self.client,
+                self,
+                origin.clone(),
                 &self.renderer_command,
                 RenderInput {
                     url: url.to_string(),
@@ -1436,7 +1454,28 @@ impl PageReader {
             )
             .await
             {
-                Ok(rendered) => *content = rendered,
+                Ok((rendered, mut directives)) => {
+                    if *content != rendered && !content.is_empty() {
+                        // A script can remove a robots meta tag before the snapshot.
+                        let source = std::mem::replace(content, rendered);
+                        let original = crate::content::run_parser(move || {
+                            crate::content::parse_html(&source).map(|html| {
+                                crate::crawl::meta_directives(&html, crate::crawl::WEB_AGENT)
+                            })
+                        })
+                        .await??;
+                        directives.merge(original);
+                    } else {
+                        *content = rendered;
+                    }
+                    if let Some(tags) = x_robots_tag.as_deref() {
+                        directives.merge(crate::crawl::header_directives(
+                            tags,
+                            crate::crawl::WEB_AGENT,
+                        ));
+                    }
+                    *x_robots_tag = directives.label();
+                }
                 Err(error)
                     if self.renderer_fallback == crate::settings::PageRendererFallback::Static =>
                 {
@@ -1496,21 +1535,58 @@ impl PageReader {
         {
             return Err("browser requires a public HTTP(S) URL without credentials".into());
         }
-        self.check_robots(&url).await.map(|_| ())
+        self.checked_policy(&url, "browser target disallowed by robots.txt")
+            .await
+            .map(|_| ())
     }
 
-    async fn check_robots(&self, url: &reqwest::Url) -> Result<Duration, String> {
+    async fn checked_policy(
+        &self,
+        url: &reqwest::Url,
+        denied: &str,
+    ) -> Result<Arc<crate::robots::Robots>, String> {
         let policy = self.fetch_robots(url).await?;
         let target = &url[url::Position::BeforePath..url::Position::AfterQuery];
         if !policy.allowed(target) {
-            return Err("the site's robots.txt asks automated tools not to read this page".into());
+            return Err(denied.into());
         }
-        Ok(policy.crawl_delay().unwrap_or_default())
+        Ok(policy)
     }
 
-    pub(super) async fn prepare_request(&self, url: &reqwest::Url) -> Result<(), String> {
-        let delay = self.check_robots(url).await?;
-        self.pacing.reserve(url, delay).await
+    async fn check_robots(&self, url: &reqwest::Url) -> Result<Arc<crate::robots::Robots>, String> {
+        self.checked_policy(
+            url,
+            "the site's robots.txt asks automated tools not to read this page",
+        )
+        .await
+    }
+
+    async fn prepare_request(&self, url: &reqwest::Url) -> Result<(), String> {
+        let policy = self.check_robots(url).await?;
+        self.pacing
+            .reserve(url, policy.crawl_delay().unwrap_or_default())
+            .await
+    }
+
+    pub(super) async fn rendering_resource(
+        &self,
+        url: reqwest::Url,
+        method: reqwest::Method,
+        language: &AcceptLanguage,
+    ) -> Result<reqwest::Response, String> {
+        self.prepare_request(&url).await?;
+        let response = language
+            .apply(self.page_client.request(method, url))
+            .send()
+            .await
+            .map_err(|error| {
+                format!(
+                    "rendering resource could not be fetched: {}",
+                    error.without_url()
+                )
+            })?;
+        self.pacing.retry_after(&response)?;
+        Ok(response)
     }
 
     pub(crate) async fn fetch_robots(
@@ -1593,7 +1669,7 @@ impl PageReader {
         url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<FetchScope<'_>>,
+        origin: Option<FetchScope>,
         conditional: &ConditionalHeaders,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, FetchError> {
@@ -1791,7 +1867,7 @@ impl PageReader {
         &'a self,
         mut url: reqwest::Url,
         language: &AcceptLanguage,
-        origin: Option<FetchScope<'_>>,
+        origin: Option<FetchScope>,
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Opened, String> {
@@ -1821,11 +1897,11 @@ impl PageReader {
                     "the page could not be fetched: redirect to a non-public address".into(),
                 );
             }
-            if let Some(scope) = origin {
-                if scope.origin.origin() != url.origin() {
+            if let Some(scope) = &origin {
+                if scope.origin != url.origin() {
                     return Err("redirect left the crawl's origin".into());
                 }
-                if redirects > 0 && scope.permits_redirect.is_some_and(|allowed| !allowed(&url)) {
+                if redirects > 0 && !scope.permits_path(&url) {
                     return Err("the redirect left the permitted paths".into());
                 }
             }
@@ -2022,7 +2098,7 @@ impl PageReader {
         url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<FetchScope<'_>>,
+        origin: Option<FetchScope>,
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, FetchError> {

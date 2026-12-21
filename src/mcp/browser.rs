@@ -136,6 +136,8 @@ struct Document {
     url: String,
     title: String,
     html: String,
+    #[serde(default, rename = "xRobotsTag")]
+    x_robots_tag: Vec<String>,
     http: Option<crate::fetch::HttpMetadata>,
 }
 
@@ -220,6 +222,13 @@ fn control(
 }
 
 impl Document {
+    fn header_directives(&self) -> crate::crawl::Directives {
+        crate::crawl::header_fields(
+            self.x_robots_tag.iter().map(String::as_str),
+            crate::crawl::WEB_AGENT,
+        )
+    }
+
     fn snapshot(self) -> Snapshot {
         let document = scraper::Html::parse_document(&self.html);
         let base = crate::content::document_base(&document, &self.url);
@@ -401,9 +410,9 @@ impl McpServer {
             .await
             .inspect_err(|_| crate::web::scrape_api::log_scrape_failure("browser", None))?;
         let served = crate::fetch::ServedBody::Markup {
+            x_robots_tag: page.header_directives().label(),
             http: page.http,
             body: page.html,
-            x_robots_tag: None,
             last_modified: None,
             etag: None,
             link_header: None,

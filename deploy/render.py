@@ -63,7 +63,7 @@ def post_capture(endpoint, params, page):
                 created.unlink()
 
 
-def render(page, env):
+def render(page, env, robots=None):
     html = page["html"]
     mode = env.get("XYZ_RENDER", "auto")
     if mode == "off":
@@ -84,6 +84,11 @@ def render(page, env):
         reply = post_capture(endpoint, params, page)
         if reply["url"] != page["url"] or not 200 <= reply["statusCode"] < 300:
             raise ValueError("Capture did not serve the checked URL")
+        if robots is not None:
+            tags = reply.get("xRobotsTag", [])
+            if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                raise ValueError("Invalid capture robots headers")
+            robots.extend(tags)
         rendered = reply["html"]
     else:
         endpoint = env["FIRECRAWL_URL"].rstrip("/") + "/v2/scrape"
@@ -106,8 +111,10 @@ def render(page, env):
 
 if __name__ == "__main__":
     try:
-        body = render(json.loads(sys.stdin.readline()), os.environ)
-        print(json.dumps({"type": "html", "body": base64.b64encode(body.encode()).decode()}))
+        robots = []
+        body = render(json.loads(sys.stdin.readline()), os.environ, robots)
+        print(json.dumps({"type": "html", "body": base64.b64encode(body.encode()).decode(),
+                          "xRobotsTag": robots}))
     except Exception:
         backend = "Capture" if os.environ.get("XYZ_RENDER_URL") else "Firecrawl"
         print(json.dumps({"type": "error", "message": backend + " rendering failed"}))
