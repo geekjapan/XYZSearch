@@ -454,6 +454,23 @@
       "min_chars": 500
     },
     {
+      "file": "visibility.html",
+      "must_contain": [
+        "所有権と Rust ownership",
+        "Rust ownership gives each value one owner.",
+        "👩‍💻 ✈️ می‌روم क्षि é",
+        "Version history",
+        "Current release",
+        "assert!(x < 3);",
+        "x+1"
+      ],
+      "must_not_contain": [
+        "maskedexample",
+        "Accessible label"
+      ],
+      "min_chars": 240
+    },
+    {
       "file": "huge-document.html",
       "must_contain": [
         "Paragraph 0001 opens the history",
