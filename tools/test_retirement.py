@@ -118,6 +118,24 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(data['blocked_handoffs'], 1)
         self.assertEqual(data['unclassified'], 0)
 
+    def test_operation_and_status_must_match_the_reason(self):
+        valid = series() + [event(OK.replace('route=search', 'route=batch'))]
+        for op in ('search', 'map', 'scrape', 'scrape_v1'):
+            valid.append(event(f'backend=xyzsearch route={op} status=200 ms=1 reason=translated'))
+        self.assertTrue(report(valid, CLEAR, now=END)['eligible'])
+        for message in ('backend=standby route=crawl status=200 ms=1 reason=primary_unreachable',
+                        'backend=xyzsearch route=batch status=200 ms=1 reason=translated',
+                        'backend=none route=search status=200 ms=1 reason=blocked',
+                        'backend=none route=search status=299 ms=1 reason=blocked'):
+            with self.subTest(message=message):
+                data = report(valid + [event(message)], CLEAR, now=END)
+                self.assertFalse(data['eligible'])
+                self.assertEqual(data['unclassified'], 1)
+                self.assertIsNone(data['observation']['not_before_utc'])
+                historical = report([event(message.split(' reason=')[0])], now=END)
+                self.assertEqual(historical['missing_reason'], 1)
+                self.assertEqual(historical['unclassified'], 0)
+
     def test_contradictory_reason_keeps_the_legacy_dispatch_without_attributing_it(self):
         bad = event(OK.replace('xyzsearch', 'firecrawl'), END)
         data = report(series() + [bad], CLEAR, now=END)
