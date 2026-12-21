@@ -1,4 +1,4 @@
-"""Measure top-five URL hits for public technical documentation."""
+"""Measure URL ranks for public technical documentation."""
 import argparse
 from http.client import HTTPException
 import json
@@ -98,6 +98,12 @@ PYTHON_TARGETS = {
     'ja': {'docs.python.org/ja/3/' + path: [ja] for path, ja, _ in PYTHON_QUERIES},
     'en': {'docs.python.org/3/' + path: [en] for path, _, en in PYTHON_QUERIES},
 }
+MIXED_MODULES = ('json', 'asyncio', 'pathlib', 'sqlite3', 'zipfile',
+                 'datetime', 'unittest', 'typing', 'argparse', 'threading')
+MIXED_TARGETS = {
+    'mixed': {(f'docs.python.org/ja/3/library/{module}.html',
+               f'docs.python.org/3/library/{module}.html'): [module] for module in MIXED_MODULES}
+}
 
 
 def matches(url, target):
@@ -128,22 +134,28 @@ def probe(server, key, body, target):
         web = [] if not key and data == {} else data['web']
         if not isinstance(web, list):
             return dict(error='invalid results')
-        urls = [hit['url'] for hit in web[:5]]
+        urls = [hit['url'] for hit in web[:body['limit']]]
         if any(not isinstance(url, str) or not url.strip() for url in urls):
             return dict(error='invalid URL')
         if key and reply.get('fallbackUsed') is not False:
             return dict(success=True, error='local search unconfirmed')
-        rank = next((i for i, url in enumerate(urls, 1) if matches(url, target)), 0)
-        return dict(success=True, rank=rank)
+
+        def rank(expected):
+            return next((i for i, url in enumerate(urls, 1) if matches(url, expected)), 0)
+
+        if isinstance(target, tuple):
+            ja, en = map(rank, target)
+            return dict(success=True, rank=max(ja, en) if ja and en else 0, ja=ja, en=en)
+        return dict(success=True, rank=rank(target))
     except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError) as error:
         return dict(error=type(error).__name__)
 
 
 def main():
-    suites = {'default': TARGETS, 'python': PYTHON_TARGETS}
+    suites = {'default': TARGETS, 'python': PYTHON_TARGETS, 'mixed': MIXED_TARGETS}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', choices=suites, default='default',
-                        help='use the original comparison pages (default) or Python library manuals')
+                        help='original pages, localized Python manuals, or both editions in one response')
     parser.add_argument('--candidate', type=origin, required=True)
     parser.add_argument('--baseline', type=origin, help='anonymous Firecrawl origin, may use external search')
     args = parser.parse_args()
@@ -159,12 +171,16 @@ def main():
     valid = True
     wait = False
     for lang, targets in suites[args.suite].items():
+        limit = 10 if lang == 'mixed' else 5
+        metric = f'hits_at_{limit}'
         rows = {'candidate': []}
         if args.baseline:
             rows['baseline'] = []
         for target, queries in targets.items():
             for query in queries:
-                body = dict(query=query, limit=5, lang=lang, country={'ja': 'JP', 'en': 'US'}[lang])
+                body = dict(query=query, limit=limit)
+                if lang != 'mixed':
+                    body.update(lang=lang, country={'ja': 'JP', 'en': 'US'}[lang])
                 row = probe(args.candidate, token, dict(body, mode='local'), target)
                 rows['candidate'].append(row)
                 if 'aborted' in row:
@@ -183,13 +199,18 @@ def main():
         for name, values in rows.items():
             ranks = [row.get('rank') for row in values]
             errors = {i: row['error'] for i, row in enumerate(values, 1) if 'error' in row}
-            report[name][lang] = dict(total=len(values), success=sum('success' in row for row in values),
-                                      hits_at_5=sum(map(bool, ranks)), ranks=ranks, errors=errors)
+            summary = dict(total=len(values), success=sum('success' in row for row in values),
+                           ranks=ranks, errors=errors)
+            summary[metric] = sum(map(bool, ranks))
+            if lang == 'mixed':
+                for edition in ('ja', 'en'):
+                    summary[edition + '_ranks'] = [row.get(edition) for row in values]
+            report[name][lang] = summary
             complete &= not errors
         report['candidate'][lang]['local'] = sum('rank' in row for row in rows['candidate'])
         valid &= complete
         if args.baseline:
-            parity = report['candidate'][lang]['hits_at_5'] >= report['baseline'][lang]['hits_at_5']
+            parity = report['candidate'][lang][metric] >= report['baseline'][lang][metric]
             report['meets_baseline'][lang] = parity if complete else None
             valid &= parity
     print(json.dumps(report, indent=2))
