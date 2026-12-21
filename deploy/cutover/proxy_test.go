@@ -330,6 +330,8 @@ func TestRestrictedServiceToken(t *testing.T) {
 		{"/v2/search", `{"query":"x","location":"here"}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":null}`},
 		{"/v2/scrape?skipTlsVerification=false", `{"url":"https://example.org/"}`},
+		{"/v2/map", `{"url":"https://example.org/","scrapeOptions":[{"a":1,"a":2}]}`},
+		{"/v2/scrape", `{"url":"https://example.org/","sources":[{"type":"web","type":"images"}]}`},
 		{"/v2/map", `{"url":"https://example.org/","sitemap":"wrong"}`},
 		{"/v2/map", `{"url":"https://example.org/","limit":201}`},
 		{"/v2/map", `{"url":"https://example.org/","limit":"1"}`},
