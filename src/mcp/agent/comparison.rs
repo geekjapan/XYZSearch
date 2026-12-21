@@ -270,7 +270,22 @@ impl Run<'_> {
                 if self.answer.source_attempts >= self.request.max_sources {
                     return Ok("source_limit");
                 }
-                if let Some(stop) = self.search(i, query, round).await? {
+                // Two opposite claims can have the same neutral lookup. Reserve
+                // one read per distinct remaining first-round search, bounded
+                // by the actual budget left after this query.
+                let later = if round == 0 {
+                    plans[i + 1..]
+                        .iter()
+                        .filter_map(|p| p.first())
+                        .map(|q| q.to_lowercase())
+                        .filter(|q| !attempted.contains(q))
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        .min(self.request.max_queries - self.answer.query_attempts - 1)
+                } else {
+                    0
+                };
+                if let Some(stop) = self.search(i, query, round, later).await? {
                     return Ok(stop);
                 }
             }
@@ -312,6 +327,7 @@ impl Run<'_> {
         index: usize,
         query: &str,
         round: usize,
+        later: usize,
     ) -> Result<Option<&'static str>, String> {
         let request =
             serde_json::from_value(json!({"query":query,"mode":self.request.mode.as_str(),
@@ -347,11 +363,6 @@ impl Run<'_> {
             &self.request.primary_domains,
             &self.seen,
         );
-        let later = if round == 0 {
-            self.questions.len().min(self.request.max_queries) - 1 - index
-        } else {
-            0
-        };
         let remaining = self.request.max_sources - self.answer.source_attempts;
         let reserved = later.min(remaining.saturating_sub(1));
         for hit in hits {

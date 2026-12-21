@@ -515,3 +515,18 @@ async fn compare_investigation_cost() {
     assert_eq!(lab.models.load(Ordering::Relaxed), 0);
     assert_eq!(lab.links.load(Ordering::Relaxed), 0);
 }
+
+#[tokio::test]
+async fn shared_queries_reserve_only_the_remaining_distinct_lookups() {
+    let lab = Lab::new(&["denied", "negative", "test"], false, "").await;
+    let answer = lab.run("search_and_verify", json!({
+        "question": format!("Atlas v2 supports Unicode.\nAtlas v2 does not support Unicode.\n{CLAIM}"),
+        "max_queries": 2, "max_sources": 3
+    })).await;
+    assert_eq!(answer["query_attempts"], 2, "{answer}");
+    assert_eq!(answer["queries"][1]["item"], 3);
+    assert_eq!(answer["items"][0]["assessment"], "refute");
+    assert_eq!(answer["items"][1]["assessment"], "support");
+    assert_eq!(answer["items"][2]["independent_support"], 1);
+    assert_eq!(answer["unresolved"], json!([3]));
+}
