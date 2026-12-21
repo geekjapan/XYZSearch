@@ -7,9 +7,11 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import time
 import urllib.request
 
 DOCUMENTS = Path("/run/xyz-render")
+RENDER_TIMEOUT_SECONDS = 15
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -27,6 +29,17 @@ def post(endpoint, params, max_bytes, key=None):
         return json.loads(response.read(max_bytes * 3))
 
 
+def reclaim_expired_documents():
+    cutoff = time.time() - 2 * RENDER_TIMEOUT_SECONDS
+    with os.scandir(DOCUMENTS) as entries:
+        for entry in entries:
+            with suppress(FileNotFoundError):
+                if (re.fullmatch(r"[a-f0-9]{32}", entry.name)
+                        and entry.is_file(follow_symlinks=False)
+                        and entry.stat(follow_symlinks=False).st_mtime < cutoff):
+                    os.unlink(entry.path)
+
+
 def post_capture(endpoint, params, page):
     headers = page.get("initial_response")
     created = None
@@ -34,6 +47,7 @@ def post_capture(endpoint, params, page):
         if (params.get("autoSnapshot") and endpoint == "http://capture:3000/session/scrape"
                 and isinstance(headers, dict)):
             with suppress(OSError):
+                reclaim_expired_documents()
                 path = DOCUMENTS / secrets.token_hex(16)
                 fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 created = path

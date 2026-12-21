@@ -1,6 +1,7 @@
 import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -160,6 +161,24 @@ class Bridge(unittest.TestCase):
             with patch.object(render.secrets, "token_hex", return_value=token):
                 fresh(page, env)
             self.assertEqual(owned.read_text(), "another request")
+
+    def test_capture_reclaims_abandoned_files_only_after_expiry(self):
+        page = {"url": "https://example.org/", "html": "<script></script>",
+                "initial_response": {}, "max_bytes": 1024}
+        env = {"XYZ_RENDER_URL": "http://capture:3000"}
+        reply = {"url": page["url"], "statusCode": 200, "html": "<p>Rendered</p>"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(render, "DOCUMENTS", Path(tmp)):
+            abandoned, active, unrelated, link = (Path(tmp) / name for name in
+                                                  ("a" * 32, "b" * 32, "notes", "c" * 32))
+            for path in abandoned, active, unrelated:
+                path.touch()
+            for path in abandoned, unrelated:
+                os.utime(path, (1, 1))
+            link.symlink_to(unrelated)
+            with patch.object(render, "post", return_value=reply) as post:
+                self.assertEqual(render.render(page, env), reply["html"])
+                self.assertIn("initialDocument", post.call_args.args[1])
+            self.assertEqual(set(Path(tmp).iterdir()), {active, unrelated, link})
 
 
 if __name__ == "__main__":
