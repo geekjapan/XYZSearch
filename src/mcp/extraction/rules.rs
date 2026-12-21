@@ -231,3 +231,113 @@ impl Store {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> RowRequest {
+        serde_json::from_value(json!({
+            "url":"https://store.example/items", "syntax":"css", "selector":"article",
+            "fields":{"price":"span"},"schema":{},
+            "rule":{"id":"catalog","action":"save","version":1}
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_identified_accounts_can_use_rules_and_only_writers_can_mutate_them() {
+        let mut settings = crate::settings::Settings::defaults();
+        settings.engines.clear();
+        settings.mcp.auth_token.clear();
+        let searcher = Arc::new(Searcher::new(settings).unwrap());
+        let mut anonymous = McpServer::http_session(searcher.clone(), None).unwrap();
+        anonymous.allow_index = true;
+        let mut user = McpServer::new(searcher).unwrap();
+        let mut rule = request().rule.unwrap();
+        for action in [Action::Save, Action::Delete, Action::Apply] {
+            rule.action = action;
+            assert!(rule.validate(&anonymous).is_err());
+            user.allow_index = false;
+            assert_eq!(
+                rule.validate(&user).is_ok(),
+                matches!(action, Action::Apply)
+            );
+            user.allow_index = true;
+            assert!(rule.validate(&user).is_ok());
+        }
+        rule.ttl_seconds = Some(60);
+        assert!(rule.validate(&user).is_err());
+        rule.action = Action::Save;
+        for ttl in [0, 2_592_001] {
+            rule.ttl_seconds = Some(ttl);
+            assert!(rule.validate(&user).is_err());
+        }
+    }
+
+    #[test]
+    fn rule_keys_use_the_final_origin_and_selector_changes_invalidate_templates() {
+        let mut args = request();
+        let rule = args.rule.take().unwrap();
+        let store = rule.store("one", &args.url, &args).unwrap();
+        let same = rule
+            .store("one", "https://store.example:443/page", &args)
+            .unwrap();
+        assert_eq!(store.file, same.file);
+        for (owner, url) in [
+            ("two", "https://store.example/items"),
+            ("one", "http://store.example/items"),
+            ("one", "https://store.example:8443/items"),
+        ] {
+            assert_ne!(store.file, rule.store(owner, url, &args).unwrap().file);
+        }
+        args.selector = "section".into();
+        assert_ne!(
+            store.signature,
+            rule.store("one", &args.url, &args).unwrap().signature
+        );
+        for url in [
+            "file:///tmp/file",
+            "http://127.0.0.1/",
+            "https://user:pass@store.example/",
+        ] {
+            assert!(rule.store("one", url, &args).is_err());
+        }
+    }
+
+    #[test]
+    fn replays_preserve_expiry_and_old_timers_cannot_erase_replacements() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            file: dir.path().join("record.json"),
+            fields: 1,
+            signature: [0; 32],
+        };
+        let rows = || {
+            vec![RowShape {
+                id: 42,
+                tag: 21,
+                fields: vec![Some([1; 8])],
+            }]
+        };
+        assert!(store.load().is_err());
+        assert!(!store.file.exists());
+        store.write(rows(), Duration::ZERO).unwrap();
+        assert!(store.load().is_err());
+        assert!(!store.file.exists());
+        let expiry = store.write(rows(), Duration::from_secs(60)).unwrap();
+        assert_eq!(
+            expiry,
+            store.write(rows(), Duration::from_secs(3600)).unwrap()
+        );
+        let mut incompatible = store.clone();
+        incompatible.signature = [1; 32];
+        assert!(incompatible.load().is_err());
+        assert!(incompatible.write(rows(), Duration::from_secs(60)).is_err());
+        store.erase(true).unwrap();
+        assert!(store.load().is_ok());
+        store.erase(false).unwrap();
+        store.erase(false).unwrap();
+        assert!(!store.file.exists());
+    }
+}
