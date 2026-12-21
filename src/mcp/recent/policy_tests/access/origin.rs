@@ -60,7 +60,15 @@ impl Site {
         let mut searcher = Searcher::new(settings).unwrap();
         searcher.page_reader = crate::fetch::PageReader::new(
             &searcher.settings.outgoing,
-            &[("docs.example".into(), address)],
+            &[
+                "docs.example",
+                "x.com",
+                "www.reddit.com",
+                "reddit.com",
+                "www.youtube.com",
+                "youtube.com",
+            ]
+            .map(|host| (host.into(), address)),
         )
         .unwrap();
         Site {
@@ -91,6 +99,9 @@ fn response(uri: Uri, headers: HeaderMap, links: Vec<Value>) -> Response {
                     "invalid authorization"
                 );
                 if !lookup {
+                    if params["query"] == "busy" {
+                        return (StatusCode::TOO_MANY_REQUESTS, "denied-canary").into_response();
+                    }
                     assert!(params["query"] == "sample");
                 }
                 let data =
@@ -107,6 +118,9 @@ fn response(uri: Uri, headers: HeaderMap, links: Vec<Value>) -> Response {
                 if lookup {
                     assert!(params["id"] == "t3_ab123");
                 } else {
+                    if params["q"] == "revoked" {
+                        return (StatusCode::UNAUTHORIZED, "denied-canary").into_response();
+                    }
                     assert!(params["q"] == "sample");
                 }
                 json!({"kind":"Listing","data":{"children":[{"kind":"t3","data":{
@@ -121,6 +135,10 @@ fn response(uri: Uri, headers: HeaderMap, links: Vec<Value>) -> Response {
                 );
                 assert!(!headers.contains_key("authorization"));
                 let id = if lookup {
+                    if params["id"] == "Deleted1234" {
+                        return axum::Json(json!({"items":[{"id":"Deleted1234",
+                            "snippet":{"title":"denied-canary"},"status":{"uploadStatus":"deleted"}}]})).into_response();
+                    }
                     assert!(params["id"] == id);
                     json!(id)
                 } else {

@@ -200,6 +200,53 @@ impl Session {
         }
     }
 
+    async fn provider_errors(&self) {
+        for (key, route, mut args, failure) in [
+            (
+                "reddit",
+                "auth",
+                json!({"query":"revoked"}),
+                "authentication_failed",
+            ),
+            ("x", "busy", json!({"query":"busy"}), "rate_limited"),
+            (
+                "youtube",
+                "deleted",
+                json!({"lookup":["Deleted1234"]}),
+                "deleted",
+            ),
+            (
+                "youtube",
+                "captions",
+                json!({"lookup":["AbcDef12-_3"],"caption_language":"ja"}),
+                "missing_credentials",
+            ),
+        ] {
+            args["mode"] = json!("external");
+            args["sources"] = json!([key]);
+            let service = SERVICES.iter().find(|s| s.key == key).unwrap();
+            let path = match route {
+                "captions" => None,
+                "deleted" => Some(service.lookup),
+                _ => Some(service.search),
+            }
+            .filter(|_| self.enabled);
+            let start = Instant::now();
+            let report = self.invoke("research_sources", args).await;
+            let stats = &report["comparison"][key];
+            let reason = if self.enabled {
+                failure
+            } else {
+                "access_denied"
+            };
+            assert_eq!(stats["warning"], reason);
+            assert_eq!(stats["status"], "error");
+            assert!(report["timeline"].as_array().unwrap().is_empty());
+            assert_eq!(stats["requests"], usize::from(path.is_some()));
+            self.verify(start, &format!("{key}-{route}"), reason, path);
+        }
+    }
+
     async fn export(&self, service: &Service, base: &str) {
         let path = format!("/exports/{}.json", service.key);
         let selected = format!("{base}{path}");
@@ -283,12 +330,31 @@ fn isolated(mode: &str) {
             child.env(key, value);
         }
     }
+    // Playwright normally finds its binaries under the operator's home.
+    // Preserve only the browser directory when using an isolated test home.
+    if mode == "firefox" && std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
+        let cache = std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::home_dir().map(|p| {
+                    p.join(if cfg!(target_os = "macos") {
+                        "Library/Caches"
+                    } else {
+                        ".cache"
+                    })
+                })
+            });
+        if let Some(cache) = cache {
+            child.env("PLAYWRIGHT_BROWSERS_PATH", cache.join("ms-playwright"));
+        }
+    }
     for key in [
         "XYZ_ALLOW_FETCH",
         "XYZ_ALLOW_INDEX",
         "XYZ_ALLOW_X",
         "XYZ_ALLOW_REDDIT",
         "XYZ_ALLOW_YOUTUBE",
+        "XYZ_ALLOW_YOUTUBE_CAPTIONS",
         "XYZ_X_BEARER_TOKEN",
         "XYZ_REDDIT_TOKEN",
         "XYZ_REDDIT_USER_AGENT",
@@ -306,12 +372,18 @@ fn isolated(mode: &str) {
         .output()
         .unwrap();
     let log = String::from_utf8_lossy(&result.stdout);
-    print!("{log}");
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    for line in log.lines().filter(|line| line.starts_with("route ")) {
+        println!("{line}");
+    }
+    if !result.status.success() {
+        // A dependency can include a body or header in its diagnostics.
+        for line in String::from_utf8_lossy(&result.stderr).lines() {
+            if let Some((_, location)) = line.split_once("panicked at src/") {
+                eprintln!("MCP fixture assertion at src/{location}");
+            }
+        }
+        panic!("source route fixture failed");
+    }
     assert!(
         log.contains("route fetch"),
         "worker did not exercise the MCP"
@@ -368,6 +440,7 @@ async fn source_worker() {
             } else {
                 vec![]
             },
+            youtube_captions: enabled,
             fetch: enabled,
             index: enabled,
             ..Default::default()
@@ -384,6 +457,7 @@ async fn source_worker() {
         session.capabilities().await;
         if !rendered {
             session.social_routes(&site.base).await;
+            session.provider_errors().await;
         }
         session.pages(&site, rendered).await;
     }
