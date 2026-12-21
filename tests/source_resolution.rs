@@ -452,6 +452,26 @@ async fn check_retention(site: &Site, index_path: &Path) {
     assert_eq!(report["urls"], json!([]));
     assert_eq!(report["active"], false);
     assert!(report["next_check"].is_null());
+    let protected = format!("{}/check", site.base);
+    let watch = site
+        .tool(
+            "direct",
+            "monitor_create",
+            json!({"urls":[protected],"interval_seconds":60}),
+        )
+        .await;
+    for _ in 0..2 {
+        let report = site
+            .tool(
+                "direct",
+                "monitor_check",
+                json!({"monitor_id":watch["monitor_id"]}),
+            )
+            .await;
+        assert_eq!(report["paused_urls"], json!([protected]));
+        assert_eq!(report["active"], true);
+        assert!(report["next_check"].is_null());
+    }
 }
 
 #[tokio::test]
