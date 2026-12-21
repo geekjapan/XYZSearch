@@ -1,0 +1,33 @@
+{
+  "concurrency": 5,
+  "phases": {
+    "before": {
+      "searches": 181,
+      "p95_ms": 8.149
+    },
+    "publication": {
+      "searches": 175,
+      "p95_ms": 5.373
+    },
+    "after": {
+      "searches": 188,
+      "p95_ms": 5.246
+    },
+    "rollback": {
+      "searches": 32,
+      "p95_ms": 4.705
+    },
+    "restored": {
+      "searches": 189,
+      "p95_ms": 5.278
+    }
+  },
+  "documents": 1014,
+  "public_job": true,
+  "searches": 765,
+  "rank_changes": 0,
+  "measured": 90,
+  "publication_ms": 478.405,
+  "rollback_ms": 81.104,
+  "recovery_ms": 58.056
+}
