@@ -7,6 +7,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Crawl {
     url: String,
+    webhook: Option<Webhook>,
     // These keys are emitted by firecrawl-py even when omitted by the user.
     // Reject opt-outs explicitly so adding SDK support cannot widen a crawl.
     #[serde(default, rename = "allowExternalLinks")]
@@ -38,6 +39,7 @@ pub(super) struct Crawl {
 #[serde(deny_unknown_fields)]
 pub(super) struct Batch {
     urls: Vec<String>,
+    webhook: Option<Webhook>,
     #[serde(flatten)]
     options: pages::Options,
 }
@@ -61,18 +63,20 @@ async fn start(
     ))
 }
 
-pub(super) async fn crawl(session: Session, Input(input): Input<Crawl>) -> Answer {
-    let args = json!({"url":input.url,"max_pages":input.limit.unwrap_or(100),
+pub(super) async fn crawl(session: Session, Input { data: input, .. }: Input<Crawl>) -> Answer {
+    let notify = session.receiver(input.webhook)?.is_some();
+    let args = json!({"url":input.url,"notify":notify,"max_pages":input.limit.unwrap_or(100),
         "max_depth":input.max_discovery_depth.unwrap_or(5),"include_paths":input.include_paths});
     start(session, "crawl", "crawl_site", args, input.scrape_options).await
 }
 
-pub(super) async fn batch(session: Session, Input(input): Input<Batch>) -> Answer {
+pub(super) async fn batch(session: Session, Input { data: input, .. }: Input<Batch>) -> Answer {
+    let notify = session.receiver(input.webhook)?.is_some();
     start(
         session,
         "batch/scrape",
         "batch_scrape",
-        json!({"urls":input.urls}),
+        json!({"urls":input.urls,"notify":notify}),
         input.options,
     )
     .await

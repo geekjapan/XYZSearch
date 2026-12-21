@@ -114,6 +114,7 @@ impl Theme {
             max_depth: self.max_depth,
             max_pages: self.max_pages,
             index: true,
+            notify: false,
             include_paths: vec![],
             url: String::new(),
         };

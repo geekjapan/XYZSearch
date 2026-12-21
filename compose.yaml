@@ -7,6 +7,7 @@ services:
     volumes: ["xyz-data:/data"]
     environment:
       XYZ_JOB_DIR: /data/jobs
+      XYZ_JOB_WEBHOOK_URL: ${XYZ_JOB_WEBHOOK_URL:-}
       XYZ_JOB_TTL_SECONDS: ${XYZ_JOB_TTL_SECONDS:-}
       XYZ_ALLOW_INDEX: ${XYZ_ALLOW_INDEX:-0}
       XYZ_ALLOW_FETCH: ${XYZ_ALLOW_FETCH:-0}

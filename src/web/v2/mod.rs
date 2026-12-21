@@ -4,6 +4,7 @@ mod jobs;
 mod pages;
 
 use super::{AppState, tools};
+use crate::mcp::jobs::completion::{Completion, Destination};
 use axum::{
     Json, Router,
     extract::{FromRequest, FromRequestParts, Request},
@@ -110,6 +111,7 @@ struct Session {
     started: tokio::time::Instant,
     client: tools::Client,
     base: String,
+    admin: bool,
 }
 
 impl FromRequestParts<AppState> for Session {
@@ -119,6 +121,7 @@ impl FromRequestParts<AppState> for Session {
         Ok(Self {
             started: tokio::time::Instant::now(),
             client: tools::connect(state, &parts.headers).await?,
+            admin: tools::admin(state, &parts.headers),
             base: state.base_url().trim_end_matches('/').to_owned(),
         })
     }
@@ -133,7 +136,59 @@ impl Session {
     }
 }
 
-struct Input<T>(T);
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Webhook {
+    Url(String),
+    Events {
+        url: String,
+        events: Option<Vec<String>>,
+    },
+}
+
+impl Session {
+    fn receiver(&self, hook: Option<Webhook>) -> Result<Option<Destination>, Error> {
+        let Some(hook) = hook else { return Ok(None) };
+        if !self.admin {
+            return Err(Error(
+                StatusCode::FORBIDDEN,
+                "Job notifications require the operator".into(),
+            ));
+        }
+        let url = match hook {
+            Webhook::Url(url) | Webhook::Events { url, events: None } => url,
+            Webhook::Events {
+                url,
+                events: Some(events),
+            } if events == ["completed"] => url,
+            _ => return Err(invalid("Only a completed event is supported")),
+        };
+        let configured = Destination::configured().map_err(invalid)?;
+        if !configured.matches(&url) {
+            return Err(invalid("Unknown completion receiver"));
+        }
+        Ok(Some(configured))
+    }
+}
+
+async fn completed(
+    reply: &mut Value,
+    destination: Option<Destination>,
+    kind: Completion,
+) -> Result<(), Error> {
+    if let Some(destination) = destination {
+        let id = request_id()?;
+        reply["notificationDelivered"] = json!(destination.send(kind, &id).await);
+        // Only asynchronous jobs have an "id" that can be polled.
+        reply["eventId"] = json!(id);
+    }
+    Ok(())
+}
+
+struct Input<T> {
+    data: T,
+    python_sdk: bool,
+}
 
 impl<T: DeserializeOwned> FromRequest<AppState> for Input<T> {
     type Rejection = Error;
@@ -142,13 +197,18 @@ impl<T: DeserializeOwned> FromRequest<AppState> for Input<T> {
         let Json(mut body) = Json::<Value>::from_request(req, state)
             .await
             .map_err(|err| Error(err.status(), err.body_text()))?;
-        // SDK tracking fields have no effect on the requested operation.
+        // Only the response shape depends on the SDK hint. Authentication
+        // and authorization never use these caller-supplied tracking fields.
+        let python_sdk = body
+            .get("origin")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.starts_with("python-sdk@"));
         if let Some(fields) = body.as_object_mut() {
             fields.remove("origin");
             fields.remove("integration");
         }
         serde_json::from_value(body)
-            .map(Self)
+            .map(|data| Self { data, python_sdk })
             .map_err(|e| invalid(e.to_string()))
     }
 }
@@ -179,7 +239,7 @@ fn search_timeout<'de, D: serde::Deserializer<'de>>(
     Ok(Some(ms))
 }
 
-async fn search(session: Session, Input(input): Input<Search>) -> Answer {
+async fn search(session: Session, Input { data: input, .. }: Input<Search>) -> Answer {
     with_timeout(
         session.started,
         input.timeout,
@@ -261,18 +321,35 @@ struct Extract {
     urls: Vec<String>,
     prompt: String,
     schema: Value,
+    #[serde(rename = "showSources")]
+    show_sources: Option<bool>,
+    webhook: Option<Webhook>,
 }
 
-async fn extract(session: Session, Input(input): Input<Extract>) -> Answer {
+async fn extract(
+    session: Session,
+    Input {
+        data: input,
+        python_sdk,
+    }: Input<Extract>,
+) -> Answer {
+    let destination = session.receiver(input.webhook)?;
     let result = session
         .call(
             "extract_llm",
             json!({"urls":input.urls,"prompt":input.prompt,"schema":input.schema}),
         )
         .await?;
-    Ok(Json(
-        json!({"success":true,"data":result["data"],"sources":result["sources"],"truncated":result["truncated"]}),
-    ))
+    let mut reply = json!({"success":true,"status":"completed","data":result["data"],"truncated":result["truncated"]});
+    if input.show_sources != Some(false) {
+        reply["sources"] = if python_sdk || input.show_sources == Some(true) {
+            json!({"urls":result["sources"]})
+        } else {
+            result["sources"].clone()
+        };
+    }
+    completed(&mut reply, destination, Completion::Extract).await?;
+    Ok(Json(reply))
 }
 
 #[derive(Deserialize)]
@@ -281,13 +358,21 @@ struct Agent {
     urls: [String; 1],
     prompt: String,
     max_steps: Option<usize>,
+    webhook: Option<Webhook>,
 }
 
-async fn agent(session: Session, Input(input): Input<Agent>) -> Answer {
+async fn agent(session: Session, Input { data: input, .. }: Input<Agent>) -> Answer {
+    let destination = session.receiver(input.webhook)?;
     let mut args = json!({"url":input.urls[0],"goal":input.prompt});
     if let Some(limit) = input.max_steps {
         args["max_steps"] = json!(limit);
     }
     let result = session.call("browser_agent", args).await?;
-    Ok(Json(json!({"success":true,"data":result})))
+    let verified = result["status"] == "completed";
+    let mut reply = json!({"success":true, "data":result,
+                           "status":if verified {"completed"} else {"failed"}});
+    if verified {
+        completed(&mut reply, destination, Completion::Agent).await?;
+    }
+    Ok(Json(reply))
 }

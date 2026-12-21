@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Job ids are random and each checkpoint belongs to one agent.
 use super::*;
+pub(crate) mod completion;
 pub mod themes;
 use crate::localindex::{LocalIndex, Page};
 use chrono::Utc;
+use completion::{Completion, Destination};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,6 +32,9 @@ struct Batch {
     urls: Vec<String>,
     #[serde(default)]
     index: bool,
+    /// Send one completion event to the configured receiver (operator only).
+    #[serde(default)]
+    notify: bool,
 }
 fn depth() -> usize {
     1
@@ -49,6 +54,9 @@ struct Walk {
     include_paths: Vec<String>,
     #[serde(default)]
     index: bool,
+    /// Send one completion event to the configured receiver (operator only).
+    #[serde(default)]
+    notify: bool,
 }
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +101,8 @@ struct Checkpoint {
     owner: String,
     #[serde(default)]
     theme: Option<themes::Theme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completion: Option<Completion>,
     progress: Progress,
     frontier: VecDeque<(String, usize)>,
     seen: BTreeSet<String>,
@@ -290,6 +300,7 @@ impl Checkpoint {
         };
         Ok(Self {
             theme: None,
+            completion: None,
             owner: String::new(),
             progress,
             frontier,
@@ -306,6 +317,14 @@ impl Checkpoint {
         if !server.direct || (self.index && !server.allow_index) {
             return Err("insufficient job permissions".into());
         }
+        let notice = if let Some(kind) = self.completion {
+            if !server.owner.is_empty() {
+                return Err("job notifications require the operator".into());
+            }
+            Some((Destination::configured()?, kind))
+        } else {
+            None
+        };
         let ttl = ttl_ms()?;
         self.owner = server.owner.clone();
         let permit = WORKERS.try_acquire().map_err(|_| "all job slots busy")?;
@@ -350,6 +369,13 @@ impl Checkpoint {
             self.progress.expires_at_ms = ttl.map(|ms| Utc::now().timestamp_millis() + ms);
             if let Err(error) = save(&folder.join("state"), &self) {
                 tracing::error!(%error,"checkpoint failed")
+            } else if matches!(
+                self.progress.status,
+                Phase::Completed | Phase::PartiallyCompleted
+            ) && let Some((receiver, kind)) = notice
+                && !receiver.send(kind, &self.progress.job_id).await
+            {
+                tracing::warn!("job completion notification failed");
             }
         });
         Ok(Json(progress))
@@ -503,11 +529,18 @@ impl Checkpoint {
         Ok(())
     }
 }
-fn submit(server: &McpServer, urls: Vec<String>, walk: Walk) -> Result<Json<Progress>, String> {
+fn submit(
+    server: &McpServer,
+    urls: Vec<String>,
+    walk: Walk,
+    kind: Completion,
+) -> Result<Json<Progress>, String> {
     if !server.direct || (walk.index && !server.allow_index) {
         return Err("insufficient job permissions".into());
     }
-    let job = Checkpoint::create(urls, walk)?;
+    let notify = walk.notify;
+    let mut job = Checkpoint::create(urls, walk)?;
+    job.completion = notify.then_some(kind);
     let folder = dir(&job.progress.job_id)?;
     fs::create_dir_all(&folder).map_err(err)?;
     job.start(server, lock(&folder)?)
@@ -532,7 +565,7 @@ impl McpServer {
         description = "Queue a bounded same-origin crawl, optionally indexing the pages. Keep the private job_id."
     )]
     async fn crawl_site(&self, Parameters(a): Parameters<Walk>) -> Result<Json<Progress>, String> {
-        submit(self, vec![a.url.clone()], a)
+        submit(self, vec![a.url.clone()], a, Completion::Crawl)
     }
     #[tool(
         description = "Queue 1-100 public URLs for Markdown extraction. Keep the private job_id."
@@ -547,8 +580,9 @@ impl McpServer {
             max_pages: a.urls.len(),
             include_paths: vec![],
             index: a.index,
+            notify: a.notify,
         };
-        submit(self, a.urls, walk)
+        submit(self, a.urls, walk, Completion::BatchScrape)
     }
     #[tool(
         description = "List your last 50 crawl and batch jobs.",

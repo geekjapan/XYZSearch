@@ -103,7 +103,7 @@ pub(super) fn document(mut page: Value) -> Value {
     doc
 }
 
-pub(super) async fn scrape(session: Session, Input(input): Input<Scrape>) -> Answer {
+pub(super) async fn scrape(session: Session, Input { data: input, .. }: Input<Scrape>) -> Answer {
     if input.skip_tls_verification {
         return Err(invalid("TLS certificate verification is required"));
     }
@@ -199,7 +199,7 @@ pub(super) struct Map {
     links: Option<bool>,
 }
 
-pub(super) async fn map(session: Session, Input(input): Input<Map>) -> Answer {
+pub(super) async fn map(session: Session, Input { data: input, .. }: Input<Map>) -> Answer {
     let mut args = json!({"url":input.url,"limit":input.limit.unwrap_or(200),"search":input.search,
         "sitemap":input.sitemap,"include_subdomains":input.include_subdomains,
         "mode":input.mode,"links":input.links,"search_results":input.search_results});
@@ -221,7 +221,7 @@ pub(super) struct Create {
     url: String,
 }
 
-pub(super) async fn create(session: Session, Input(input): Input<Create>) -> Answer {
+pub(super) async fn create(session: Session, Input { data: input, .. }: Input<Create>) -> Answer {
     let data = session
         .call("browser_create", json!({"url":input.url}))
         .await?;
@@ -239,7 +239,7 @@ pub(super) struct Execute {
 pub(super) async fn execute(
     session: Session,
     Path(id): Path<String>,
-    Input(input): Input<Execute>,
+    Input { data: input, .. }: Input<Execute>,
 ) -> Answer {
     let data = session
         .call("interact", json!({"session_id":id,"actions":input.actions}))
