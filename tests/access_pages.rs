@@ -597,3 +597,27 @@ async fn measure_visibility() {
         );
     }
 }
+
+#[tokio::test]
+async fn visibility_keeps_the_served_body_separate_from_all_readable_outputs() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        app, base, hits, ..
+    } = fixture(root.path(), false).await;
+    let (status, mut page) = get_json(&app, &format!(
+        "/scrape?url={base}/visibility&formats=markdown,chunks,records,raw&include_fingerprint=1"
+    )).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+    let raw = page["raw"].take();
+    assert!(raw == VISIBILITY);
+    assert_eq!(
+        page["digest"],
+        rustxng::crawl::body_digest(VISIBILITY.as_bytes())
+    );
+    assert_eq!(missing(page["markdown"].as_str().unwrap()), 0);
+    assert!(page["chunks"].to_string().contains("visibleexample"));
+    assert!(page["records"].to_string().contains("borrow"));
+    assert!(!page.to_string().contains("maskedexample"));
+    assert_eq!(page["visibility"], "html_only");
+}

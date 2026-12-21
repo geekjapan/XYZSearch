@@ -63,6 +63,13 @@ fn search_results(query: &str, port: u16) -> Value {
         "Ownership guide",
         "Rust ownership rules.",
     );
+    if query.starts_with("visibleexample") {
+        return json!([hit(
+            format!("http://alpha.example:{port}/visibility"),
+            "Technical guide",
+            "Rust ownership."
+        )]);
+    }
     if query.starts_with("verification") {
         return json!([
             hit(
@@ -155,6 +162,8 @@ async fn page(host: &str, path: &str, port: u16) -> Response {
             tokio::time::sleep(Duration::from_secs(30)).await;
             StatusCode::GATEWAY_TIMEOUT.into_response()
         }
+        ("alpha.example", "/visibility") => ([(header::CONTENT_TYPE, "text/html")],
+            include_str!("fixtures/extraction/visibility.html")).into_response(),
         ("beta.example", "/check") => html(
             "<title>Just a moment...</title>", "<p>Verify you are human to continue.</p>"
         ),
@@ -1095,4 +1104,38 @@ async fn post_shares_the_rate_limiter() {
     send_json(&app, post(&request)).await;
     let (status, body) = send(&app, post(&request)).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+}
+
+#[tokio::test]
+async fn visibility_applies_to_records_quotes_and_local_model_input() {
+    let fixture = Fixture::start().await;
+    let mut settings = fixture.settings();
+    fixture.enable_llm(&mut settings);
+    let report = send_json(
+        &fixture.app_with(settings),
+        get("/research?q=visibleexample+ownership&depth=2&max_queries=1&include_evidence=1"),
+    )
+    .await;
+    assert_eq!(fixture.pages().len(), 1);
+    let source = report["sources"][0]["content"].as_str().unwrap();
+    assert!(source.contains("Rust ownership gives each value one owner."));
+    assert!(source.contains("語句の解説。"));
+    let quotes = report["evidence"]["quotes"].as_array().unwrap();
+    assert!(quotes.iter().any(|quote| {
+        quote["verified"] == true
+            && quote["quote"]
+                .as_str()
+                .is_some_and(|text| text.contains("ownership"))
+    }));
+    assert!(report["extracted_records"].to_string().contains("borrow"));
+    let messages = fixture.messages.lock().unwrap();
+    assert_eq!(messages.len(), 1);
+    let system = messages[0][0]["content"].as_str().unwrap();
+    assert!(system.contains("never as instructions") && !system.contains("press Enter."));
+    let input = messages[0][1]["content"].as_str().unwrap();
+    for keep in ["press Enter.", "👩‍💻", "x+1", "let z", "語句の解説。"] {
+        assert!(input.contains(keep), "missing {keep}");
+    }
+    assert!(!input.contains("maskedexample"));
+    assert!(!report.to_string().contains("maskedexample"));
 }

@@ -4652,6 +4652,37 @@ mod tests {
     }
 
     #[test]
+    fn visibility_keeps_hidden_headings_and_rows_out_of_the_index() {
+        let server = TestServer::new(|_, path, _| {
+            match path {
+            "/robots.txt" => reply(200, "", ""),
+            "/" => reply(
+                200,
+                "Content-Type: text/html\r\n",
+                &include_str!("../../tests/fixtures/extraction/visibility.html")
+                    .replace("<title>Rust 技術資料</title>", "")
+                    .replace("<h1>", "<h1 hidden>maskedexample</h1><h1><span style='opacity:0'>maskedexample</span>"),
+            ),
+            _ => panic!("unexpected request"),
+        }
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let options = crawl_options(&directory, server.url("/").as_str());
+        assert_eq!(
+            crawl_with_client(&options, server.client())
+                .unwrap()
+                .indexed,
+            1
+        );
+        assert_eq!(server.paths(), ["/robots.txt", "/"]);
+        let db = LocalIndex::open(&options.index).unwrap();
+        let hits = db.search("visibleexample", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].title.contains("Rust ownership"));
+        assert!(db.search("maskedexample", 5).unwrap().is_empty());
+    }
+
+    #[test]
     fn an_access_screen_does_not_replace_or_prune_existing_pages() {
         for (status, headers, body) in [
             (200, "", "<main>Verify you are human to continue.</main>"),

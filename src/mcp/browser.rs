@@ -578,6 +578,31 @@ mod tests {
     }
 
     #[test]
+    fn visibility_separates_controls_and_accessible_labels_from_evidence() {
+        let document: Document = serde_json::from_value(json!({
+            "url":"https://example.org/", "title":"Article",
+            "html": format!("{}<button style='opacity:0'>maskedexample</button><button>Visible<span hidden>maskedexample</span></button>",
+                include_str!("../../tests/fixtures/extraction/visibility.html")),
+        })).unwrap();
+        let page = document.snapshot();
+        assert_eq!(page.controls.len(), 2);
+        assert_eq!(page.controls[0].label, "Accessible label");
+        assert_eq!(page.controls[1].label, "Visible");
+        assert!(!page.markdown.contains("Accessible label"));
+        assert!(!page.markdown.contains("maskedexample"));
+        assert!(
+            page.facts
+                .iter()
+                .all(|fact| !fact.text.contains("maskedexample"))
+        );
+        assert!(
+            page.facts
+                .iter()
+                .any(|fact| fact.text.contains("Rust ownership gives"))
+        );
+    }
+
+    #[test]
     fn automatic_browser_candidates_respect_page_and_link_nofollow() {
         for (meta, tags, expected) in [
             ("", json!([]), true),
