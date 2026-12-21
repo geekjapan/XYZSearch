@@ -66,7 +66,7 @@ var (
 	}
 	search = schema{
 		"query": text, "limit": unsigned(1, 10), "lang": text, "mode": mode,
-		"country":        text,
+		"country": text, "timeout": unsigned(1, 300000),
 		"includeDomains": list(0, math.MaxInt, text), "excludeDomains": list(0, math.MaxInt, text),
 		"sources":       list(1, 3, oneOf("web", "images", "news")),
 		"scrapeOptions": func(v any) bool { _, ok := v.(fields); return ok },

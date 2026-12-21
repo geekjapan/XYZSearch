@@ -13,6 +13,7 @@ use axum::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::num::NonZeroU32;
 
 pub(super) fn legacy_routes() -> Router<AppState> {
     Router::new().route("/scrape", post(pages::scrape))
@@ -76,6 +77,25 @@ fn invalid(message: impl Into<String>) -> Error {
 
 type Answer = Result<Json<Value>, Error>;
 
+async fn with_timeout(
+    started: tokio::time::Instant,
+    timeout: Option<NonZeroU32>,
+    message: &'static str,
+    operation: impl Future<Output = Answer>,
+) -> Answer {
+    let Some(ms) = timeout else {
+        return operation.await;
+    };
+    let deadline = started + std::time::Duration::from_millis(ms.get().into());
+    let expired = || Error(StatusCode::GATEWAY_TIMEOUT, message.into());
+    if deadline <= tokio::time::Instant::now() {
+        return Err(expired());
+    }
+    tokio::time::timeout_at(deadline, operation)
+        .await
+        .map_err(|_| expired())?
+}
+
 struct Session {
     started: tokio::time::Instant,
     client: tools::Client,
@@ -128,6 +148,8 @@ impl<T: DeserializeOwned> FromRequest<AppState> for Input<T> {
 struct Search {
     query: String,
     limit: Option<usize>,
+    #[serde(default, deserialize_with = "search_timeout")]
+    timeout: Option<NonZeroU32>,
     mode: Option<String>,
     lang: Option<String>,
     country: Option<String>,
@@ -137,7 +159,27 @@ struct Search {
     sources: Option<Vec<String>>,
 }
 
+fn search_timeout<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<NonZeroU32>, D::Error> {
+    let ms = NonZeroU32::deserialize(input)?;
+    if ms.get() > 300_000 {
+        return Err(serde::de::Error::custom("timeout cannot exceed 300000ms"));
+    }
+    Ok(Some(ms))
+}
+
 async fn search(session: Session, Input(input): Input<Search>) -> Answer {
+    with_timeout(
+        session.started,
+        input.timeout,
+        "Search timed out",
+        search_results(session, input),
+    )
+    .await
+}
+
+async fn search_results(session: Session, input: Search) -> Answer {
     let language = match input.country {
         None => input.lang.unwrap_or_default(),
         Some(country) => {

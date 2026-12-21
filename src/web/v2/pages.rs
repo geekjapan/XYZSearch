@@ -57,7 +57,7 @@ impl Options {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Scrape {
     url: String,
-    timeout: Option<std::num::NonZeroU32>,
+    timeout: Option<NonZeroU32>,
     #[serde(default)]
     skip_tls_verification: bool,
     #[serde(default)]
@@ -101,17 +101,13 @@ pub(super) async fn scrape(session: Session, Input(input): Input<Scrape>) -> Ans
     if input.skip_tls_verification {
         return Err(invalid("TLS certificate verification is required"));
     }
-    let Some(ms) = input.timeout else {
-        return scrape_document(session, input).await;
-    };
-    let deadline = session.started + std::time::Duration::from_millis(ms.get().into());
-    let expired = || Error(StatusCode::GATEWAY_TIMEOUT, "Scrape timed out".into());
-    if deadline <= tokio::time::Instant::now() {
-        return Err(expired());
-    }
-    tokio::time::timeout_at(deadline, scrape_document(session, input))
-        .await
-        .map_err(|_| expired())?
+    with_timeout(
+        session.started,
+        input.timeout,
+        "Scrape timed out",
+        scrape_document(session, input),
+    )
+    .await
 }
 
 async fn scrape_document(session: Session, input: Scrape) -> Answer {
