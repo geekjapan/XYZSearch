@@ -54,12 +54,9 @@ impl Listing {
                 }
             }
             Self::Feed => {
-                if crate::content::feed_kind(xml, "").is_none() {
-                    return Err("expected RSS or Atom XML".into());
-                }
                 for entry in crate::mcp::media::feed_entries(xml, base)? {
-                    if let Some(url) = entry["url"].as_str() {
-                        add(url, entry["title"].as_str().unwrap_or(""), None);
+                    if let Some(url) = entry.url.as_deref() {
+                        add(url, &entry.title, None);
                     }
                 }
             }

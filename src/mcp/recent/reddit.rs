@@ -182,6 +182,7 @@ fn post(row: &Value, id: &str, replies: Option<&Value>) -> Result<Item, Reason> 
     };
     Ok(Item {
         hit,
+        feed_sources: Vec::new(),
         details: Some(Details::Reddit(Post {
             id: id.to_owned(),
             outbound_url,

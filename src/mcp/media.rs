@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+pub(super) mod feed;
 mod tables;
 use super::*;
 use crate::content::{SourceKind, source_url};
@@ -128,7 +129,7 @@ pub(super) struct Items {
     note: String,
 }
 
-const ROW_CAP: usize = 1000;
+pub(super) const ROW_CAP: usize = 1000;
 impl Rows {
     fn page(
         &self,
@@ -179,38 +180,6 @@ impl Rows {
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Feed {
-    channel: Option<Channel>,
-    #[serde(rename = "entry")]
-    entries: Vec<Entry>,
-}
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Channel {
-    #[serde(rename = "item")]
-    items: Vec<Entry>,
-}
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Entry {
-    title: String,
-    #[serde(rename = "link")]
-    links: Vec<Link>,
-    #[serde(rename = "pubDate", alias = "published")]
-    published: String,
-    updated: String,
-}
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Link {
-    #[serde(rename = "@href", alias = "$text")]
-    href: String,
-    #[serde(rename = "@rel")]
-    rel: String,
-}
-
 #[derive(Serialize, JsonSchema)]
 struct FeedPage {
     #[serde(flatten)]
@@ -230,59 +199,31 @@ pub(super) fn feed_rows(
     offset: usize,
     limit: usize,
 ) -> Result<Items, String> {
-    let data = if matches!(kind, SourceKind::JsonFeed) {
-        let feed: Value = serde_json::from_str(body).map_err(|_| "invalid JSON Feed")?;
-        let items = feed
-            .get("items")
-            .and_then(Value::as_array)
-            .ok_or("invalid JSON Feed")?;
-        items
-            .iter()
-            .take(ROW_CAP + 1)
-            .map(|item| {
-                let url = item.get("url").and_then(Value::as_str).and_then(source_url);
-                json!({
-                    "title": item["title"].as_str().unwrap_or_default(),
-                    "url": url.as_ref().map(Url::as_str),
-                    "published": item["date_published"].as_str().unwrap_or_default(),
-                    "updated": item["date_modified"].as_str().unwrap_or_default(),
-                })
-            })
-            .collect()
-    } else {
-        feed_entries(body, base)?
-    };
+    let listing = feed::parse(kind, body, base)?;
     let args = Rows {
         url: base.to_string(),
         offset,
         limit,
     };
-    args.page(base.to_string(), data.into_iter())
-        .map(|rows| rows.0)
+    args.page(
+        base.to_string(),
+        listing.entries.into_iter().map(|row| json!(row)),
+    )
+    .map(|rows| rows.0)
 }
 
-pub(super) fn feed_entries(xml: &str, base: &Url) -> Result<Vec<Value>, String> {
-    let feed: Feed = quick_xml::de::from_str(xml).map_err(|_| "invalid RSS or Atom XML")?;
-    let entries = feed.channel.map(|c| c.items).unwrap_or(feed.entries);
-    Ok(entries
+pub(super) fn feed_entries(xml: &str, base: &Url) -> Result<Vec<feed::Record>, String> {
+    let kind = crate::content::feed_kind(xml, "").ok_or("expected RSS or Atom XML")?;
+    let listing = feed::parse(kind, xml, base)?;
+    if listing.rdf {
+        return Err("RSS 1.0 bookmark discovery requires an explicit read".into());
+    }
+    // New references resolved via xml:base are metadata-only. Keep the existing
+    // theme crawl limited to the destinations it previously discovered.
+    Ok(listing
+        .entries
         .into_iter()
-        .take(ROW_CAP + 1)
-        .map(|entry| {
-            let url = entry
-                .links
-                .iter()
-                .find(|link| {
-                    matches!(link.rel.as_str(), "" | "alternate") && !link.href.trim().is_empty()
-                })
-                .and_then(|link| base.join(link.href.trim()).ok())
-                .and_then(|url| source_url(url.as_str()));
-            json!({
-                "title":entry.title,
-                "url":url.as_ref().map(Url::as_str),
-                "published":entry.published,
-                "updated":entry.updated
-            })
-        })
+        .filter(|row| !row.rebased)
         .collect())
 }
 
@@ -708,7 +649,7 @@ mod tests {
             r#"<feed><entry><link href="/post"/></entry></feed>"#,
         ] {
             let data = feed_entries(xml, &base).unwrap();
-            assert_eq!(data[0]["url"], "https://example.org/post");
+            assert_eq!(data[0].url.as_deref(), Some("https://example.org/post"));
         }
     }
     #[test]

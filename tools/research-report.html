@@ -45,10 +45,12 @@ small{color:#476472}
 <script>
 'use strict';
 const names = {local:'自前索引', web:'Web', news:'ニュース', github:'GitHub',
-               hackernews:'Hacker News', x:'X', reddit:'Reddit', youtube:'YouTube'};
+               hackernews:'Hacker News', feed:'フィード', x:'X', reddit:'Reddit', youtube:'YouTube'};
 const statusLabels = {ok:'取得済み', partial:'一部取得', error:'取得不可', empty:'正常・0件'};
 const reasons = {recent_window_only:'直近の期間のみ', authentication_failed:'認証失敗',
   invalid_user_agent:'利用者情報の設定不備', quota_exceeded:'利用枠不足', rate_limited:'頻度制限',
+  login_required:'ログインが必要', challenge:'利用者の確認が必要', robots_blocked:'robots.txt による取得制限',
+  not_found:'取得先なし', deleted:'削除済み', invalid_response:'応答形式が不正',
   missing_credentials:'認証未設定', approval_required:'承認待ち', timeout:'期限超過',
   external_disabled:'外部検索無効', access_denied:'権限なし', tool_denied:'ツール利用不可',
   no_dated_evidence:'日付付き資料なし', provider_unavailable:'サービス利用不可'};

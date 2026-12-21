@@ -104,6 +104,13 @@ async fn fixture(root: &Path) -> Site {
         .route("/sources", get(|| async { Html(SOURCES) }))
         .route("/catalog", get(|| async { Html("<link rel=alternate type=text/markdown href=/copy>") }))
         .route("/feed", get(|| async { Redirect::temporary("/rss") }))
+        .route("/recent-feed", get(|| async {
+            let today = chrono::Utc::now().date_naive();
+            let xml = format!("<rss><channel><item><guid>post-1</guid><title>Rust 記事</title>
+                <link>/never-follow</link><pubDate>{today}</pubDate>
+                <description>hidden-canary</description></item></channel></rss>");
+            ([("content-type", "application/rss+xml"), ("x-robots-tag", "noindex,nosnippet")], xml)
+        }))
         .route("/rss", get(|| async { ([(header::CONTENT_TYPE, "application/rss+xml")], RSS) }))
         .route("/atom", get(|| async { ([(header::CONTENT_TYPE, "application/xml")], ATOM) }))
         .layer(axum::middleware::from_fn(
@@ -153,6 +160,17 @@ async fn fixture(root: &Path) -> Site {
         fetch: true,
         ..Default::default()
     });
+    for (role, fetch) in [("feed-reader", true), ("feed-restricted", false)] {
+        settings.mcp.agents.push(AgentAccess {
+            name: role.into(),
+            token: role.into(),
+            tools: ["search", "resolve_source", "research_sources"]
+                .map(String::from)
+                .to_vec(),
+            fetch,
+            ..Default::default()
+        });
+    }
     let mut searcher = Searcher::new(settings).unwrap();
     searcher.page_reader = PageReader::new(
         &searcher.settings.outgoing,
@@ -378,10 +396,32 @@ async fn resolution_worker() {
         index.document_count()
     );
     assert_eq!(hits, ["/published", "/copy"]);
+    check_feed_permissions(&site).await;
     check_advertised_sources(&site).await;
     check_reader_provenance(&site).await;
     check_published_article(&site).await;
     check_retention(&site, &root.path().join("index")).await;
+}
+
+async fn check_feed_permissions(site: &Site) {
+    let input = format!("{}/recent-feed", site.base);
+    let args = json!({"query":"Rust","mode":"external","sources":["feed"],"feed_urls":[input]});
+    site.hits.lock().unwrap().clear();
+    let denied = site
+        .tool("feed-restricted", "research_sources", args.clone())
+        .await;
+    assert_eq!(denied["comparison"]["feed"]["warning"], "access_denied");
+    assert!(site.hits.lock().unwrap().is_empty());
+    for _ in 0..2 {
+        let out = site
+            .tool("feed-reader", "research_sources", args.clone())
+            .await;
+        assert_eq!(out["timeline"][0]["feed_sources"][0]["entry_id"], "post-1");
+        assert_eq!(out["timeline"][0]["feed_sources"][0]["source_url"], input);
+        assert_eq!(out["timeline"][0]["snippet"], "");
+        assert!(!out.to_string().contains("hidden-canary"));
+    }
+    assert_eq!(*site.hits.lock().unwrap(), ["/recent-feed", "/recent-feed"]);
 }
 
 async fn check_published_article(site: &Site) {

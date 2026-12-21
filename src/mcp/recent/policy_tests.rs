@@ -414,6 +414,7 @@ async fn discover(urls: &[&str]) -> Client {
 }
 
 mod access;
+mod feed;
 mod official;
 mod reddit;
 mod x;
