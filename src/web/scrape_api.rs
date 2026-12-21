@@ -32,7 +32,7 @@ use super::limiter::ClientAddr;
 use crate::budget::{TokenBudget, Tokenizer};
 use crate::content::{ContentChunk, chunk_markdown};
 use crate::extract::{MAX_RECORDS, Record};
-use crate::fetch::{AcceptLanguage, PageCache, PageReader};
+use crate::fetch::{AcceptLanguage, FetchError, PageCache, PageReader};
 use crate::research::{MAX_TOKENS, MIN_TOKENS};
 
 /// Characters of `markdown` (and `raw`) when the caller does not ask for a
@@ -622,17 +622,28 @@ fn no_redirects(hops: &u16) -> bool {
     *hops == 0
 }
 
+pub(crate) fn log_scrape_failure(category: &'static str, status: Option<StatusCode>) {
+    let upstream_status = status.map(|code| code.as_u16());
+    tracing::info!(target: "rustxng::scrape", parent: None, category, upstream_status, "scrape failed");
+}
+
 impl ScrapeResult {
     /// A result for a URL that could not be scraped: batches report it per
     /// entry instead of failing the whole request.
-    fn failed(url: &str, message: String, started: Instant) -> Self {
-        let error_kind = Some(crate::crawl::error_kind(&message));
+    fn failed(url: &str, error: impl Into<FetchError>, started: Instant) -> Self {
+        let error = error.into();
+        let (kind, status) = match &error {
+            FetchError::Upstream { status, .. } => ("upstream", Some(*status)),
+            FetchError::Other(message) => (crate::crawl::error_kind(message), None),
+        };
+        log_scrape_failure(kind, status);
+        let message = String::from(error);
         let retry_after_secs = crate::crawl::retry_after_secs(&message);
         Self {
             url: url.to_string(),
             status: "error",
             error: Some(message),
-            error_kind,
+            error_kind: Some(kind),
             retry_after_secs,
             elapsed_ms: started.elapsed().as_millis() as u64,
             ..Self::default()
@@ -698,11 +709,13 @@ pub(crate) async fn scrape_one(
         // from and its links resolve against it — redirects would
         // otherwise misattribute content to the requested address and
         // mis-resolve every relative href.
-        let (served, final_url, hops) =
-            match reader.served_resolved(&url, language, &conditional).await {
-                Ok(served) => served,
-                Err(message) => return ScrapeResult::failed(&url, message, started),
-            };
+        let (served, final_url, hops, _) = match reader
+            .served_resolved_with_origin(&url, None, language, &conditional)
+            .await
+        {
+            Ok(served) => served,
+            Err(error) => return ScrapeResult::failed(&url, error, started),
+        };
         total_hops = total_hops.saturating_add(hops);
         let fetched_at = fetched_at(reader, &url, language, conditional.is_unconditional());
         // The caller's validators still hold — no body was served to parse.

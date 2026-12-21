@@ -399,7 +399,7 @@ impl McpServer {
         let page = self
             .browser_document("scrape", json!({"url":args.url,"actions":actions}))
             .await
-            .inspect_err(|_| log_scrape_failure("browser", None))?;
+            .inspect_err(|_| crate::web::scrape_api::log_scrape_failure("browser", None))?;
         let served = crate::fetch::ServedBody::Markup {
             http: page.http,
             body: page.html,

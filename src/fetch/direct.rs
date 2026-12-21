@@ -680,6 +680,38 @@ enum Validity {
     },
 }
 
+#[derive(Debug)]
+pub(crate) enum FetchError {
+    Upstream {
+        status: reqwest::StatusCode,
+        retry_hint: String,
+    },
+    Other(String),
+}
+
+impl From<String> for FetchError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for FetchError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl From<FetchError> for String {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Upstream { status, retry_hint } => {
+                format!("the page answered {status}{retry_hint}")
+            }
+            FetchError::Other(message) => message,
+        }
+    }
+}
+
 /// One answered page request, straight from its origin or the page cache.
 struct Fetched {
     body: PageBody,
@@ -1223,6 +1255,7 @@ impl PageReader {
         self.served_resolved_with_origin(url, None, language, conditional)
             .await
             .map(|(body, url, hops, _)| (body, url, hops))
+            .map_err(String::from)
     }
 
     /// Like [`served_resolved`](Self::served_resolved) but every redirect
@@ -1237,6 +1270,7 @@ impl PageReader {
         self.served_resolved_with_origin(url, Some(origin), language, conditional)
             .await
             .map(|(body, url, hops, _)| (body, url, hops))
+            .map_err(String::from)
     }
 
     /// Reports when the served body was fetched or last revalidated.
@@ -1246,7 +1280,7 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
-    ) -> Result<(ServedBody, String, u16, String), String> {
+    ) -> Result<(ServedBody, String, u16, String), FetchError> {
         let Fetched {
             body,
             http,
@@ -1313,7 +1347,7 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
-    ) -> Result<Fetched, String> {
+    ) -> Result<Fetched, FetchError> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
         }
@@ -1357,7 +1391,7 @@ impl PageReader {
         markup: bool,
         origin: Option<&reqwest::Url>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, FetchError> {
         if let PageBody::Text {
             url,
             content,
@@ -1406,7 +1440,7 @@ impl PageReader {
                     }
                     return Ok(Some(error.chars().take(200).collect()));
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(None)
@@ -1534,7 +1568,7 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         conditional: &ConditionalHeaders,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
-    ) -> Result<Fetched, String> {
+    ) -> Result<Fetched, FetchError> {
         let key = PageCache::key(&url, language.as_str());
         let _guard = self.page_cache.inflight(&key).await;
         // Wait for the cache key first so retries can reacquire a fetch permit.
@@ -1966,7 +2000,7 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
-    ) -> Result<Fetched, String> {
+    ) -> Result<Fetched, FetchError> {
         let automatic_get = self.verify_tls
             && matches!(self.render_route, super::render::Route::Prefixes(_))
             && !validators.probe
@@ -2033,10 +2067,10 @@ impl PageReader {
                     format!("; the site asks to retry after {hint}")
                 })
                 .unwrap_or_default();
-            return Err(format!(
-                "the page answered {}{retry_hint}",
-                response.status()
-            ));
+            return Err(FetchError::Upstream {
+                status: response.status(),
+                retry_hint,
+            });
         }
         let content_type = response
             .headers()
@@ -2051,7 +2085,7 @@ impl PageReader {
             // The header is upstream-controlled: keep the diagnostic but
             // bound it like the other echoed strings.
             let shown: String = content_type.trim().chars().take(80).collect();
-            return Err(format!("not a text page ({shown})"));
+            return Err(format!("not a text page ({shown})").into());
         }
         let html_media_type = match media_type {
             "text/html" => Some("text/html"),
@@ -2123,7 +2157,7 @@ impl PageReader {
             Ok(page)
         } else {
             let shown: String = content_type.trim().chars().take(80).collect();
-            Err(format!("not a text page ({shown})"))
+            Err(format!("not a text page ({shown})").into())
         }
     }
 }

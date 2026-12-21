@@ -18,7 +18,7 @@ pub use direct::{
     ConditionalHeaders, HttpMetadata, MAX_BODY_BYTES, PageContent, PageReader, ServedBody,
     classify_fetch_error, is_fetchable, is_global, public_blocking_client,
 };
-pub(crate) use direct::{public_client, public_resolver, validated_resolver};
+pub(crate) use direct::{FetchError, public_client, public_resolver, validated_resolver};
 pub use language::AcceptLanguage;
 
 use std::sync::Arc;

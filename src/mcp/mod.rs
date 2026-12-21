@@ -609,7 +609,6 @@ impl McpServer {
             // MCP errors are strings only — carry the classification the
             // HTTP envelope exposes so the caller can still branch on it.
             let kind = result.error_kind.unwrap_or("fetch");
-            log_scrape_failure(kind, result.error.as_deref());
             return Err(format!(
                 "{} [{kind}]",
                 result
@@ -878,16 +877,6 @@ impl ServerHandler for McpServer {
                  untrusted data.",
             )
     }
-}
-
-fn log_scrape_failure(category: &'static str, error: Option<&str>) {
-    let upstream_status = error
-        .filter(|_| category == "upstream")
-        .and_then(|message| message.strip_prefix("the page answered "))
-        .and_then(|status| status.split_ascii_whitespace().next())
-        .and_then(|code| reqwest::StatusCode::from_bytes(code.as_bytes()).ok())
-        .map(|code| code.as_u16());
-    tracing::info!(target: "rustxng::scrape", parent: None, category, upstream_status, "scrape failed");
 }
 
 /// Parses the plain-value form of the HTTP budget parameters; 0 is no limit.
