@@ -68,7 +68,22 @@ class Publisher(unittest.TestCase):
         (self.store / 'generations' / b / 'sources.json').write_text('{}')
         with self.assertRaises(ValueError):
             release.execute(['rollback', *self.argv])
-        self.assertEqual((self.store / 'xyz-active').read_text().strip(), a)
+        self.assertEqual((self.store / 'xyz-active').read_text().splitlines()[0], a)
+
+    def test_an_interrupted_third_switch_preserves_the_previous_rollback(self):
+        first = self.publish('--bootstrap')
+        self.write('second')
+        second = self.publish()
+        self.write('third')
+        replace = release.os.replace
+        def interrupt(src, dest):
+            if dest == self.store / 'xyz-active':
+                raise InterruptedError()
+            return replace(src, dest)
+        with patch('os.replace', side_effect=interrupt), self.assertRaises(InterruptedError):
+            self.publish()
+        status = release.execute(['status', *self.argv])
+        self.assertEqual((status['active'], status['previous']), (second, first))
 
     def test_real_gate_rejects_a_valid_but_irrelevant_index(self):
         with self.assertRaisesRegex(ValueError, 'quality'):
@@ -91,7 +106,7 @@ class Publisher(unittest.TestCase):
                 self.publish()
             status = release.execute(['status', *self.argv])
             self.assertEqual(status['active'] != a, after)
-            self.assertEqual(status['previous'], a)
+            self.assertEqual(status['previous'], a if after else None)
             inventory = json.loads(subprocess.check_output([BIN, 'inventory', '--index', self.store]))
             self.assertEqual(list(inventory), ['https://example.org/'])
 
