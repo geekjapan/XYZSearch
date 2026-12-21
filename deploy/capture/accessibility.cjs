@@ -86,16 +86,21 @@ function observe(root, { depth, limit, prior }) {
 const roles = new Set(['button', 'link', 'checkbox', 'radio', 'textbox', 'searchbox', 'combobox', 'listbox',
   'option', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'slider', 'spinbutton', 'treeitem']);
 
-async function describe(scope, path) {
-  const locator = path === ':scope' ? scope : scope.locator('css=' + path);
-  const tree = await locator.ariaSnapshot({ timeout: 1000 });
-  // Only the first role and JSON-quoted accessible name. A YAML suffix after
-  // the colon can contain entered text. Descendant lines describe other nodes.
-  const match = /^- ([a-z]+) ("(?:[^"\\\n]|\\.)*")(?=\s|:|$)/.exec(tree);
-  if (!match || !roles.has(match[1])) return;
-  const name = JSON.parse(match[2]);
-  if (!name.trim()) return;
-  return { role: match[1], name };
+async function describe(cdp, scope, paths) {
+  if (!paths.length) return [];
+  // Ask Chromium about each element itself. A subtree's first accessible
+  // node may be a child, and its value may contain form data.
+  const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+  const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: scope });
+  const selector = paths.filter(path => path !== ':scope').join(',');
+  const { nodeIds } = selector ? await cdp.send('DOM.querySelectorAll', { nodeId, selector }) : { nodeIds: [] };
+  if (paths[0] === ':scope') nodeIds.unshift(nodeId);
+  if (nodeIds.length !== paths.length) throw new TargetChanged();
+  return Promise.all(nodeIds.map(async nodeId => {
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    const node = nodes[0], role = node?.role?.value, name = node?.name?.value;
+    if (!node?.ignored && roles.has(role) && name?.trim()) return { role, name };
+  }));
 }
 
 function changes(old, items, truncated) {
@@ -111,8 +116,9 @@ function changes(old, items, truncated) {
 }
 
 exports.AccessibleControls = class AccessibleControls {
-  constructor(page) {
+  constructor(page, cdp) {
     this.page = page;
+    this.cdp = cdp;
     this.generation = 0;
   }
 
@@ -133,7 +139,7 @@ exports.AccessibleControls = class AccessibleControls {
       if (await root.count() !== 1) throw new TargetChanged();
       holder = await root.evaluateHandle(observe, { depth: max_depth, limit: max_items, prior: old?.holder });
       let { rows, truncated } = await holder.evaluate(s => ({ rows: s.rows, truncated: s.truncated }));
-      const descriptions = await Promise.all(rows.map(row => describe(root, row.path)));
+      const descriptions = await describe(this.cdp, scope, rows.map(row => row.path));
       const safe = await root.evaluate((current, { s, names }) => {
         if (s.root !== current || !s.rows.every((_, index) => s.live(index))) return null;
         const entered = Array.from(document.querySelectorAll('input:not([type=radio i],[type=checkbox i]),textarea'),
@@ -156,7 +162,7 @@ exports.AccessibleControls = class AccessibleControls {
       const result = diff && old ? changes(old.entries.values(), items, truncated) :
         { mode: 'full', items, truncated };
       this.clear();
-      this.previous = { key, root, holder, entries };
+      this.previous = { key, root, holder, entries, scope };
       return result;
     } catch {
       await holder?.dispose().catch(() => {});
@@ -173,11 +179,16 @@ exports.AccessibleControls = class AccessibleControls {
     const [index, item] = candidates[0];
     try {
       if (item.state.disabled || await old.root.count() !== 1) throw new TargetChanged();
-      if (!target.ref && await old.root.getByRole(item.role, { name: item.name, exact: true }).count() !== 1) {
-        throw new TargetChanged();
+      if (!target.ref) {
+        const matches = this.page.getByRole(item.role, { name: item.name, exact: true });
+        const exact = await matches.evaluateAll((nodes, { s, i }) => {
+          const inside = nodes.filter(node => s.root.contains(node));
+          return inside.length === 1 && inside[0] === s.elements[i];
+        }, { s: old.holder, i: index });
+        if (!exact) throw new TargetChanged();
       }
       const path = await old.holder.evaluate((s, i) => s.rows[i].path, index);
-      const current = await describe(old.root, path);
+      const [current] = await describe(this.cdp, old.scope, [path]);
       if (current?.role !== item.role || current.name !== item.name) throw new TargetChanged();
       const handle = await old.root.evaluateHandle((root, { s, i }) =>
         s.root === root && s.live(i) ? s.elements[i] : null, { s: old.holder, i: index });

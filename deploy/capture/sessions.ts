@@ -30,6 +30,7 @@ type Session = {
   initialStatus: number;
   checkAccess: () => void;
   accessibility?: AccessibleControls;
+  cdp: import('playwright').CDPSession;
   readonly robotsHeaders: Promise<string[] | undefined>;
   readonly reloadStatus?: Promise<number | undefined>;
   initialDocument?: { url: string; contentType?: string };
@@ -194,6 +195,7 @@ async function guardBrowser(page: Page, security: ContextSecurityState, url: str
     if (until > (browserPauses.get(checked.hostname) ?? Date.now())) browserPauses.set(checked.hostname, until);
   });
   await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+  return cdp;
 }
 
 async function createSession(owner: string, url: string, renderOnly: boolean, token: unknown, policy: BrowserPolicy) {
@@ -208,7 +210,7 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     await context.routeWebSocket('**/*', socket => socket.close());
     const page = await context.newPage();
     const checkAccess = watchAccess(page);
-    await guardBrowser(page, securityState, url, policy, renderOnly);
+    const cdp = await guardBrowser(page, securityState, url, policy, renderOnly);
     page.setDefaultTimeout(5000);
     context.on('page', popup => void popup.close().catch(() => {}));
     const initial = await readInitialDocument(url, token);
@@ -248,7 +250,7 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     const id = randomBytes(16).toString('hex');
     const contentType = response.headers()['content-type'];
     const session: Session = {
-      owner, page, checkAccess, initialStatus: response.status(), security: securityState, state: 'idle',
+      owner, page, cdp, checkAccess, initialStatus: response.status(), security: securityState, state: 'idle',
       get robotsHeaders() { return robotsHeaders; },
       get reloadStatus() { return reloadStatus; },
       initialDocument: { url: response.url(), contentType: contentType && Buffer.byteLength(contentType) <= 512 ? contentType : undefined },
@@ -285,7 +287,7 @@ async function snapshot(session: Session, persistent: boolean, options: unknown)
   const snapshot = await page.evaluate(readLayout, { limit: 2000000, html });
   const safe = persistent ? await page.evaluate(sessionHTML) : { html, title: await page.title() };
   const accessibility = options === undefined ? undefined :
-    await (session.accessibility ??= new AccessibleControls(page)).take(options);
+    await (session.accessibility ??= new AccessibleControls(page, session.cdp)).take(options);
   session.checkAccess();
   if (security.blockedNavigationRequestUrl || session.robotsHeaders !== robotsHeaders || session.reloadStatus !== reloadStatus ||
       page.url() !== url || session.state === 'closed') {
