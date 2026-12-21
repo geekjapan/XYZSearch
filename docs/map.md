@@ -11,3 +11,5 @@ MCP の map_site、POST /api/v1/tools/map_site と GET /api/v1/map で利用で�
 - mode の既定は local。auto、hybrid、external はドメインと検索語が外部に送られる場合がある。fallback_used は自動切替の有無を示す。
 - 既定は同一オリジン内。include_subdomains=true の場合もスキームと実効ポートが同じサブドメインのみ。返された URL を取得するときも通常の権限と公開 URL 制限が適用される。
 - サイトマップや起点を取得せず、自前索引だけで探す場合は sitemap=skip、links=false、mode=local、search_results=true を指定する。
+
+起点ページを読む場合、`source_url` は転送後の URL を示します。提供元が案内する Markdown、RSS、Atom、JSON Feed、PDF やダウンロード資料は `alternatives` に URL と種類を返します。これらは巡回範囲外の配布先を含むことがあり、候補を挙げるだけです。選んだ資料を読むには [resolve_source](source-resolution.md) を使います。`nofollow` のときは候補を展開しません。

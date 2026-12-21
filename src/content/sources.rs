@@ -11,7 +11,7 @@ pub struct SourceLink {
     pub kind: SourceKind,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     Local,
@@ -21,6 +21,80 @@ pub enum SourceKind {
     Atom,
     JsonFeed,
     Distribution,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceScope {
+    #[default]
+    Unavailable,
+    UrlOnly,
+    Metadata,
+    Body,
+    Alternative,
+}
+
+/// A feed is often served as generic XML. Determine its kind from the
+/// document, ignoring the declared type of the page that linked it.
+pub(crate) fn feed_kind(body: &str, mime: &str) -> Option<SourceKind> {
+    use quick_xml::events::Event;
+    if mime == "application/feed+json" {
+        return Some(SourceKind::JsonFeed);
+    }
+    if !body
+        .trim_start_matches(['\u{feff}', ' ', '\r', '\t', '\n'])
+        .starts_with('<')
+    {
+        return None;
+    }
+    let mut reader = quick_xml::Reader::from_str(body);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(tag) | Event::Empty(tag) => {
+                return match tag.local_name().as_ref() {
+                    "rss" => Some(SourceKind::Rss),
+                    "feed" => Some(SourceKind::Atom),
+                    _ => None,
+                };
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Describe the actual bytes, not the format promised by a referring URL.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
+pub struct ReadProvenance {
+    pub source_url: String,
+    pub source_kind: SourceKind,
+    pub scope: SourceScope,
+    pub restrictions: Option<String>,
+}
+
+impl ReadProvenance {
+    pub(crate) fn new(
+        url: &Url,
+        mime: &str,
+        body: &str,
+        restrictions: &Option<String>,
+    ) -> Option<Self> {
+        let feed = feed_kind(body, mime);
+        Some(Self {
+            source_url: source_url(url.as_str())?.into(),
+            source_kind: feed.unwrap_or(match mime {
+                "text/markdown" | "text/x-markdown" => SourceKind::Markdown,
+                "text/html" | "application/xhtml+xml" | "" => SourceKind::Page,
+                _ => SourceKind::Distribution,
+            }),
+            scope: if feed.is_some() {
+                SourceScope::Metadata
+            } else {
+                SourceScope::Body
+            },
+            restrictions: restrictions.clone(),
+        })
+    }
 }
 
 /// Reject unusable references before displaying them. DNS, robots and every

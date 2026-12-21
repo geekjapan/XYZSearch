@@ -274,7 +274,12 @@ pub struct ReadPageArgs {
 /// The answer of the `read_page` tool.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ReadPageOutput {
+    /// The requested URL. Use source_url to cite the served document.
     pub url: String,
+    #[serde(default, flatten)]
+    pub provenance: Option<crate::content::ReadProvenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieved_at: Option<String>,
     pub offset: usize,
     /// Readable text of the page from `offset`, whitespace normalised.
     pub text: String,
@@ -928,13 +933,19 @@ fn read_page_output(
         (!args.query.trim().is_empty()).then(|| relevant_passages(&page.text, &args.query));
     let grounded_passages = if passages.is_some() {
         let fetched_at = page.fetched_at.clone().unwrap_or_default();
-        grounded_passages(&page.text, &args.query, &args.url, fetched_at)
+        let served = page
+            .provenance
+            .as_ref()
+            .map_or(args.url.as_str(), |p| &p.source_url);
+        grounded_passages(&page.text, &args.query, served, fetched_at)
     } else {
         Vec::new()
     };
     let (text, next_offset) = slice_page_text(&page.text, args.offset, end)?;
     let mut output = ReadPageOutput {
         url: args.url,
+        provenance: page.provenance.clone(),
+        retrieved_at: page.fetched_at.clone(),
         offset: args.offset,
         text,
         truncated: next_offset.is_some(),
@@ -1812,6 +1823,8 @@ mod tests {
     #[test]
     fn read_page_budget_includes_final_pagination_and_escaped_text() {
         let mut output = ReadPageOutput {
+            provenance: None,
+            retrieved_at: None,
             url: "https://example.test/page".into(),
             offset: 30,
             text: "日本語 \"quoted\" \\".repeat(80),
@@ -1842,6 +1855,8 @@ mod tests {
     #[test]
     fn omitting_evidence_does_not_create_a_page_continuation() {
         let mut output = ReadPageOutput {
+            provenance: None,
+            retrieved_at: None,
             url: "https://example.test/page".into(),
             offset: 0,
             text: "Complete final page.".into(),
@@ -1893,6 +1908,8 @@ mod tests {
         for encoding in ["cl100k_base", "o200k_base"] {
             let budget = TokenBudget::parse(encoding, 256).unwrap();
             let mut output = ReadPageOutput {
+                provenance: None,
+                retrieved_at: None,
                 url: "https://source.example/日本語".into(),
                 offset: 10,
                 text: "日本語😀 <|endoftext|> \\\"".repeat(300),
@@ -1925,6 +1942,8 @@ mod tests {
         let budget = TokenBudget::parse("cl100k_base", 64).unwrap();
         let url = format!("https://source.example/{}", "完全な出典".repeat(100));
         let mut output = ReadPageOutput {
+            provenance: None,
+            retrieved_at: None,
             url: url.clone(),
             offset: 0,
             text: "evidence".into(),

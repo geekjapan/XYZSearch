@@ -12,7 +12,7 @@ use rustxng::{
     aggregator::Searcher,
     fetch::PageReader,
     localindex::{LocalIndex, Page},
-    settings::{AgentAccess, Settings},
+    settings::{AgentAccess, EngineConfig, SearchMode, Settings},
     web::{AppState, router},
 };
 use serde_json::{Value, json};
@@ -60,6 +60,14 @@ async fn fixture(root: &Path) -> Site {
             "/page",
             get(|| async { Html("<article>originalsource</article>") }),
         )
+        .route("/script-private", get(|| async { Html(r#"<article>Loading</article>
+            <script>
+              const tag = document.createElement('meta')
+              tag.name = 'robots'
+              tag.content = 'noindex'
+              document.head.appendChild(tag)
+              document.querySelector('article').textContent = 'renderedsource'
+            </script>"#) }))
         .route("/noindex", get(|| async { Html("<meta name=robots content=noindex><title>ephemeralsource</title><article>ephemeralsource</article>") }))
         .route("/header-private", get(|| async { ([("x-robots-tag", "noindex")], "ephemeralsource") }))
         .route("/to-private", get(|| async { Redirect::temporary("/noindex") }))
@@ -72,6 +80,7 @@ async fn fixture(root: &Path) -> Site {
         .route("/bounce", get(|| async { Redirect::temporary("/check") }))
         .route("/published", get(|| async { Redirect::temporary("/copy") }))
         .route("/sources", get(|| async { Html(SOURCES) }))
+        .route("/catalog", get(|| async { Html("<link rel=alternate type=text/markdown href=/copy>") }))
         .route("/feed", get(|| async { Redirect::temporary("/rss") }))
         .route("/rss", get(|| async { ([(header::CONTENT_TYPE, "application/rss+xml")], RSS) }))
         .route("/atom", get(|| async { ([(header::CONTENT_TYPE, "application/xml")], ATOM) }))
@@ -99,7 +108,11 @@ async fn fixture(root: &Path) -> Site {
         })
         .unwrap();
     let mut settings = Settings::defaults();
-    settings.engines.clear();
+    // Even when the host defaults to external search, discovery must stay local.
+    let mut external = EngineConfig::new("mwmbl", "mwmbl", "mwm", &["general"]);
+    external.base_url = Some(format!("http://{address}/api/v1"));
+    settings.engines = vec![external];
+    settings.search.mode = Some(SearchMode::ExternalOnly);
     settings.search.wikipedia_index_path.clear();
     settings.search.local_index_path = index.display().to_string();
     settings.search.embedding_url = format!("http://{address}");
@@ -109,6 +122,13 @@ async fn fixture(root: &Path) -> Site {
         name: "discovery".into(),
         token: "discovery".into(),
         tools: vec!["search".into(), "resolve_source".into()],
+        ..Default::default()
+    });
+    settings.mcp.agents.push(AgentAccess {
+        name: "fetcher".into(),
+        token: "fetcher".into(),
+        tools: vec!["resolve_source".into()],
+        fetch: true,
         ..Default::default()
     });
     let mut searcher = Searcher::new(settings).unwrap();
@@ -193,6 +213,25 @@ async fn resolution_worker() {
     assert_eq!(found["scope"], "url_only", "{found}");
     assert_eq!(found["alternatives"][0]["url"], url);
     assert!(!found.to_string().contains("localexcerpt"));
+    let missing = site
+        .tool(
+            "discovery",
+            "resolve_source",
+            json!({"input":"nouseresults"}),
+        )
+        .await;
+    assert_eq!(missing["error_kind"], "not_found", "{missing}");
+    let denied_search = site
+        .tool(
+            "fetcher",
+            "resolve_source",
+            json!({"input":"sourcefixture"}),
+        )
+        .await;
+    assert_eq!(
+        denied_search["error_kind"], "search_required",
+        "{denied_search}"
+    );
     let denied = site
         .tool("discovery", "resolve_source", json!({"input":url}))
         .await;
@@ -313,6 +352,7 @@ async fn resolution_worker() {
     );
     assert_eq!(hits, ["/published", "/copy"]);
     check_advertised_sources(&site).await;
+    check_reader_provenance(&site).await;
     check_retention(&site, &root.path().join("index")).await;
 }
 
@@ -489,4 +529,79 @@ async fn each_explicit_noindex_read_is_fresh() {
         assert_eq!(hits.iter().filter(|p| *p == path).count(), 2, "{hits:?}");
         assert!(site.reader.page_cache().is_empty());
     }
+}
+
+async fn check_reader_provenance(site: &Site) {
+    let base = &site.base;
+    for (path, final_path, scope, kind) in [
+        ("published", "copy", "body", "markdown"),
+        ("to-private", "noindex", "body", "page"),
+        ("feed", "rss", "metadata", "rss"),
+    ] {
+        let url = format!("{base}/{path}");
+        let doc = site.tool("direct", "read_page", json!({"url":url})).await;
+        assert_eq!(doc["url"], url);
+        assert_eq!(doc["source_url"], format!("{base}/{final_path}"), "{doc}");
+        assert_eq!(doc["scope"], scope);
+        assert_eq!(doc["source_kind"], kind);
+        assert!(doc["retrieved_at"].is_string());
+        if path == "to-private" {
+            assert_eq!(doc["restrictions"], "noindex");
+        }
+    }
+    let links = site
+        .tool(
+            "direct",
+            "resolve_source",
+            json!({"input":format!("{base}/catalog")}),
+        )
+        .await;
+    assert_eq!(links["scope"], "url_only", "{links}");
+    assert_eq!(links["alternatives"][0]["url"], format!("{base}/copy"));
+    let scoped = site
+        .tool(
+            "discovery",
+            "resolve_source",
+            json!({"input":"site:example.com sourcefixture"}),
+        )
+        .await;
+    assert_eq!(scoped["scope"], "url_only", "{scoped}");
+}
+
+#[tokio::test]
+#[ignore = "requires tools/page-renderer's Firefox installation"]
+async fn rendered_noindex_is_not_cached() {
+    let root = tempfile::tempdir().unwrap();
+    let site = fixture(root.path()).await;
+    let reader = site.reader.with_renderer(
+        vec![
+            "node".into(),
+            format!(
+                "{}/tools/page-renderer/render.cjs",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+        ],
+        rustxng::settings::PageRendererFallback::None,
+    );
+    for _ in 0..2 {
+        let page = reader
+            .read(&format!("{}/script-private", site.base), 100)
+            .await
+            .unwrap();
+        assert_eq!(&*page.text, "renderedsource");
+        assert_eq!(
+            page.provenance.unwrap().restrictions.as_deref(),
+            Some("noindex")
+        );
+        assert!(reader.page_cache().is_empty());
+    }
+    assert_eq!(
+        site.hits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.as_str() == "/script-private")
+            .count(),
+        2
+    );
 }
