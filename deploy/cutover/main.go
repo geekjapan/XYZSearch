@@ -37,6 +37,9 @@ func run(ctx context.Context) error {
 	xyz := flags.String("xyz", "", "XYZSearch HTTP origin")
 	tokenFile := flags.String("token-file", "", "restricted token file")
 	stageFile := flags.String("stage-file", "", "legacy, canary, search or live")
+	standby := flags.String("standby", "", "loopback read-only XYZSearch origin")
+	policy := flags.String("standby-grants", "", "verified generation and reader grants")
+	standbyKey := flags.String("standby-token-file", "", "local search-only token file")
 	canary := flags.String("canary", "", "canary Tailscale address")
 	if err := flags.Parse(os.Args[1:]); errors.Is(err, flag.ErrHelp) {
 		flags.SetOutput(os.Stderr)
@@ -63,6 +66,18 @@ func run(ctx context.Context) error {
 	p.token = strings.TrimSpace(string(token))
 	if err != nil || p.token == "" || strings.IndexFunc(p.token, func(r rune) bool { return r < '!' || r > '~' }) != -1 {
 		return errors.New("invalid token file")
+	}
+	if *standby != "" || *policy != "" || *standbyKey != "" {
+		replica := origin(*standby, false)
+		if replica == nil || replica.Host == p.legacy.Host || replica.Host == p.xyz.Host || replica.Host == addr.String() || *policy == "" {
+			return errors.New("separate loopback standby and grants required")
+		}
+		key, err := os.ReadFile(*standbyKey)
+		value := strings.TrimSpace(string(key))
+		if err != nil || value == "" || value == p.token || strings.IndexFunc(value, func(r rune) bool { return r < '!' || r > '~' }) != -1 {
+			return errors.New("invalid standby token file")
+		}
+		p.replica = &standbySearch{origin: replica, policyPath: *policy, token: value}
 	}
 	server := &http.Server{Addr: addr.String(), Handler: &p, ErrorLog: quiet,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 90 * time.Second, IdleTimeout: 90 * time.Second}

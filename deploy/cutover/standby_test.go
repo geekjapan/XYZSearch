@@ -78,6 +78,7 @@ func TestOnlyVerifiedLocalSearchCanFailOver(t *testing.T) {
 		r.RemoteAddr = "127.0.0.1:1234"
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-Forwarded-For", "100.64.0.11")
+		r.Header.Set("Tailscale-User-Login", "fixture")
 		if token != "" {
 			r.Header.Set("Authorization", "Bearer "+token)
 		}

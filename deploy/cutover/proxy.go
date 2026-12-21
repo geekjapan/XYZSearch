@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log"
 	"net"
@@ -22,6 +21,7 @@ type proxy struct {
 	legacy, xyz      *url.URL
 	token, stageFile string
 	canary           netip.Addr
+	replica          *standbySearch
 }
 
 type destination uint8
@@ -38,6 +38,7 @@ type routeReason string
 const (
 	reasonBlocked            routeReason = "blocked"
 	reasonNative             routeReason = "native"
+	reasonStandby            routeReason = "primary_unreachable"
 	reasonTranslated         routeReason = "translated"
 	reasonLegacyOnly         routeReason = "legacy_only"
 	reasonNoncanonical       routeReason = "noncanonical"
@@ -124,26 +125,8 @@ func (p *proxy) rolloutRestriction(r *http.Request, route string, f fields) rout
 // Only a fresh, anonymous GET may influence dispatch. Never try another
 // backend after the client's POST, even if the connection breaks.
 func (p *proxy) ready(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.xyz.String()+"/readyz", nil)
-	if err != nil {
-		return false
-	}
-	resp, err := upstream.RoundTrip(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-	var state struct {
-		Ready bool `json:"ready"`
-		Index bool `json:"local_index"`
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
-	return err == nil && len(body) <= 65536 && json.Unmarshal(body, &state) == nil && state.Ready && state.Index
+	ready, _ := probe(ctx, p.xyz, "")
+	return ready
 }
 
 func (p *proxy) route(r *http.Request) decision {
@@ -254,6 +237,12 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(backendHeader, backend)
 			http.Error(w, "upstream unavailable", d.status)
 		},
+	}
+	if p.replica != nil && (d.dest == native || d.dest == translated) && route == "search" {
+		relay.Transport = standbyTransport{primary: p.xyz, replica: p.replica, used: func() {
+			backend = "standby"
+			d.reason = reasonStandby
+		}}
 	}
 	relay.ServeHTTP(w, r)
 }
