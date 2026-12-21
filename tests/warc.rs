@@ -450,3 +450,84 @@ fn refuses_expired_incomplete_oversized_or_unlicensed_inputs() {
     }
     assert!(!root.join("vault").exists());
 }
+
+#[test]
+fn handles_distributed_text_as_resources_and_keeps_bilingual_citations_private() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let mut source = response();
+    source["url"] = json!("https://example.org/ja/guide.html");
+    source["origin"] = json!({"kind":"distribution","url":"https://example.org/ja/archive.zip",
+        "sha256":"ab".repeat(32),"media_type":"text/plain"});
+    source["rights"] = json!("licensed");
+    source["body"] = json!("石英の英語名は Quartz です。");
+    let saved = success(record(root, json!([response(), source])));
+    let id = saved["id"].as_str().unwrap();
+    let raw = unpack(&fs::read(only_file(root)).unwrap());
+    assert!(raw.contains("WARC-Type: resource\r\n"));
+    assert_eq!(raw.matches("HTTP/1.1 200 OK").count(), 1);
+    let view = success(run(root, "inspect", &[id], &Value::Null));
+    assert!(
+        view["baseline"][1]["quote"]["digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert!(view["baseline"][1]["rank"].is_number());
+    assert_eq!(view["records"][1]["source"]["sha256"], "ab".repeat(32));
+    assert!(!view.to_string().contains("石英"));
+    let same = success(run(
+        root,
+        "replay",
+        &[id, "text-v1", "Quartz"],
+        &Value::Null,
+    ));
+    assert_eq!(same["changes"], json!([]));
+    let diff = success(run(
+        root,
+        "replay",
+        &[id, "markdown-v1", "Quartz"],
+        &Value::Null,
+    ));
+    assert!(
+        diff["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["record"] == 1 || r.get("text_digest").is_none())
+    );
+    assert!(!diff.to_string().contains("石英"));
+}
+
+#[test]
+fn rejects_secret_shaped_paths_and_encoded_or_split_credentials() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    for (field, value) in [
+        ("url", "https://example.org/sk-example0123456789"),
+        ("url", "https://example.org/reset-password/HUSH"),
+        ("body", "<article>API&#95;KEY=HUSH</article>"),
+        (
+            "body",
+            "<article>Authoriza<b>tion</b>: Basic HUSH</article>",
+        ),
+        ("body", "<article>session_id=HUSH</article>"),
+        ("body", "<article>client_secret=HUSH</article>"),
+        (
+            "body",
+            "<article><a href='javascript:show()'>more</a></article>",
+        ),
+        (
+            "body",
+            "<article><span data-apiKey='HUSH'>more</span></article>",
+        ),
+    ] {
+        let mut row = response();
+        row[field] = json!(value);
+        assert!(
+            !record(root, json!([row])).status.success(),
+            "unexpectedly accepted {field} {value}"
+        );
+        assert!(!root.join("vault").exists());
+    }
+}
