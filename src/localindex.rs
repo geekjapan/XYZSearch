@@ -817,8 +817,18 @@ impl LocalIndex {
         } else {
             None
         };
+        // Resolve a named reference before a per-host cap can drop an edition.
+        // As with link signals, page boundaries must not change the ranked set.
+        const REFERENCES: usize = 20;
+        let references = self.uses_v4_tokenizers()
+            && !options.loose
+            && (graph.is_some() || range.start < REFERENCES)
+            && trimmed.is_ascii()
+            && is_plain_query(trimmed);
         let (offset, count) = if graph.is_some() {
             (0, range.end.max(CANDIDATES))
+        } else if references {
+            (0, range.end.max(REFERENCES))
         } else {
             (range.start, limit)
         };
@@ -836,9 +846,15 @@ impl LocalIndex {
                 .map_err(|error| format!("doc: {error}"))?;
             hits.push(self.hit(&document, score));
         }
-        if let Some(graph) = graph {
+        if references {
+            let end = hits.len().min(REFERENCES);
+            rank_references(&mut hits[..end], &words);
+        }
+        if let Some(graph) = &graph {
             let end = hits.len().min(CANDIDATES);
             graph.rerank(&mut hits[..end], &words);
+        }
+        if graph.is_some() || references {
             hits.truncate(range.end);
             hits.drain(..range.start.min(hits.len()));
         }
@@ -1016,6 +1032,42 @@ fn recency_boost(
             score * (1.0 + RECENCY_BOOST * RECENCY_HALF_DAYS / (RECENCY_HALF_DAYS + days))
         })
     }
+}
+
+/// A standalone heading and matching file name identify the documented item
+/// more precisely than an incidental occurrence in a short member title.
+/// Require every content word in the heading, with exact token boundaries.
+fn rank_references(hits: &mut [Hit], words: &[String]) {
+    let identifier = &words[0];
+    for hit in hits.iter_mut() {
+        let heading = hit
+            .title
+            .split(['—', '–', '-', '|'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !heading.eq_ignore_ascii_case(identifier) {
+            continue;
+        }
+        let path = hit
+            .url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        if !Path::new(path)
+            .file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case(identifier))
+        {
+            continue;
+        }
+        let title = hit.title.to_ascii_lowercase();
+        let tokens: HashSet<_> = title.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+        if words.iter().all(|term| tokens.contains(term.as_str())) {
+            hit.score *= TITLE_BOOST;
+        }
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
 }
 
 fn is_plain_query(query: &str) -> bool {
@@ -1350,6 +1402,64 @@ mod tests {
             lang: "en",
             snippet: "",
         }
+    }
+
+    #[test]
+    fn reference_heading_beats_members_and_partial_matches_before_pagination() {
+        let (_dir, index) = temp_index();
+        let exact = "https://manual.example/lib/buffer.html";
+        for candidate in [
+            page(
+                exact,
+                "buffer — Working with binary storage and streams — Manual",
+                "A handbook for the standard library.",
+            ),
+            page(
+                "https://web.example/member/buffer",
+                "Widget: buffer property",
+                "buffer",
+            ),
+            page(
+                "https://lang.example/ch12-binary-storage-streams",
+                "Binary storage streams",
+                "binary storage streams",
+            ),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+        for query in ["buffer", "buffer binary storage streams"] {
+            let all = index.search(query, 10).unwrap();
+            assert_eq!(all[0].url, exact, "{query}: {all:?}");
+            assert_eq!(index.search(query, 1).unwrap()[0].url, exact);
+            assert_eq!(
+                index.search_range(query, 1..2, &[], &[], false).unwrap()[0].url,
+                all[1].url
+            );
+        }
+    }
+
+    #[test]
+    fn translated_headings_with_ascii_punctuation_keep_the_same_signal() {
+        let words = vec!["buffer".to_owned()];
+        let hit = |title: &str, url: &str| Hit {
+            url: url.into(),
+            title: title.into(),
+            snippet: String::new(),
+            score: 1.,
+            semantic: None,
+        };
+        let url = "https://manual.example/lib/buffer.html";
+        let mut hits = [
+            hit("buffer — A reusable type", url),
+            hit("buffer --- 再利用可能な型", url),
+            hit("buffer — A reusable type", "https://manual.example/member"),
+            hit("buffered --- 別の型", url),
+        ];
+        rank_references(&mut hits, &words);
+        assert_eq!(hits[0].score, hits[1].score);
+        assert!(hits[1].score > hits[2].score);
+        assert_eq!(hits[2].score, hits[3].score);
     }
 
     #[test]
