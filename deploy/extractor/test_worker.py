@@ -92,6 +92,58 @@ class Extraction(unittest.TestCase):
         self.assertEqual([r["values"]["link"] for r in result["rows"]], [None] * 3)
         self.assertNotIn("private", json.dumps(result))
 
+    def test_recovery_uses_only_the_saved_row_and_abstains_on_uncertainty(self):
+        before = """<section><article class="card" data-sku="Q7">
+            <h2>Private example</h2><span class="sale" itemprop="price">¥220</span>
+            <input type="hidden" name="token" value="private">
+            </article></section>"""
+        for syntax, selector, price in [("css", ".card", ".sale"), ("xpath", "//article[@class='card']", ".//span[@class='sale']")]:
+            args = dict(syntax=syntax, selector=selector, fields={"price": price},
+                        schema={"properties": {"price": {"type": "string", "pattern": "^¥[0-9]+$"}}})
+            first = self.extract(**args, html=before, capture=True)
+            self.assertEqual(first["rows"][0]["values"], {"price": "¥220"})
+            for forbidden in ["Q7", "¥220", "Private example", "token", "private", "sale", "itemprop"]:
+                self.assertNotIn(forbidden, json.dumps(first["model"], ensure_ascii=False))
+            for body, reason, expected in [
+                ("<span class='sale'>¥230</span><span itemprop='price'>¥900</span>", "exact", "¥230"),
+                ("<span class='new' itemprop='price'>¥230</span>", "relocated", "¥230"),
+                ("<div><span itemprop='price'>¥240</span></div>", "relocated", "¥240"),
+                ("<span itemprop='price'>¥220</span><span itemprop='price'>¥210</span>", "near_tie", None),
+                ("<i><span itemprop='price'>¥220</span></i><i><span itemprop='price'>¥210</span></i>", "ambiguous", None),
+                ("<span itemprop='price'>unknown</span>", "type_mismatch", None),
+                ("<span itemprop='price'>$220</span>", "type_mismatch", None),
+                ("<span itemprop='tax'>¥240</span>", "missing", None),
+                ("<div data-sku='Other'><span itemprop='price'>¥500</span></div>", "missing", None),
+                ("", "missing", None),
+            ]:
+                candidate = f"<article class='card' data-sku='Q7'><h2>Example</h2>{body}</article>"
+                other = "<article data-sku='New'><span itemprop='price'>¥300</span></article>"
+                answer = self.extract(**args, html=other+candidate, model=first["model"], generate=True)
+                self.assertEqual(len(answer["rows"]), 1)
+                row = answer["rows"][0]
+                self.assertEqual(row["decisions"]["price"], reason, body)
+                self.assertEqual(row["values"]["price"], expected)
+                self.assertEqual(row["valid"], expected is not None)
+                self.assertNotIn("model", answer)
+
+    def test_only_a_missing_row_selector_can_relocate_a_row(self):
+        args = dict(syntax="css", selector="article.card", fields={"price": ".cost"}, schema={})
+        def card(sku, cls, amount):
+            return f"<article class='{cls}' data-sku='{sku}'><b class='cost'>{amount}</b></article>"
+        model = self.extract(**args, html=card("A","card",7), capture=True)["model"]
+        target = card("A","product",8)
+        other = card("B","product",9)
+        for html, decision, value in [
+            (other + target, "relocated", "8"),
+            (other, "missing", None),
+            (target + target, "ambiguous", None),
+        ]:
+            row = self.extract(**args, html=html, model=model)["rows"][0]
+            self.assertEqual(row["row_match"], decision)
+            self.assertEqual(row["values"], {"price":value})
+        exact = self.extract(**args, html=card("B","card",9)+target, model=model)
+        self.assertEqual([r["values"] for r in exact["rows"]], [{"price":"9"}])
+
     def test_bad_schema_or_external_reference(self):
         for schema in [{"type": "invalid"}, {"$ref": "https://example.invalid/schema"}]:
             with self.assertRaises(HTTPError) as error:
