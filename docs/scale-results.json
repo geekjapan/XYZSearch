@@ -1,0 +1,2059 @@
+{
+  "schema": 1,
+  "baseline": {
+    "count": 19324,
+    "snapshot": "9e3e39a2fbd3a05d0338dd10e95e5522109560bca95dd85f3b6b4ed3ef93b2ea",
+    "report_sha256": "de3fa0f25c55fb3a91ac22f5488edb85cb14b05ef5f71224a6421607e3d9ac08",
+    "quality": {
+      "fixed90": {
+        "hits_at_5": {
+          "ja": 39,
+          "en": 40
+        },
+        "measured": 90,
+        "python_first": 40,
+        "mixed_both": 10
+      },
+      "extended618": {
+        "all": {
+          "questions": 618,
+          "attempted": 618,
+          "errors": 0,
+          "answerable": 594,
+          "empty_correct": 24,
+          "misses": 163,
+          "at_1": 339,
+          "at_5": 440,
+          "language_10": 582,
+          "needs": 558,
+          "matched_needs": 376,
+          "evidence_questions": 504,
+          "complete_evidence": 342,
+          "mrr_10": 0.601283,
+          "external": 0
+        },
+        "ja": {
+          "questions": 291,
+          "attempted": 291,
+          "errors": 0,
+          "answerable": 279,
+          "empty_correct": 12,
+          "misses": 87,
+          "at_1": 152,
+          "at_5": 198,
+          "language_10": 277,
+          "needs": 253,
+          "matched_needs": 160,
+          "evidence_questions": 239,
+          "complete_evidence": 153,
+          "mrr_10": 0.565512,
+          "external": 0
+        },
+        "en": {
+          "questions": 291,
+          "attempted": 291,
+          "errors": 0,
+          "answerable": 279,
+          "empty_correct": 12,
+          "misses": 55,
+          "at_1": 187,
+          "at_5": 227,
+          "language_10": 278,
+          "needs": 253,
+          "matched_needs": 193,
+          "evidence_questions": 239,
+          "complete_evidence": 184,
+          "mrr_10": 0.691341,
+          "external": 0
+        },
+        "mixed": {
+          "questions": 36,
+          "attempted": 36,
+          "errors": 0,
+          "answerable": 36,
+          "empty_correct": 0,
+          "misses": 21,
+          "at_1": 0,
+          "at_5": 15,
+          "language_10": 27,
+          "needs": 52,
+          "matched_needs": 23,
+          "evidence_questions": 26,
+          "complete_evidence": 5,
+          "mrr_10": 0.180556,
+          "external": 0
+        },
+        "tuning": {
+          "questions": 435,
+          "attempted": 435,
+          "errors": 0,
+          "answerable": 421,
+          "empty_correct": 14,
+          "misses": 100,
+          "at_1": 247,
+          "at_5": 325,
+          "language_10": 413,
+          "needs": 368,
+          "matched_needs": 255,
+          "evidence_questions": 331,
+          "complete_evidence": 232,
+          "mrr_10": 0.632019,
+          "external": 0
+        },
+        "unseen": {
+          "questions": 183,
+          "attempted": 183,
+          "errors": 0,
+          "answerable": 173,
+          "empty_correct": 10,
+          "misses": 63,
+          "at_1": 92,
+          "at_5": 115,
+          "language_10": 169,
+          "needs": 190,
+          "matched_needs": 121,
+          "evidence_questions": 173,
+          "complete_evidence": 110,
+          "mrr_10": 0.526484,
+          "external": 0
+        }
+      }
+    },
+    "original_snapshot": "50a62695b87381558183b3f91a9585438fce3c49f0958fcc1297927b53d46b70"
+  },
+  "sources": {
+    "developer": {
+      "accepted": 13136,
+      "languages": {
+        "ja": 5188,
+        "en": 7948
+      },
+      "notices": 8,
+      "report_sha256": "971d9a99f1c6c287e899c83aa417dd4ebea309d9255b6494cc6594bbdc5ab211",
+      "counters": {
+        "published": 26521,
+        "outside_scope": 2167,
+        "accepted_en": 7948,
+        "insufficient_prose": 5045,
+        "hidden_or_invalid": 40,
+        "duplicate_body": 1853,
+        "unpublished": 1002,
+        "unpublished_sections": 220,
+        "accepted_ja": 5188
+      }
+    },
+    "developer-extra": {
+      "accepted": 13435,
+      "languages": {
+        "ja": 224,
+        "en": 13211
+      },
+      "notices": 9,
+      "report_sha256": "08c61ae54ee1e91edddc1752f5f80b19b70ede64bb52af9a83040236a8666541",
+      "counters": {
+        "published": 35119,
+        "insufficient_prose": 3410,
+        "accepted_en": 13211,
+        "outside_scope": 6503,
+        "unmatched_or_hidden": 11125,
+        "duplicate_body": 640,
+        "accepted_ja": 224,
+        "mostly_untranslated": 14
+      }
+    },
+    "system": {
+      "accepted": 5033,
+      "languages": {
+        "ja": 373,
+        "en": 4660
+      },
+      "notices": 16,
+      "report_sha256": "235898de0c904f1f1f9e4d962be4bf9ab10b1bd767a1c1ae5759bf27c02cf472",
+      "counters": {
+        "accepted_en": 4660,
+        "accepted_ja": 373,
+        "duplicate_body": 2,
+        "insufficient_prose": 494,
+        "not_published": 866,
+        "out_of_scope": 652,
+        "unsupported_metadata": 20,
+        "unsupported_license": 1468,
+        "alias": 1591,
+        "not_a_manual": 20
+      }
+    },
+    "boost": {
+      "accepted": 7626,
+      "languages": {
+        "ja": 0,
+        "en": 7626
+      },
+      "notices": 1,
+      "report_sha256": "b7f939f01c5ce2006324a99a1f0a14029fcbf3d522d3387084a0187f5b3833a1",
+      "counters": {
+        "accepted_en": 7626,
+        "duplicate_body": 922,
+        "hidden_or_redirect": 7416,
+        "insufficient_prose": 8036,
+        "near_duplicate": 2092,
+        "outside_scope": 3680,
+        "unlinked": 1226,
+        "unverified_rights": 540
+      }
+    },
+    "php": {
+      "accepted": 12043,
+      "languages": {
+        "ja": 3903,
+        "en": 8140
+      },
+      "notices": 0,
+      "report_sha256": "85796d883ec4ee76c08254381cba1ae4998a285ad8892146fc0510ec3b2df343",
+      "counters": {
+        "accepted_en": 8140,
+        "alias": 754,
+        "ambiguous_source": 28,
+        "duplicate_body": 111,
+        "insufficient_prose": 3278,
+        "invalid_index_entry": 2,
+        "missing_source": 2326,
+        "published": 17792,
+        "skipped_xml": 1947,
+        "accepted_ja": 3903,
+        "language_mismatch": 6
+      }
+    },
+    "dotnet": {
+      "accepted": 24941,
+      "languages": {
+        "ja": 0,
+        "en": 24941
+      },
+      "notices": 2,
+      "report_sha256": "38af28c05ab0f5978cce8f4ee9459de966385d25cac38a1958dda91868a76959",
+      "counters": {
+        "published": 94753,
+        "duplicate_or_template": 3215,
+        "frequent_phrases": 12265,
+        "insufficient_prose": 48011,
+        "unmatched": 6321
+      }
+    },
+    "rustdoc": {
+      "accepted": 5816,
+      "languages": {
+        "ja": 0,
+        "en": 5816
+      },
+      "notices": 87,
+      "report_sha256": "b4c4b111dd553010a7126416a9079efb06fae9e9a24c59db5c2d6073f365d20b",
+      "counters": {
+        "duplicate_body": 552,
+        "duplicate_body_or_template": 26,
+        "insufficient_prose": 768,
+        "length": 8131,
+        "oversize_html": 2,
+        "unverified_or_generated": 14503
+      }
+    }
+  },
+  "stages": [
+    {
+      "count": 30000,
+      "snapshot": "393d70a5d2fe895a0a06e518a9b5ceb08839b55900838cd3fe822df88b83fb96",
+      "report_sha256": "9e1be775429e35b950d62c5d3789995b36a193f45f94d0d2161a3afbdcde3fa2",
+      "input_sha256": "18aec615874aefdad6a02edf6f87b9f7821824b33af33de98ad5783d0d9645ee",
+      "binary_sha256": "890a269d05fc57b610a5ca543706f4ef067f118df1ed9101d5517300ac613e66",
+      "indexer_sha256": "defc4df17d2f6df54ab13b7fff3ca3a3c8d65f7fad6981ff4e03708aab0abaae",
+      "revisit_sha256": "a95bcbc89d87cc6bb912e3860f3a5eedd6875b63d542c5c2110340999897a611",
+      "release": {
+        "removed": 2,
+        "notices": 15,
+        "languages": {
+          "ja": 13887,
+          "en": 16113
+        },
+        "hosts": {
+          "developer.mozilla.org": {
+            "ja": 9033,
+            "en": 9051
+          },
+          "doc.rust-jp.rs": {
+            "ja": 103,
+            "en": 0
+          },
+          "doc.rust-lang.org": {
+            "ja": 0,
+            "en": 111
+          },
+          "docs.docker.com": {
+            "ja": 0,
+            "en": 429
+          },
+          "docs.python.org": {
+            "ja": 502,
+            "en": 502
+          },
+          "docs.ruby-lang.org": {
+            "ja": 4239,
+            "en": 0
+          },
+          "docs.scipy.org": {
+            "ja": 0,
+            "en": 2536
+          },
+          "en.wikipedia.org": {
+            "ja": 0,
+            "en": 1
+          },
+          "go.dev": {
+            "ja": 0,
+            "en": 34
+          },
+          "ja.wikipedia.org": {
+            "ja": 1,
+            "en": 0
+          },
+          "numpy.org": {
+            "ja": 0,
+            "en": 1212
+          },
+          "pandas.pydata.org": {
+            "ja": 0,
+            "en": 1237
+          },
+          "rust-lang.org": {
+            "ja": 9,
+            "en": 9
+          },
+          "www.postgresql.org": {
+            "ja": 0,
+            "en": 938
+          },
+          "www.typescriptlang.org": {
+            "ja": 0,
+            "en": 53
+          }
+        },
+        "added": 10678,
+        "duplicate_body": 0,
+        "duplicate_url": 0,
+        "eligible": 13136,
+        "excluded": 2,
+        "scanned": 13136
+      },
+      "quality": {
+        "fixed90": {
+          "hits_at_5": {
+            "ja": 39,
+            "en": 40
+          },
+          "measured": 90,
+          "python_first": 40,
+          "mixed_both": 10
+        },
+        "extended618": {
+          "all": {
+            "questions": 618,
+            "attempted": 618,
+            "errors": 0,
+            "answerable": 594,
+            "empty_correct": 24,
+            "misses": 128,
+            "at_1": 345,
+            "at_5": 454,
+            "language_10": 589,
+            "needs": 558,
+            "matched_needs": 421,
+            "evidence_questions": 504,
+            "complete_evidence": 377,
+            "mrr_10": 0.622616,
+            "external": 0
+          },
+          "ja": {
+            "questions": 291,
+            "attempted": 291,
+            "errors": 0,
+            "answerable": 279,
+            "empty_correct": 12,
+            "misses": 73,
+            "at_1": 157,
+            "at_5": 202,
+            "language_10": 277,
+            "needs": 253,
+            "matched_needs": 175,
+            "evidence_questions": 239,
+            "complete_evidence": 167,
+            "mrr_10": 0.587878,
+            "external": 0
+          },
+          "en": {
+            "questions": 291,
+            "attempted": 291,
+            "errors": 0,
+            "answerable": 279,
+            "empty_correct": 12,
+            "misses": 46,
+            "at_1": 188,
+            "at_5": 230,
+            "language_10": 279,
+            "needs": 253,
+            "matched_needs": 204,
+            "evidence_questions": 239,
+            "complete_evidence": 193,
+            "mrr_10": 0.70074,
+            "external": 0
+          },
+          "mixed": {
+            "questions": 36,
+            "attempted": 36,
+            "errors": 0,
+            "answerable": 36,
+            "empty_correct": 0,
+            "misses": 9,
+            "at_1": 0,
+            "at_5": 22,
+            "language_10": 33,
+            "needs": 52,
+            "matched_needs": 42,
+            "evidence_questions": 26,
+            "complete_evidence": 17,
+            "mrr_10": 0.286376,
+            "external": 0
+          },
+          "tuning": {
+            "questions": 435,
+            "attempted": 435,
+            "errors": 0,
+            "answerable": 421,
+            "empty_correct": 14,
+            "misses": 80,
+            "at_1": 251,
+            "at_5": 336,
+            "language_10": 418,
+            "needs": 368,
+            "matched_needs": 281,
+            "evidence_questions": 331,
+            "complete_evidence": 252,
+            "mrr_10": 0.653783,
+            "external": 0
+          },
+          "unseen": {
+            "questions": 183,
+            "attempted": 183,
+            "errors": 0,
+            "answerable": 173,
+            "empty_correct": 10,
+            "misses": 48,
+            "at_1": 94,
+            "at_5": 118,
+            "language_10": 171,
+            "needs": 190,
+            "matched_needs": 140,
+            "evidence_questions": 173,
+            "complete_evidence": 125,
+            "mrr_10": 0.54677,
+            "external": 0
+          }
+        }
+      },
+      "rust": {
+        "prior_start_ms": 101.447,
+        "activate_ms": 1303.522,
+        "rollback_ms": 203.015,
+        "reactivate_ms": 249.906,
+        "restart_ms": 101.369,
+        "export_ms": 778.23,
+        "elapsed_ms": 25724.779,
+        "peak_server_kib": 100184,
+        "peak_worker_kib": 66388,
+        "peak_child_kib": 119740,
+        "free_before": 99845918720,
+        "free_after": 99585372160,
+        "update": {
+          "added": 10678,
+          "removed": 2,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 4151.222,
+          "index_bytes": 60997428
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.129,
+          "p95_ms": 4.002803,
+          "max_ms": 4.947
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 6.755,
+          "p95_ms": 10.080364,
+          "max_ms": 14.181
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 3.91,
+            "p95_ms": 5.416857,
+            "max_ms": 7.138,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 360,
+            "p50_ms": 8.582,
+            "p95_ms": 13.22696,
+            "max_ms": 20.043,
+            "completed_pages": 36,
+            "overlap_lower_bound": 18
+          },
+          "crawl": {
+            "languages": {
+              "ja": 189,
+              "en": 189
+            },
+            "pages": 378,
+            "batches": 21,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 907.769,
+          "startup_ms": 101.901,
+          "rss_kib": 77732,
+          "p95_ms": 4.761
+        }
+      },
+      "compose": {
+        "prior_start_ms": 101.844,
+        "activate_ms": 1370.402,
+        "rollback_ms": 198.157,
+        "reactivate_ms": 247.612,
+        "restart_ms": 101.756,
+        "export_ms": 891.307,
+        "elapsed_ms": 25994.835,
+        "peak_server_kib": 101784,
+        "peak_worker_kib": 65960,
+        "peak_child_kib": 110072,
+        "free_before": 99450884096,
+        "free_after": 99050807296,
+        "update": {
+          "added": 10678,
+          "removed": 2,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 4171.202,
+          "index_bytes": 61000815
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.111,
+          "p95_ms": 4.001837,
+          "max_ms": 4.811
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 6.508,
+          "p95_ms": 9.278148,
+          "max_ms": 11.853
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 3.908,
+            "p95_ms": 5.660145,
+            "max_ms": 8.372,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 360,
+            "p50_ms": 9.005,
+            "p95_ms": 13.850678,
+            "max_ms": 18.588,
+            "completed_pages": 54,
+            "overlap_lower_bound": 36
+          },
+          "crawl": {
+            "languages": {
+              "ja": 189,
+              "en": 189
+            },
+            "pages": 378,
+            "batches": 21,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 942.686,
+          "startup_ms": 101.484,
+          "rss_kib": 77832,
+          "p95_ms": 4.953
+        }
+      },
+      "separate_standby": {
+        "measured": 90,
+        "sync_ms": 627.525,
+        "startup_ms": 51.957,
+        "rss_kib": 77848,
+        "p95_ms": 3.271,
+        "transfer_ms": 7085
+      },
+      "revision": "7fc0f8ae48da96b91cb0eb755f12110e4d5585aa5ef268e885ce188e6b9b930a"
+    },
+    {
+      "count": 50000,
+      "snapshot": "007044b9a05a6a8f500b5aa15b209414ce5e81ac39a94297156716c534cbb49c",
+      "report_sha256": "707e5cbe59336019388122d905aaac018db24826cb94aaf9c8b2144cc8b1f486",
+      "input_sha256": "ab85c930ec464202e59ba97de1001f3b094c2733704e802cde368f55aea27304",
+      "binary_sha256": "f349abdc6ad44ef555317f395b99615730146aa805eecc6a37ff7535a281ed13",
+      "indexer_sha256": "b9532ff57f149ca2c28d39660ffdbfef67ecfbc83bba383ff628eaa2838b6147",
+      "revisit_sha256": "3a57bc146c4ff92ec715ba5a38304d96d24eaf0605a02c511b3283769ee1f882",
+      "release": {
+        "removed": 0,
+        "notices": 40,
+        "languages": {
+          "ja": 15294,
+          "en": 34706
+        },
+        "hosts": {
+          "developer.mozilla.org": {
+            "ja": 9033,
+            "en": 9051
+          },
+          "doc.rust-jp.rs": {
+            "ja": 103,
+            "en": 0
+          },
+          "doc.rust-lang.org": {
+            "ja": 0,
+            "en": 111
+          },
+          "docs.astropy.org": {
+            "ja": 0,
+            "en": 350
+          },
+          "docs.cupy.dev": {
+            "ja": 0,
+            "en": 275
+          },
+          "docs.djangoproject.com": {
+            "ja": 221,
+            "en": 232
+          },
+          "docs.docker.com": {
+            "ja": 0,
+            "en": 518
+          },
+          "docs.gtk.org": {
+            "ja": 0,
+            "en": 8637
+          },
+          "docs.kernel.org": {
+            "ja": 2,
+            "en": 1669
+          },
+          "docs.python.org": {
+            "ja": 502,
+            "en": 502
+          },
+          "docs.ruby-lang.org": {
+            "ja": 5058,
+            "en": 0
+          },
+          "docs.scipy.org": {
+            "ja": 0,
+            "en": 3051
+          },
+          "docs.xarray.dev": {
+            "ja": 0,
+            "en": 396
+          },
+          "en.wikipedia.org": {
+            "ja": 0,
+            "en": 1
+          },
+          "go.dev": {
+            "ja": 0,
+            "en": 42
+          },
+          "ja.wikipedia.org": {
+            "ja": 1,
+            "en": 0
+          },
+          "kubernetes.io": {
+            "ja": 365,
+            "en": 945
+          },
+          "man7.org": {
+            "ja": 0,
+            "en": 1905
+          },
+          "matplotlib.org": {
+            "ja": 0,
+            "en": 264
+          },
+          "networkx.org": {
+            "ja": 0,
+            "en": 775
+          },
+          "numpy.org": {
+            "ja": 0,
+            "en": 1467
+          },
+          "pandas.pydata.org": {
+            "ja": 0,
+            "en": 1462
+          },
+          "rust-lang.org": {
+            "ja": 9,
+            "en": 9
+          },
+          "scikit-learn.org": {
+            "ja": 0,
+            "en": 484
+          },
+          "www.postgresql.org": {
+            "ja": 0,
+            "en": 1121
+          },
+          "www.statsmodels.org": {
+            "ja": 0,
+            "en": 1375
+          },
+          "www.typescriptlang.org": {
+            "ja": 0,
+            "en": 64
+          }
+        },
+        "added": 20000,
+        "duplicate_body": 2,
+        "duplicate_url": 10678,
+        "eligible": 20924,
+        "excluded": 0,
+        "scanned": 31604
+      },
+      "quality": {
+        "fixed90": {
+          "hits_at_5": {
+            "ja": 39,
+            "en": 40
+          },
+          "measured": 90,
+          "python_first": 40,
+          "mixed_both": 10
+        },
+        "extended618": {
+          "all": {
+            "questions": 618,
+            "attempted": 618,
+            "errors": 0,
+            "answerable": 594,
+            "empty_correct": 24,
+            "misses": 117,
+            "at_1": 362,
+            "at_5": 470,
+            "language_10": 590,
+            "needs": 558,
+            "matched_needs": 433,
+            "evidence_questions": 504,
+            "complete_evidence": 388,
+            "mrr_10": 0.647888,
+            "external": 0
+          },
+          "ja": {
+            "questions": 291,
+            "attempted": 291,
+            "errors": 0,
+            "answerable": 279,
+            "empty_correct": 12,
+            "misses": 67,
+            "at_1": 168,
+            "at_5": 210,
+            "language_10": 277,
+            "needs": 253,
+            "matched_needs": 182,
+            "evidence_questions": 239,
+            "complete_evidence": 173,
+            "mrr_10": 0.619638,
+            "external": 0
+          },
+          "en": {
+            "questions": 291,
+            "attempted": 291,
+            "errors": 0,
+            "answerable": 279,
+            "empty_correct": 12,
+            "misses": 45,
+            "at_1": 194,
+            "at_5": 236,
+            "language_10": 279,
+            "needs": 253,
+            "matched_needs": 205,
+            "evidence_questions": 239,
+            "complete_evidence": 194,
+            "mrr_10": 0.719777,
+            "external": 0
+          },
+          "mixed": {
+            "questions": 36,
+            "attempted": 36,
+            "errors": 0,
+            "answerable": 36,
+            "empty_correct": 0,
+            "misses": 5,
+            "at_1": 0,
+            "at_5": 24,
+            "language_10": 34,
+            "needs": 52,
+            "matched_needs": 46,
+            "evidence_questions": 26,
+            "complete_evidence": 21,
+            "mrr_10": 0.309678,
+            "external": 0
+          },
+          "tuning": {
+            "questions": 435,
+            "attempted": 435,
+            "errors": 0,
+            "answerable": 421,
+            "empty_correct": 14,
+            "misses": 72,
+            "at_1": 266,
+            "at_5": 348,
+            "language_10": 418,
+            "needs": 368,
+            "matched_needs": 289,
+            "evidence_questions": 331,
+            "complete_evidence": 260,
+            "mrr_10": 0.680984,
+            "external": 0
+          },
+          "unseen": {
+            "questions": 183,
+            "attempted": 183,
+            "errors": 0,
+            "answerable": 173,
+            "empty_correct": 10,
+            "misses": 45,
+            "at_1": 96,
+            "at_5": 122,
+            "language_10": 172,
+            "needs": 190,
+            "matched_needs": 144,
+            "evidence_questions": 173,
+            "complete_evidence": 128,
+            "mrr_10": 0.567346,
+            "external": 0
+          }
+        }
+      },
+      "rust": {
+        "prior_start_ms": 101.6,
+        "activate_ms": 1707.522,
+        "rollback_ms": 278.921,
+        "reactivate_ms": 278.951,
+        "restart_ms": 101.359,
+        "export_ms": 1177.324,
+        "elapsed_ms": 32784.222,
+        "peak_server_kib": 110548,
+        "peak_worker_kib": 90988,
+        "peak_child_kib": 158184,
+        "free_before": 98889854976,
+        "free_after": 98513870848,
+        "update": {
+          "added": 20000,
+          "removed": 0,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 5457.901,
+          "index_bytes": 87299272
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.33,
+          "p95_ms": 4.654761,
+          "max_ms": 5.508
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 7.096,
+          "p95_ms": 10.6435,
+          "max_ms": 17.375
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 4.222,
+            "p95_ms": 6.06938,
+            "max_ms": 9.633,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 360,
+            "p50_ms": 9.171,
+            "p95_ms": 14.656915,
+            "max_ms": 21.363,
+            "completed_pages": 54,
+            "overlap_lower_bound": 36
+          },
+          "crawl": {
+            "languages": {
+              "ja": 207,
+              "en": 207
+            },
+            "pages": 414,
+            "batches": 23,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 1293.334,
+          "startup_ms": 102.365,
+          "rss_kib": 87320,
+          "p95_ms": 4.906
+        }
+      },
+      "compose": {
+        "prior_start_ms": 101.527,
+        "activate_ms": 1797.988,
+        "rollback_ms": 279.298,
+        "reactivate_ms": 278.864,
+        "restart_ms": 151.964,
+        "export_ms": 1221.716,
+        "elapsed_ms": 33425.347,
+        "peak_server_kib": 111620,
+        "peak_worker_kib": 93816,
+        "peak_child_kib": 148816,
+        "free_before": 98352664576,
+        "free_after": 97976750080,
+        "update": {
+          "added": 20000,
+          "removed": 0,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 5553.784,
+          "index_bytes": 87284256
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.333,
+          "p95_ms": 4.678875,
+          "max_ms": 5.669
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 7.057,
+          "p95_ms": 10.546377,
+          "max_ms": 12.793
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 4.205,
+            "p95_ms": 6.182818,
+            "max_ms": 7.855,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 270,
+            "p50_ms": 9.526,
+            "p95_ms": 16.838952,
+            "max_ms": 23.624,
+            "completed_pages": 36,
+            "overlap_lower_bound": 18
+          },
+          "crawl": {
+            "languages": {
+              "ja": 189,
+              "en": 189
+            },
+            "pages": 378,
+            "batches": 21,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 1964.365,
+          "startup_ms": 152.46,
+          "rss_kib": 87896,
+          "p95_ms": 5.706
+        }
+      },
+      "separate_standby": {
+        "measured": 90,
+        "sync_ms": 829.289,
+        "startup_ms": 102.221,
+        "rss_kib": 87272,
+        "p95_ms": 3.632,
+        "transfer_ms": 8964
+      },
+      "revision": "37ae6e6b57daf7d1f9adf35246aed16e4d22bf9816d856bbad648f0702b6deca"
+    },
+    {
+      "count": 100000,
+      "snapshot": "411c2a976959fc8bad04ad2dc1223ffa7ae2bacf8eaf20a8280919ff5f2ae64c",
+      "report_sha256": "162e3937d29a41f55abb2ba75a4b37b19771fd133e7ea2c41c2ac3735cdc7022",
+      "input_sha256": "b96e8a60cd4437b8df6db0998459be48f8d1200190cc6ecb512a6daef7990c10",
+      "binary_sha256": "e51b6cc8be202896f870aace340823a097c84666a2b99eaba68b37a7a7a9f2ec",
+      "indexer_sha256": "10aab5cf234201cb0c3393faa74ef909b958489b74b7fe8d276645cc9fc6acb5",
+      "revisit_sha256": "397ab450a41b0f6e0e13a3f9047b5c069a1e13c81d809681bae0aea542ff3a41",
+      "release": {
+        "removed": 0,
+        "notices": 130,
+        "languages": {
+          "ja": 19199,
+          "en": 80801
+        },
+        "hosts": {
+          "developer.mozilla.org": {
+            "ja": 9033,
+            "en": 9051
+          },
+          "doc.rust-jp.rs": {
+            "ja": 103,
+            "en": 0
+          },
+          "doc.rust-lang.org": {
+            "ja": 0,
+            "en": 111
+          },
+          "docs.astropy.org": {
+            "ja": 0,
+            "en": 358
+          },
+          "docs.cupy.dev": {
+            "ja": 0,
+            "en": 276
+          },
+          "docs.djangoproject.com": {
+            "ja": 223,
+            "en": 238
+          },
+          "docs.docker.com": {
+            "ja": 0,
+            "en": 521
+          },
+          "docs.gtk.org": {
+            "ja": 0,
+            "en": 8760
+          },
+          "docs.kernel.org": {
+            "ja": 2,
+            "en": 1694
+          },
+          "docs.python.org": {
+            "ja": 502,
+            "en": 502
+          },
+          "docs.rs": {
+            "ja": 0,
+            "en": 5722
+          },
+          "docs.ruby-lang.org": {
+            "ja": 5122,
+            "en": 0
+          },
+          "docs.scipy.org": {
+            "ja": 0,
+            "en": 3093
+          },
+          "docs.xarray.dev": {
+            "ja": 0,
+            "en": 401
+          },
+          "en.wikipedia.org": {
+            "ja": 0,
+            "en": 1
+          },
+          "go.dev": {
+            "ja": 0,
+            "en": 42
+          },
+          "ja.wikipedia.org": {
+            "ja": 1,
+            "en": 0
+          },
+          "kubernetes.io": {
+            "ja": 369,
+            "en": 955
+          },
+          "learn.microsoft.com": {
+            "ja": 0,
+            "en": 24531
+          },
+          "man7.org": {
+            "ja": 0,
+            "en": 1931
+          },
+          "matplotlib.org": {
+            "ja": 0,
+            "en": 268
+          },
+          "networkx.org": {
+            "ja": 0,
+            "en": 780
+          },
+          "numpy.org": {
+            "ja": 0,
+            "en": 1488
+          },
+          "pandas.pydata.org": {
+            "ja": 0,
+            "en": 1476
+          },
+          "rust-lang.org": {
+            "ja": 9,
+            "en": 9
+          },
+          "scikit-learn.org": {
+            "ja": 0,
+            "en": 491
+          },
+          "www.boost.org": {
+            "ja": 0,
+            "en": 7489
+          },
+          "www.php.net": {
+            "ja": 3835,
+            "en": 8007
+          },
+          "www.postgresql.org": {
+            "ja": 0,
+            "en": 1131
+          },
+          "www.statsmodels.org": {
+            "ja": 0,
+            "en": 1409
+          },
+          "www.typescriptlang.org": {
+            "ja": 0,
+            "en": 66
+          }
+        },
+        "added": 50000,
+        "duplicate_body": 2,
+        "duplicate_url": 30678,
+        "eligible": 51350,
+        "excluded": 0,
+        "scanned": 82030
+      },
+      "quality": {
+        "fixed90": {
+          "hits_at_5": {
+            "ja": 39,
+            "en": 40
+          },
+          "measured": 90,
+          "python_first": 40,
+          "mixed_both": 10
+        },
+        "extended618": {
+          "all": {
+            "questions": 618,
+            "attempted": 618,
+            "errors": 0,
+            "answerable": 594,
+            "empty_correct": 24,
+            "misses": 111,
+            "at_1": 363,
+            "at_5": 479,
+            "language_10": 591,
+            "needs": 558,
+            "matched_needs": 440,
+            "evidence_questions": 504,
+            "complete_evidence": 394,
+            "mrr_10": 0.653416,
+            "external": 0
+          },
+          "ja": {
+            "questions": 291,
+            "attempted": 291,
+            "errors": 0,
+            "answerable": 279,
+            "empty_correct": 12,
+            "misses": 64,
+            "at_1": 168,
+            "at_5": 213,
+            "language_10": 277,
+            "needs": 253,
+            "matched_needs": 185,
+            "evidence_questions": 239,
+            "complete_evidence": 176,
+            "mrr_10": 0.623673,
+            "external": 0
+          },
+          "en": {
+            "questions": 291,
+            "attempted": 291,
+            "errors": 0,
+            "answerable": 279,
+            "empty_correct": 12,
+            "misses": 45,
+            "at_1": 195,
+            "at_5": 238,
+            "language_10": 279,
+            "needs": 253,
+            "matched_needs": 205,
+            "evidence_questions": 239,
+            "complete_evidence": 194,
+            "mrr_10": 0.723391,
+            "external": 0
+          },
+          "mixed": {
+            "questions": 36,
+            "attempted": 36,
+            "errors": 0,
+            "answerable": 36,
+            "empty_correct": 0,
+            "misses": 2,
+            "at_1": 0,
+            "at_5": 28,
+            "language_10": 35,
+            "needs": 52,
+            "matched_needs": 50,
+            "evidence_questions": 26,
+            "complete_evidence": 24,
+            "mrr_10": 0.341623,
+            "external": 0
+          },
+          "tuning": {
+            "questions": 435,
+            "attempted": 435,
+            "errors": 0,
+            "answerable": 421,
+            "empty_correct": 14,
+            "misses": 70,
+            "at_1": 269,
+            "at_5": 350,
+            "language_10": 419,
+            "needs": 368,
+            "matched_needs": 292,
+            "evidence_questions": 331,
+            "complete_evidence": 262,
+            "mrr_10": 0.686576,
+            "external": 0
+          },
+          "unseen": {
+            "questions": 183,
+            "attempted": 183,
+            "errors": 0,
+            "answerable": 173,
+            "empty_correct": 10,
+            "misses": 41,
+            "at_1": 94,
+            "at_5": 129,
+            "language_10": 172,
+            "needs": 190,
+            "matched_needs": 148,
+            "evidence_questions": 173,
+            "complete_evidence": 132,
+            "mrr_10": 0.572722,
+            "external": 0
+          }
+        }
+      },
+      "rust": {
+        "prior_start_ms": 101.508,
+        "activate_ms": 2427.259,
+        "rollback_ms": 346.87,
+        "reactivate_ms": 393.831,
+        "restart_ms": 151.779,
+        "export_ms": 1619.424,
+        "elapsed_ms": 45826.803,
+        "peak_server_kib": 134508,
+        "peak_worker_kib": 152548,
+        "peak_child_kib": 190472,
+        "free_before": 96634871808,
+        "free_after": 96095727616,
+        "update": {
+          "added": 50000,
+          "removed": 0,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 8143.146,
+          "index_bytes": 120109065
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.568,
+          "p95_ms": 5.107198,
+          "max_ms": 5.579
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 7.648,
+          "p95_ms": 11.786331,
+          "max_ms": 16.261
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 4.56,
+            "p95_ms": 6.733176,
+            "max_ms": 7.928,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 270,
+            "p50_ms": 10.096,
+            "p95_ms": 16.709123,
+            "max_ms": 22.648,
+            "completed_pages": 36,
+            "overlap_lower_bound": 18
+          },
+          "crawl": {
+            "languages": {
+              "ja": 207,
+              "en": 207
+            },
+            "pages": 414,
+            "batches": 23,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 1848.03,
+          "startup_ms": 152.003,
+          "rss_kib": 104544,
+          "p95_ms": 5.911
+        }
+      },
+      "compose": {
+        "prior_start_ms": 152.051,
+        "activate_ms": 2359.442,
+        "rollback_ms": 346.095,
+        "reactivate_ms": 394.064,
+        "restart_ms": 151.608,
+        "export_ms": 1782.006,
+        "elapsed_ms": 45455.158,
+        "peak_server_kib": 131300,
+        "peak_worker_kib": 159432,
+        "peak_child_kib": 195972,
+        "free_before": 95835373568,
+        "free_after": 95296319488,
+        "update": {
+          "added": 50000,
+          "removed": 0,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 8058.193,
+          "index_bytes": 120091297
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.603,
+          "p95_ms": 5.154605,
+          "max_ms": 5.898
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 7.671,
+          "p95_ms": 11.885126,
+          "max_ms": 14.956
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 4.478,
+            "p95_ms": 6.508609,
+            "max_ms": 8.077,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 270,
+            "p50_ms": 10.13,
+            "p95_ms": 15.277487,
+            "max_ms": 25.629,
+            "completed_pages": 36,
+            "overlap_lower_bound": 18
+          },
+          "crawl": {
+            "languages": {
+              "ja": 198,
+              "en": 198
+            },
+            "pages": 396,
+            "batches": 22,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 1877.626,
+          "startup_ms": 151.779,
+          "rss_kib": 104996,
+          "p95_ms": 5.261
+        }
+      },
+      "separate_standby": {
+        "measured": 90,
+        "sync_ms": 1243.389,
+        "startup_ms": 102.698,
+        "rss_kib": 104452,
+        "p95_ms": 3.686,
+        "transfer_ms": 11796
+      },
+      "revision": "dea01202cf0e0a259e83b166711f36b92739ddeadee581289f12d335ebf20e2a"
+    }
+  ],
+  "synthetic": [
+    {
+      "build_for_pages": 30000,
+      "documents": 100000,
+      "queries_per_run": 100,
+      "repeats": 3,
+      "revision": "60763a99472c815952bbc59e4c37ca8e9720bbae2ee52392b9c17e0213a6981e",
+      "sha256": "33ceacf7761c445b0e6f6ec227564c75f1711ccf56362c613a60eee612d2be9c",
+      "rust": {
+        "c1": {
+          "p50_ms": [
+            1.07,
+            0.98,
+            1.0
+          ],
+          "p95_ms": [
+            1.25,
+            1.16,
+            1.31
+          ],
+          "median_p95_ms": 1.25
+        },
+        "c5": {
+          "p50_ms": [
+            2.35,
+            2.36,
+            2.32
+          ],
+          "p95_ms": [
+            3.07,
+            3.23,
+            3.17
+          ],
+          "median_p95_ms": 3.17
+        }
+      },
+      "compose": {
+        "c1": {
+          "p50_ms": [
+            0.99,
+            1.0,
+            0.98
+          ],
+          "p95_ms": [
+            1.24,
+            1.26,
+            1.12
+          ],
+          "median_p95_ms": 1.24
+        },
+        "c5": {
+          "p50_ms": [
+            2.35,
+            2.09,
+            2.24
+          ],
+          "p95_ms": [
+            3.24,
+            3.08,
+            3.23
+          ],
+          "median_p95_ms": 3.23
+        }
+      }
+    },
+    {
+      "build_for_pages": 50000,
+      "documents": 100000,
+      "queries_per_run": 100,
+      "repeats": 3,
+      "revision": "37ae6e6b57daf7d1f9adf35246aed16e4d22bf9816d856bbad648f0702b6deca",
+      "sha256": "d84764c5512490640593515848bcc80ffa395110650edbaa6d14f5a760c0feda",
+      "rust": {
+        "c1": {
+          "p50_ms": [
+            1.0,
+            1.01,
+            0.98
+          ],
+          "p95_ms": [
+            1.14,
+            1.2,
+            1.25
+          ],
+          "median_p95_ms": 1.2
+        },
+        "c5": {
+          "p50_ms": [
+            2.38,
+            2.47,
+            2.42
+          ],
+          "p95_ms": [
+            3.44,
+            3.29,
+            3.28
+          ],
+          "median_p95_ms": 3.29
+        }
+      },
+      "compose": {
+        "c1": {
+          "p50_ms": [
+            1.04,
+            1.07,
+            1.01
+          ],
+          "p95_ms": [
+            1.32,
+            1.24,
+            1.19
+          ],
+          "median_p95_ms": 1.24
+        },
+        "c5": {
+          "p50_ms": [
+            2.29,
+            2.38,
+            2.34
+          ],
+          "p95_ms": [
+            3.34,
+            3.15,
+            3.16
+          ],
+          "median_p95_ms": 3.16
+        }
+      }
+    },
+    {
+      "build_for_pages": 100000,
+      "documents": 100000,
+      "queries_per_run": 100,
+      "repeats": 3,
+      "revision": "dea01202cf0e0a259e83b166711f36b92739ddeadee581289f12d335ebf20e2a",
+      "sha256": "d96f4e0170160185cb65c9350f66cb1be3a5b9f9b37728423a746cba3882ae39",
+      "rust": {
+        "c1": {
+          "p50_ms": [
+            0.96,
+            1.0,
+            1.01
+          ],
+          "p95_ms": [
+            1.13,
+            1.15,
+            1.33
+          ],
+          "median_p95_ms": 1.15
+        },
+        "c5": {
+          "p50_ms": [
+            2.19,
+            2.31,
+            2.39
+          ],
+          "p95_ms": [
+            3.07,
+            3.13,
+            3.16
+          ],
+          "median_p95_ms": 3.13
+        }
+      },
+      "compose": {
+        "c1": {
+          "p50_ms": [
+            1.03,
+            1.02,
+            1.02
+          ],
+          "p95_ms": [
+            1.37,
+            1.21,
+            1.27
+          ],
+          "median_p95_ms": 1.27
+        },
+        "c5": {
+          "p50_ms": [
+            2.37,
+            2.39,
+            2.34
+          ],
+          "p95_ms": [
+            3.2,
+            3.45,
+            3.25
+          ],
+          "median_p95_ms": 3.25
+        }
+      }
+    }
+  ],
+  "benchmarks": {
+    "fixed90": "970750a326153eaa6102d7bffff4546d8e953434fb9a8498e1a7ad3fdcbd8e77",
+    "extended618": "bd9fc73f32413b8969408ab942de492a63d0e76534a708c04bb6706460774ec0",
+    "repeats": 2
+  },
+  "additional_100k_runs": [
+    {
+      "rust": {
+        "prior_start_ms": 101.505,
+        "activate_ms": 2438.452,
+        "rollback_ms": 346.347,
+        "reactivate_ms": 393.646,
+        "restart_ms": 151.748,
+        "export_ms": 1619.292,
+        "elapsed_ms": 46146.143,
+        "peak_server_kib": 134004,
+        "peak_worker_kib": 152708,
+        "peak_child_kib": 190464,
+        "free_before": 94995652608,
+        "free_after": 94456422400,
+        "update": {
+          "added": 50000,
+          "removed": 0,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 8184.708,
+          "index_bytes": 120126399
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.549,
+          "p95_ms": 5.11626,
+          "max_ms": 6.619
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 7.495,
+          "p95_ms": 11.953376,
+          "max_ms": 15.743
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 4.692,
+            "p95_ms": 6.930315,
+            "max_ms": 8.774,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 360,
+            "p50_ms": 10.198,
+            "p95_ms": 15.753789,
+            "max_ms": 20.45,
+            "completed_pages": 54,
+            "overlap_lower_bound": 36
+          },
+          "crawl": {
+            "languages": {
+              "ja": 225,
+              "en": 225
+            },
+            "pages": 450,
+            "batches": 25,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 1964.938,
+          "startup_ms": 151.913,
+          "rss_kib": 105188,
+          "p95_ms": 5.3
+        }
+      },
+      "compose": {
+        "prior_start_ms": 151.825,
+        "activate_ms": 2507.488,
+        "rollback_ms": 341.496,
+        "reactivate_ms": 390.814,
+        "restart_ms": 151.632,
+        "export_ms": 1694.27,
+        "elapsed_ms": 45469.982,
+        "peak_server_kib": 131252,
+        "peak_worker_kib": 159184,
+        "peak_child_kib": 195420,
+        "free_before": 94196072448,
+        "free_after": 93656862720,
+        "update": {
+          "added": 50000,
+          "removed": 0,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 8040.558,
+          "index_bytes": 120127874
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.54,
+          "p95_ms": 5.085464,
+          "max_ms": 5.54
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 7.354,
+          "p95_ms": 11.949952,
+          "max_ms": 13.868
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 4.343,
+            "p95_ms": 6.601016,
+            "max_ms": 7.937,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 360,
+            "p50_ms": 9.874,
+            "p95_ms": 15.943323,
+            "max_ms": 19.444,
+            "completed_pages": 54,
+            "overlap_lower_bound": 36
+          },
+          "crawl": {
+            "languages": {
+              "ja": 216,
+              "en": 216
+            },
+            "pages": 432,
+            "batches": 24,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 1781.419,
+          "startup_ms": 151.864,
+          "rss_kib": 105380,
+          "p95_ms": 5.812
+        }
+      }
+    },
+    {
+      "rust": {
+        "prior_start_ms": 101.507,
+        "activate_ms": 2435.133,
+        "rollback_ms": 346.333,
+        "reactivate_ms": 392.237,
+        "restart_ms": 151.674,
+        "export_ms": 1669.159,
+        "elapsed_ms": 45695.085,
+        "peak_server_kib": 133484,
+        "peak_worker_kib": 152532,
+        "peak_child_kib": 190280,
+        "free_before": 93396758528,
+        "free_after": 92857487360,
+        "update": {
+          "added": 50000,
+          "removed": 0,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 8075.441,
+          "index_bytes": 120143122
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.547,
+          "p95_ms": 5.018348,
+          "max_ms": 5.61
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 7.537,
+          "p95_ms": 11.906181,
+          "max_ms": 15.74
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 4.468,
+            "p95_ms": 6.455009,
+            "max_ms": 8.23,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 270,
+            "p50_ms": 10.01,
+            "p95_ms": 16.344142,
+            "max_ms": 26.119,
+            "completed_pages": 36,
+            "overlap_lower_bound": 18
+          },
+          "crawl": {
+            "languages": {
+              "ja": 198,
+              "en": 198
+            },
+            "pages": 396,
+            "batches": 22,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 1872.073,
+          "startup_ms": 151.882,
+          "rss_kib": 104800,
+          "p95_ms": 5.666
+        }
+      },
+      "compose": {
+        "prior_start_ms": 151.978,
+        "activate_ms": 2374.286,
+        "rollback_ms": 348.479,
+        "reactivate_ms": 392.452,
+        "restart_ms": 151.646,
+        "export_ms": 1637.448,
+        "elapsed_ms": 45317.322,
+        "peak_server_kib": 131340,
+        "peak_worker_kib": 159200,
+        "peak_child_kib": 195768,
+        "free_before": 92597133312,
+        "free_after": 92057829376,
+        "update": {
+          "added": 50000,
+          "removed": 0,
+          "changed": 0,
+          "moved": 0,
+          "downloaded_bytes": 0,
+          "elapsed_ms": 8124.806,
+          "index_bytes": 120154111
+        },
+        "c1": {
+          "n": 270,
+          "p50_ms": 3.587,
+          "p95_ms": 5.116467,
+          "max_ms": 5.635
+        },
+        "c5": {
+          "n": 270,
+          "p50_ms": 7.457,
+          "p95_ms": 11.476662,
+          "max_ms": 16.215
+        },
+        "revisit": {
+          "c1": {
+            "n": 270,
+            "p50_ms": 4.469,
+            "p95_ms": 6.484971,
+            "max_ms": 7.402,
+            "completed_pages": 90,
+            "overlap_lower_bound": 72
+          },
+          "c5": {
+            "n": 270,
+            "p50_ms": 10.212,
+            "p95_ms": 16.006554,
+            "max_ms": 23.46,
+            "completed_pages": 36,
+            "overlap_lower_bound": 18
+          },
+          "crawl": {
+            "languages": {
+              "ja": 198,
+              "en": 198
+            },
+            "pages": 396,
+            "batches": 22,
+            "errors": 0,
+            "robots": 1
+          }
+        },
+        "standby": {
+          "measured": 90,
+          "sync_ms": 1856.466,
+          "startup_ms": 151.822,
+          "rss_kib": 105532,
+          "p95_ms": 5.7
+        }
+      }
+    }
+  ],
+  "additional_coverage": {
+    "snapshot": "411c2a976959fc8bad04ad2dc1223ffa7ae2bacf8eaf20a8280919ff5f2ae64c",
+    "repeats": 2,
+    "hosts": 24,
+    "before": {
+      "benchmark": "e3c833d8a5d4f1b5bf3e9b27b88d4dd1829e99bf61e3d769323b9be466d41d40",
+      "questions_sha256": "a34bc5556107aea5007dd4a54037111b22211a2a6afe95382ce8fc351472baab",
+      "rows_sha256": "370b121f8712a16c38f2f41e2775d4992e56a8e82e9297975c56da465941a1c6",
+      "binary_sha256": "f349abdc6ad44ef555317f395b99615730146aa805eecc6a37ff7535a281ed13",
+      "all": {
+        "questions": 60,
+        "attempted": 60,
+        "errors": 0,
+        "answerable": 60,
+        "empty_correct": 0,
+        "misses": 8,
+        "at_1": 35,
+        "at_5": 49,
+        "language_10": 60,
+        "needs": 64,
+        "matched_needs": 55,
+        "evidence_questions": 60,
+        "complete_evidence": 52,
+        "mrr_10": 0.679187,
+        "external": 0
+      },
+      "ja": {
+        "questions": 15,
+        "attempted": 15,
+        "errors": 0,
+        "answerable": 15,
+        "empty_correct": 0,
+        "misses": 4,
+        "at_1": 5,
+        "at_5": 10,
+        "language_10": 15,
+        "needs": 15,
+        "matched_needs": 11,
+        "evidence_questions": 15,
+        "complete_evidence": 11,
+        "mrr_10": 0.477222,
+        "external": 0
+      },
+      "en": {
+        "questions": 41,
+        "attempted": 41,
+        "errors": 0,
+        "answerable": 41,
+        "empty_correct": 0,
+        "misses": 3,
+        "at_1": 30,
+        "at_5": 36,
+        "language_10": 41,
+        "needs": 41,
+        "matched_needs": 38,
+        "evidence_questions": 41,
+        "complete_evidence": 38,
+        "mrr_10": 0.796167,
+        "external": 0
+      },
+      "mixed": {
+        "questions": 4,
+        "attempted": 4,
+        "errors": 0,
+        "answerable": 4,
+        "empty_correct": 0,
+        "misses": 1,
+        "at_1": 0,
+        "at_5": 3,
+        "language_10": 4,
+        "needs": 8,
+        "matched_needs": 6,
+        "evidence_questions": 4,
+        "complete_evidence": 3,
+        "mrr_10": 0.2375,
+        "external": 0
+      }
+    },
+    "after": {
+      "benchmark": "e3c833d8a5d4f1b5bf3e9b27b88d4dd1829e99bf61e3d769323b9be466d41d40",
+      "questions_sha256": "a34bc5556107aea5007dd4a54037111b22211a2a6afe95382ce8fc351472baab",
+      "rows_sha256": "926d1448b59a269adee3dc0b7f7f4e768067c3ed02508d1e933be25d9f72d82f",
+      "binary_sha256": "e51b6cc8be202896f870aace340823a097c84666a2b99eaba68b37a7a7a9f2ec",
+      "all": {
+        "questions": 60,
+        "attempted": 60,
+        "errors": 0,
+        "answerable": 60,
+        "empty_correct": 0,
+        "misses": 8,
+        "at_1": 34,
+        "at_5": 51,
+        "language_10": 60,
+        "needs": 64,
+        "matched_needs": 55,
+        "evidence_questions": 60,
+        "complete_evidence": 52,
+        "mrr_10": 0.668194,
+        "external": 0
+      },
+      "ja": {
+        "questions": 15,
+        "attempted": 15,
+        "errors": 0,
+        "answerable": 15,
+        "empty_correct": 0,
+        "misses": 4,
+        "at_1": 5,
+        "at_5": 10,
+        "language_10": 15,
+        "needs": 15,
+        "matched_needs": 11,
+        "evidence_questions": 15,
+        "complete_evidence": 11,
+        "mrr_10": 0.477222,
+        "external": 0
+      },
+      "en": {
+        "questions": 41,
+        "attempted": 41,
+        "errors": 0,
+        "answerable": 41,
+        "empty_correct": 0,
+        "misses": 3,
+        "at_1": 29,
+        "at_5": 38,
+        "language_10": 41,
+        "needs": 41,
+        "matched_needs": 38,
+        "evidence_questions": 41,
+        "complete_evidence": 38,
+        "mrr_10": 0.780081,
+        "external": 0
+      },
+      "mixed": {
+        "questions": 4,
+        "attempted": 4,
+        "errors": 0,
+        "answerable": 4,
+        "empty_correct": 0,
+        "misses": 1,
+        "at_1": 0,
+        "at_5": 3,
+        "language_10": 4,
+        "needs": 8,
+        "matched_needs": 6,
+        "evidence_questions": 4,
+        "complete_evidence": 3,
+        "mrr_10": 0.2375,
+        "external": 0
+      }
+    }
+  }
+}

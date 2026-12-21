@@ -53,6 +53,8 @@ rustxng-index search --index index-docs-v4 "Python tutorial"
 
 [Python 公式ドキュメントの日英版を一括登録する手順](docs/python-docs.md)では、公開 HTML ZIP から既存の v4 索引へ追加し、日英の検索順位を確認できます。
 
+[実資料を10万件まで増やす試験](docs/scale-trial.md) では、日英の検索品質、再巡回中の応答時間、世代の切り戻し、別ホストへの同期を確認できます。[測定結果](docs/scale-results.md) に Rust 単体版と Compose 版の比較を掲載しています。
+
 ## AIエージェントから利用できる機能
 
 [RustScrapling の採用範囲と経路別の検証](docs/rustscrapling.md)に、既存機能との対応と追加サービスが必要な処理をまとめています。
