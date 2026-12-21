@@ -1706,6 +1706,64 @@ mod tests {
     }
 
     #[test]
+    fn long_question_windows_stay_stable_and_respect_the_selected_pages() {
+        let (_dir, index) = temp_index();
+        let mut allowed = HashSet::new();
+        for i in 0..160 {
+            let path = format!("https://questions.example/parts/{i}");
+            if i % 10 != 0 {
+                allowed.insert(path.clone());
+            }
+            index
+                .add(&page(
+                    &path,
+                    &format!("Network drive {i}"),
+                    "sync a network drive with credentials over a local connection",
+                ))
+                .unwrap();
+        }
+        for host in ["outside.example", "blocked.example"] {
+            let url = format!("https://{host}/protocol/781");
+            if host.starts_with("blocked") {
+                allowed.insert(url.clone());
+            }
+            index
+                .add(&page(
+                    &url,
+                    "781 protocol",
+                    "sync network drive with credentials",
+                ))
+                .unwrap();
+        }
+        index.commit().unwrap();
+
+        let allowed = Arc::new(allowed);
+        for query in ["network drive sync", "network drive sync protocol 781"] {
+            let retrieve = |range| {
+                index
+                    .search_scoped_range(
+                        query,
+                        range,
+                        &[],
+                        &["blocked.example".into()],
+                        false,
+                        Some(&allowed),
+                    )
+                    .unwrap()
+            };
+            let all = retrieve(0..200);
+            assert_eq!(all.len(), 144);
+            assert!(
+                all.iter()
+                    .all(|h| allowed.contains(&h.url) && h.url.contains("questions.example"))
+            );
+            for range in [0..1, 58..69, 64..70, 110..130, 128..144, 144..144] {
+                assert_eq!(retrieve(range.clone()), all[range]);
+            }
+        }
+    }
+
+    #[test]
     fn both_reference_editions_survive_a_large_list_of_members() {
         let (_dir, index) = temp_index();
         for i in 0..64 {
