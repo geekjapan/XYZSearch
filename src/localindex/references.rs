@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use tantivy::Term;
-use tantivy::query::{BooleanQuery, Query};
+use tantivy::query::{BooleanQuery, ConstScoreQuery, PhraseQuery, Query};
 
 use super::{
     Hit, LocalIndex, PHRASE_BOOST, RERANK_WINDOW, SNIPPET_CHARS, TITLE_BOOST, URL_BOOST, query,
@@ -70,6 +70,16 @@ impl LocalIndex {
                 labels.push(term_in_fields(part, &[(self.fields.title, title)]));
                 labels.push(term_in_fields(part, &[(self.fields.url_text, url)]));
             }
+            if parts.len() > 1 && name.contains(['-', '_']) {
+                let sequence = parts
+                    .iter()
+                    .map(|s| Term::from_field_text(self.fields.title, s))
+                    .collect();
+                labels.push(Box::new(ConstScoreQuery::new(
+                    Box::new(PhraseQuery::new(sequence)),
+                    0.0,
+                )));
+            }
             if number {
                 let context: Vec<_> = words
                     .iter()
@@ -87,6 +97,10 @@ impl LocalIndex {
             if compound || !broad(&name)? {
                 identifiers.insert(label.to_owned());
             }
+        }
+        // Parts of a compound name are not independent context.
+        if identifiers.iter().any(|id| id.contains(['-', '_'])) {
+            return Ok(identifiers);
         }
         // A mixed-script question may give only the name and one other
         // word in the original language. A named type may also be followed
@@ -210,9 +224,18 @@ pub(super) fn boost_visible_terms(hits: &mut [Hit], words: &[String], decimal: O
                 >= super::required_matches(names)
             && (visible_match(&title, number) || visible_match(&snippet, number))
         {
+            hit.score *= TITLE_BOOST * PHRASE_BOOST;
+        }
+        if visible.len() == terms.len()
+            && words.iter().any(|w| tokenizer::has_bigrams(w))
+            && words.iter().all(|w| visible_match(&snippet, w))
+        {
             hit.score *= PHRASE_BOOST;
         }
-        matches.push((heading == terms.len(), visible));
+        matches.push((
+            heading == terms.len() && decimal.is_none_or(|n| visible_match(&title, n)),
+            visible,
+        ));
     }
     // Compare the frequency of distinct names. Without two names, a rare
     // ending split into several CJK bigrams can outweigh the topic.
@@ -311,6 +334,14 @@ pub(super) fn rank_references(
         };
         if matches_reference(title, path, stem, identifiers, words) {
             hit.score *= TITLE_BOOST * PHRASE_BOOST;
+            if words.windows(2).any(|pair| {
+                pair[1].eq_ignore_ascii_case(stem)
+                    && identifiers
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&pair[0]))
+            }) {
+                hit.score *= PHRASE_BOOST;
+            }
         } else if let Some((code, _)) = title.strip_prefix('`').and_then(|s| s.split_once('`'))
             && stem.bytes().any(|c| c.is_ascii_alphabetic())
             && code
