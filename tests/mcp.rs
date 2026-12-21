@@ -1135,7 +1135,8 @@ fn the_binary_serves_mcp_on_stdio() {
     let listed = receive();
     assert_eq!(listed["id"], 2);
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
+    assert!(tools.iter().any(|t| t["name"] == "get_evidence"));
     drop(stdin);
     let status = child.wait().unwrap();
     let logs = logs.join().unwrap();
