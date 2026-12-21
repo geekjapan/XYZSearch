@@ -109,7 +109,7 @@ fn transposed_metrics_use_visible_row_headers_without_changing_the_column_path()
         <tr><td>商品コード<td>34
         <tr><td>56<th scope=row>Product ID
     </table>"#;
-    let items = read(html, json!({"format":"cells"})).unwrap();
+    let items = read(html, json!({"format":"cells","limit":8})).unwrap();
     for (row, col, kind, value, unit) in [
         (0_usize, 1_usize, "text", Value::Null, None),
         (1, 1, "number", json!(1234.0), Some("円")),
@@ -135,6 +135,24 @@ fn transposed_metrics_use_visible_row_headers_without_changing_the_column_path()
         read(html, json!({})).unwrap().data[1],
         json!(["売上 (円)", "1,234"])
     );
+}
+
+#[test]
+fn row_units_do_not_resolve_ambiguous_or_explicitly_associated_cells() {
+    let html = r#"<table>
+        <tr><th scope=row>売上 (円)<td>7%<td colspan=2>10<td headers="other">15<td>8<sup>2</sup>
+        <tr><th scope=col id="other">ID<td>30
+        <tr><th scope=row>Tokyo<span hidden> (kg)</span><td>30
+    </table>"#;
+    let items = read(html, json!({"format":"cells"})).unwrap();
+    for cell in &items.data[0]["cells"].as_array().unwrap()[1..] {
+        assert_eq!(cell["kind"], "text", "{cell}");
+        assert!(cell["unit"].is_null() && cell["value"].is_null(), "{cell}");
+    }
+    for row in &items.data[1..] {
+        assert_eq!(row["cells"][1]["value"], 30.0);
+        assert!(row["cells"][1]["unit"].is_null());
+    }
 }
 
 #[test]

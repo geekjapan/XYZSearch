@@ -124,13 +124,16 @@ pub(super) fn decimal(input: &str, grouped: bool) -> Option<f64> {
 
 pub(super) fn typed<'a>(
     raw: &'a str,
-    headers: &'a [String],
-    header: bool,
+    mut headers: impl Iterator<Item = &'a str> + Clone,
+    skip_inference: bool,
 ) -> (&'static str, Value, Option<&'a str>) {
-    let mut units = headers.iter().filter_map(|h| unit(h));
-    let label = units.next();
     let text = ("text", Value::Null, None);
-    if header || units.any(|u| Some(u) != label) {
+    if skip_inference {
+        return text;
+    }
+    let mut units = headers.clone().filter_map(unit);
+    let label = units.next();
+    if units.any(|u| Some(u) != label) {
         return text;
     }
     if matches!(raw, "" | "-" | "—" | "–" | "N/A" | "n/a" | "欠損" | "…") {
@@ -142,12 +145,12 @@ pub(super) fn typed<'a>(
         && NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok()
         && label.is_none()
         && !headers
-            .iter()
+            .clone()
             .any(|h| identifier(h) && !matches!(h.to_ascii_lowercase().as_str(), "date" | "日付"))
     {
         return ("date", Value::String(raw.to_owned()), None);
     }
-    if headers.iter().any(|h| identifier(h)) {
+    if headers.any(identifier) {
         return text;
     }
     let (number, suffix) = if let Some(prefix) = ["$", "¥", "￥", "€", "£"]
@@ -207,7 +210,7 @@ mod tests {
             ("2,004", "Date"),
         ] {
             assert_eq!(
-                typed(s, &[h.into()], false),
+                typed(s, std::iter::once(h), false),
                 ("text", Value::Null, None),
                 "{h} {s}"
             );
@@ -219,7 +222,7 @@ mod tests {
             ("3万人", "数", 3., "万人"),
         ] {
             assert_eq!(
-                typed(s, &[h.into()], false),
+                typed(s, std::iter::once(h), false),
                 ("number", Value::from(v), Some(u))
             );
         }
