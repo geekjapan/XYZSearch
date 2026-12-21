@@ -409,6 +409,8 @@ pub struct McpServer {
     owner: String,
     direct: bool,
     allow_index: bool,
+    /// Anonymous HTTP sessions have no durable extraction-rule namespace.
+    rule_access: bool,
 }
 
 #[tool_router]
@@ -455,6 +457,7 @@ impl McpServer {
             pages,
             owner: String::new(),
             direct: agent::direct_fetch(),
+            rule_access: true,
             allow_index: std::env::var("XYZ_ALLOW_INDEX").as_deref() == Ok("1"),
             tool_router: Self::profile_router(
                 &crate::TOOLS
@@ -476,6 +479,7 @@ impl McpServer {
         };
         if access.is_none() && server.searcher.settings.mcp.auth_token.trim().is_empty() {
             server.providers.restrict(&[], false);
+            server.rule_access = false;
         }
         server.pages = Arc::new(if access.is_some() {
             server.pages.isolated_page_cache()

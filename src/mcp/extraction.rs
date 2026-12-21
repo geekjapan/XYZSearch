@@ -4,18 +4,60 @@ use crate::deep_research::LLMClient;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
+mod rules;
+use rules::{Action, Rule};
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+enum PublicAttribute {
+    Href,
+    Src,
+    Alt,
+    Title,
+    Lang,
+    Datetime,
+    Itemprop,
+    DataSku,
+    DataProductId,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RowRequest {
+    /// Page URL. For delete, supply the origin from the previous final source_url.
     url: String,
-    /// css or xpath
+    /// css or xpath. Only delete can omit the extraction arguments.
+    #[serde(default)]
     syntax: String,
     /// Select row elements, e.g. table tr or //li.
+    #[serde(default)]
     selector: String,
     /// Field names mapped to child element selectors. Start XPath fields with ./ or .//.
+    #[serde(default)]
     fields: BTreeMap<String, String>,
     /// JSON Schema (draft 2020-12) for each row's values. Use {} to accept all.
-    schema: serde_json::Value,
+    #[serde(default)]
+    schema: Value,
+    /// Include positional CSS and XPath candidates for rows and fields.
+    #[serde(default)]
+    generate: bool,
+    /// Read these fields from public attributes instead of text.
+    #[serde(default)]
+    attributes: BTreeMap<String, PublicAttribute>,
+    /// Explicit structural rule operation scoped to owner and final origin.
+    rule: Option<Rule>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Paths {
+    css: String,
+    xpath: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Selectors {
+    row: Option<Paths>,
+    fields: BTreeMap<String, Option<Paths>>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -23,12 +65,21 @@ struct Row {
     position: usize,
     values: BTreeMap<String, Option<String>>,
     valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selectors: Option<Selectors>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    row_match: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decisions: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
 struct Rows {
     rows: Vec<Row>,
     truncated: bool,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    model: Vec<rules::RowShape>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -38,6 +89,8 @@ struct RowAnswer {
     selector: String,
     #[serde(flatten)]
     result: Rows,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rule: Option<rules::Report>,
     warning: String,
 }
 
@@ -220,13 +273,21 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Extract up to 50 rows with the optional local extractor. Positions are 1-based selector matches. Missing fields are null. valid reports JSON Schema conformance.",
-        annotations(read_only_hint = true, open_world_hint = true)
+        description = "Extract up to 50 rows. Optionally generate relative selectors, choose public attributes, or save/apply/delete an owner-scoped structural rule. Missing values are null. Rule writes need explicit index permission.",
+        annotations(open_world_hint = true)
     )]
     async fn extract_rows(
         &self,
         Parameters(args): Parameters<RowRequest>,
     ) -> Result<Json<RowAnswer>, String> {
+        if let Some(rule) = &args.rule {
+            rule.validate(self)?;
+            if rule.action == Action::Delete {
+                let store = rule.store(&self.owner, &args.url, &args)?;
+                off_thread(move || store.erase(false)).await?;
+                return Ok(Json(args.answer(String::new(), Rows::default(), None)));
+            }
+        }
         if !self.can_fetch(&args.url) {
             return Err("extract_rows requires a URL from this session's search results or XYZ_ALLOW_FETCH=1".into());
         }
@@ -237,34 +298,85 @@ impl McpServer {
             || args.fields.iter().any(|(name, expr)| {
                 !(1..=64).contains(&name.len()) || !(1..=512).contains(&expr.len())
             })
+            || args
+                .attributes
+                .keys()
+                .any(|name| !args.fields.contains_key(name))
             || !args.schema.is_object()
             || args.schema.to_string().len() > 16_384
         {
             return Err("Invalid extraction syntax, selector, fields or schema".into());
         }
-        let (html, source_url) = self
-            .pages
-            .raw_resolved(&args.url, &Default::default())
+        let reader = if args.rule.is_some() {
+            self.pages.explicit_read(None)
+        } else {
+            self.pages.as_ref().clone()
+        };
+        let (html, source_url, headers) = reader
+            .raw_resolved_with_origin(&args.url, None, &Default::default())
             .await?;
         if html.len() > 2_000_000 {
             return Err("HTML exceeds the 2 MB extraction limit".into());
         }
-        let result = worker
-            .post(
-                "extract",
-                json!({
-                    "html": html, "syntax": args.syntax, "selector": args.selector,
-                    "fields": args.fields, "schema": args.schema
-                }),
-            )
-            .await?;
-        Ok(Json(RowAnswer {
+        let mut payload = json!({
+            "syntax": args.syntax, "selector": args.selector,
+            "fields": args.fields, "schema": args.schema
+        });
+        if args.generate {
+            payload["generate"] = json!(true);
+        }
+        if !args.attributes.is_empty() {
+            payload["attributes"] = json!(args.attributes);
+        }
+        let mut expiry = None;
+        let mut save = None;
+        let html = if let Some(rule) = &args.rule {
+            let store = rule.store(&self.owner, &source_url, &args)?;
+            if rule.action == Action::Save {
+                payload["capture"] = json!(true);
+                save = Some((store, rule.lifetime()));
+                off_thread(move || {
+                    let document = crate::content::parse_html(&html)?;
+                    if crate::crawl::page_directives(&document, headers.as_deref()).noindex {
+                        return Err("Cannot retain row features from a noindex page".into());
+                    }
+                    Ok(html)
+                })
+                .await?
+            } else {
+                let (model, deadline) = off_thread(move || store.load()).await?;
+                expiry = Some(deadline);
+                payload["model"] = json!(model);
+                html
+            }
+        } else {
+            html
+        };
+        payload["html"] = Value::String(html);
+        let mut result: Rows = worker.post("extract", payload).await?;
+        if let Some((store, ttl)) = save {
+            expiry = Some(store.save(std::mem::take(&mut result.model), ttl).await?);
+        }
+        if expiry.is_some_and(|until| until <= chrono::Utc::now().timestamp_millis()) {
+            return Err("Row rule expired during extraction".into());
+        }
+        Ok(Json(args.answer(source_url, result, expiry)))
+    }
+}
+
+impl RowRequest {
+    fn answer(self, source_url: String, result: Rows, expires_at_ms: Option<i64>) -> RowAnswer {
+        RowAnswer {
             source_url,
-            syntax: args.syntax,
-            selector: args.selector,
+            syntax: self.syntax,
+            selector: self.selector,
             result,
+            rule: self.rule.map(|rule| rules::Report {
+                action: rule.action,
+                expires_at_ms,
+            }),
             warning: UNTRUSTED.into(),
-        }))
+        }
     }
 }
 
@@ -282,6 +394,9 @@ mod tests {
             selector: "li".into(),
             fields: BTreeMap::from([("name".into(), "a".into())]),
             schema: serde_json::json!({}),
+            attributes: BTreeMap::new(),
+            generate: false,
+            rule: None,
         };
         let Err(message) = server.extract_rows(Parameters(request)).await else {
             panic!("unseen URL was accepted");
