@@ -343,24 +343,38 @@ impl Hook {
     }
 }
 
-async fn observe(reader: &crate::fetch::PageReader, url: &str) -> Result<Option<Snapshot>, String> {
+enum Observation {
+    Current(Option<Snapshot>),
+    Withdrawn,
+}
+
+async fn observe(reader: &crate::fetch::PageReader, url: &str) -> Result<Observation, String> {
     let (page, _) = crate::web::crawl_api::job_page(reader, url, 0, vec![], &[]).await?;
+    let rules = page.directives();
+    if rules.noindex
+        || matches!(
+            page.error_kind,
+            Some("robots" | "challenge" | "access_denied" | "login_required" | "indeterminate")
+        )
+    {
+        return Ok(Observation::Withdrawn);
+    }
     if let Some(error) = page.error {
         if error.starts_with("the page answered 404") || error.starts_with("the page answered 410")
         {
-            return Ok(None);
+            return Ok(Observation::Current(None));
         }
         return Err(error);
     }
-    Ok(Some(Snapshot {
+    Ok(Observation::Current(Some(Snapshot {
         digest: page.digest.ok_or("missing digest")?,
         excerpt: page
             .markdown
             .unwrap_or_default()
             .chars()
-            .take(4000)
+            .take(rules.max_snippet.unwrap_or(4000).min(4000))
             .collect(),
-    }))
+    })))
 }
 
 impl Monitor {
@@ -455,7 +469,21 @@ impl McpServer {
         state.summary.failed_urls.clear();
         for url in state.summary.urls.clone() {
             match observe(&reader, &url).await {
-                Ok(snapshot) => match state.record(url, snapshot, at)? {
+                Ok(Observation::Withdrawn) => {
+                    // Drop the schedule, any saved excerpt and pending events.
+                    // A later explicitly authorized monitor can start afresh.
+                    state.pages.remove(&url);
+                    state.changes.retain(|event| event.url != url);
+                    state.summary.pending_notifications =
+                        state.changes.iter().filter(|event| event.pending).count();
+                    state.summary.urls.retain(|candidate| candidate != &url);
+                    state.summary.failed_urls.push(url);
+                    if state.summary.urls.is_empty() {
+                        state.summary.next_check = None;
+                        state.summary.active = false;
+                    }
+                }
+                Ok(Observation::Current(snapshot)) => match state.record(url, snapshot, at)? {
                     Status::Changed => status = Status::Changed,
                     Status::Baseline if status == Status::Unchanged => status = Status::Baseline,
                     _ => {}

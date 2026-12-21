@@ -340,6 +340,13 @@ impl Checkpoint {
                 .unwrap_or_default();
             let (page, links) =
                 crate::web::crawl_api::job_page(reader, &url, depth, topic, &self.paths).await?;
+            let directives = page.directives();
+            if directives.noindex {
+                // A failed withdrawal must not put this URL back on resume.
+                self.frontier
+                    .retain(|(candidate, _)| candidate != &url && candidate != &page.url);
+                self.seen.insert(page.url.clone());
+            }
             let relevant = self.theme.as_ref().is_none_or(|t| t.matches(&page));
             let pos = self.progress.processed;
             let digest = page.digest.as_ref().filter(|_| page.status == "ok");
@@ -353,7 +360,6 @@ impl Checkpoint {
                 },
             )?;
             let mut indexed = false;
-            let directives = page.directives();
             let skip_insert = previous.is_some_and(|body| body.indexed)
                 && !directives.noindex
                 && directives.max_snippet.is_none();
@@ -422,7 +428,9 @@ impl Checkpoint {
                     self.progress.unique_bodies += 1;
                 }
             }
-            self.frontier.pop_front();
+            if !directives.noindex {
+                self.frontier.pop_front();
+            }
             self.progress.processed += 1;
             self.progress.errors += usize::from(page.status != "ok");
             if depth < self.depth && (depth == 0 || relevant) {

@@ -1286,7 +1286,23 @@ pub(crate) async fn job_page(
         include_sitemap: false,
     };
     let result = fetch_page(reader, url, &boundary, depth, &bounds).await;
-    Ok((result.page, result.followable))
+    let mut page = result.page;
+    if page.directives().noindex {
+        // Jobs and monitors persist their results. Keep only the outcome
+        // needed to withdraw older records and explain the missing text.
+        // The link frontier is controlled separately by nofollow.
+        page = CrawledPage {
+            url: page.url,
+            depth: page.depth,
+            status: page.status,
+            robots: page.robots,
+            fetched_at: page.fetched_at,
+            redirects: page.redirects,
+            elapsed_ms: page.elapsed_ms,
+            ..CrawledPage::default()
+        };
+    }
+    Ok((page, result.followable))
 }
 
 #[cfg(test)]
