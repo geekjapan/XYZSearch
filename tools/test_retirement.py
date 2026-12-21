@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from retirement import dashboard, report, utc
+from retirement import dashboard, parse_operation, report, utc
 
 DAY = 86400
 T = 1700000000
@@ -33,6 +33,17 @@ def series(days=7):
 
 
 class RetirementTests(unittest.TestCase):
+    def test_rehearsal_requires_a_classified_operation_and_reason(self):
+        self.assertEqual(parse_operation('2026/12/21 00:00:00 ' + OK),
+                         ('xyzsearch', 'search', 200, 14, 'native'))
+        for bad in [OK.split(' reason=')[0], OK.replace('native', 'blocked'),
+                    OK.replace('route=search', 'route=other'),
+                    'backend=firecrawl route=search status=200 ms=1 reason=native',
+                    'backend=xyzsearch route=mcp status=200 ms=1 reason=translated',
+                    'backend=none route=mcp status=200 ms=1 reason=blocked']:
+            with self.subTest(message=bad), self.assertRaises(ValueError):
+                parse_operation(bad)
+
     def test_dashboard_retains_seven_utc_days_of_counts_only(self):
         rows = series() + [
             event('backend=firecrawl route=search status=503 ms=1', END),
