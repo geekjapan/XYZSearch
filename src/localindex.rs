@@ -1706,10 +1706,10 @@ mod tests {
     }
 
     #[test]
-    fn long_question_windows_stay_stable_and_respect_the_selected_pages() {
+    fn reranked_windows_stay_stable_and_respect_the_selected_pages() {
         let (_dir, index) = temp_index();
         let mut allowed = HashSet::new();
-        for i in 0..160 {
+        for i in 0..320 {
             let path = format!("https://questions.example/parts/{i}");
             if i % 10 != 0 {
                 allowed.insert(path.clone());
@@ -1738,7 +1738,11 @@ mod tests {
         index.commit().unwrap();
 
         let allowed = Arc::new(allowed);
-        for query in ["network drive sync", "network drive sync protocol 781"] {
+        for query in [
+            "network",
+            "network drive sync",
+            "network drive sync protocol 781",
+        ] {
             let retrieve = |range| {
                 index
                     .search_scoped_range(
@@ -1751,13 +1755,22 @@ mod tests {
                     )
                     .unwrap()
             };
-            let all = retrieve(0..200);
-            assert_eq!(all.len(), 144);
+            let all = retrieve(0..350);
+            assert_eq!(all.len(), 288);
             assert!(
                 all.iter()
                     .all(|h| allowed.contains(&h.url) && h.url.contains("questions.example"))
             );
-            for range in [0..1, 58..69, 64..70, 110..130, 128..144, 144..144] {
+            for range in [
+                0..1,
+                58..69,
+                64..70,
+                110..130,
+                128..144,
+                244..265,
+                256..288,
+                288..288,
+            ] {
                 assert_eq!(retrieve(range.clone()), all[range]);
             }
         }
