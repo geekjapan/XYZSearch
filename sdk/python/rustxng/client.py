@@ -22,6 +22,7 @@ from http.client import HTTPException, HTTPResponse
 from types import TracebackType
 from typing import Any
 
+from ._pool import ConnectionSlot
 from .types import (
     CrawlReport,
     ExtractReport,
@@ -237,6 +238,8 @@ class RustXNGClient:
         timeout: float = DEFAULT_TIMEOUT,
         headers: Mapping[str, str] | None = None,
         follow_redirects: bool = False,
+        *,
+        reuse_connections: bool = False,
     ) -> None:
         if "?" in base_url or "#" in base_url:
             # A stray query or fragment would be silently concatenated onto
@@ -246,6 +249,10 @@ class RustXNGClient:
         self._timeout = timeout
         self._headers = dict(headers or {})
         self._follow_redirects = follow_redirects
+        self._pool = (
+            ConnectionSlot(self._base_url, timeout)
+            if reuse_connections and not follow_redirects else None
+        )
         # Redirects are refused by default: an automatic hop could hand the
         # caller's credentials to whatever the server points at.
         handler = _SafeRedirectHandler if follow_redirects else _NoRedirectHandler
@@ -260,9 +267,12 @@ class RustXNGClient:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        # urllib opens a fresh connection per request, so there is nothing to
-        # close; the context manager exists for call-site symmetry.
-        return None
+        self.close()
+
+    def close(self) -> None:
+        """Release this client's idle connection. Future calls may open a new one."""
+        if self._pool is not None:
+            self._pool.close()
 
     # -- HTTP plumbing ----------------------------------------------------
 
@@ -326,6 +336,16 @@ class RustXNGClient:
         returned as ``(status, headers, body)`` instead of raised so callers
         like ``readyz`` can accept specific non-2xx statuses."""
         request = self._build_request(method, path, params=params, json_body=json_body, headers=headers)
+        if self._pool is not None and self._pool.direct(request):
+            try:
+                with self._pool.borrow() as conn:
+                    conn.request(method, request.selector, request.data, dict(request.header_items()))
+                    with conn.getresponse() as response:
+                        return response.status, response.headers, self._read_body(response)
+            except TimeoutError as exc:
+                raise RustXNGTimeoutError(f"request timed out after {self._timeout:g}s") from exc
+            except (OSError, HTTPException) as exc:
+                raise RustXNGError(f"request failed: {exc}") from exc
         try:
             response = self._urlopen(request)
         except urllib.error.HTTPError as exc:
