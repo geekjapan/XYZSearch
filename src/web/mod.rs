@@ -5,6 +5,7 @@
 //! `/about`, `/opensearch.xml`, `/healthz`, `/robots.txt` and `/static/*`.
 
 pub mod crawl_api;
+mod dashboard;
 pub mod extract_api;
 pub mod feeds;
 pub mod handlers;
@@ -42,6 +43,7 @@ use crate::settings::Settings;
 pub struct AppState {
     pub searcher: Arc<Searcher>,
     agents: Arc<std::collections::BTreeMap<String, Arc<Searcher>>>,
+    dashboard_reads: Arc<tokio::sync::Semaphore>,
     /// Overrides the settings base URL (used by the tests).
     pub base_url: Option<String>,
     /// Bot detection / rate limiter (\`server.limiter\`).
@@ -62,6 +64,7 @@ impl AppState {
             .collect();
         Self {
             agents: Arc::new(agents),
+            dashboard_reads: Arc::new(tokio::sync::Semaphore::new(1)),
             searcher: Arc::new(searcher),
             base_url: None,
             limiter,
@@ -171,6 +174,9 @@ pub fn router(state: AppState) -> Router {
 
 /// The router with an explicit request-body deadline, for tests and embedded use.
 pub fn router_with_body_read_timeout(state: AppState, body_read_timeout: Duration) -> Router {
+    if let Some(history) = &state.searcher.metrics.history {
+        history.sample();
+    }
     let mcp = if state.searcher.settings.mcp.http {
         let metrics = state.searcher.metrics.clone();
         Some(
@@ -234,6 +240,10 @@ pub fn router_with_body_read_timeout(state: AppState, body_read_timeout: Duratio
         .nest("/v2", v2::routes())
         .route("/api/v1/search", get(handlers::api_search))
         .route("/api/v1/admin/stats", get(tools::admin_stats))
+        .route("/admin", get(dashboard::page))
+        .route("/static/dashboard.css", get(dashboard::style))
+        .route("/static/dashboard.js", get(dashboard::script))
+        .route("/api/v1/admin/dashboard", get(dashboard::report))
         .route("/api/v1/tools/{name}", axum::routing::post(tools::invoke))
         .route("/api/v1/health", get(handlers::healthz))
         .route("/autocompleter", get(handlers::autocompleter))

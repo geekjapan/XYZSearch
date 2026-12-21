@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>運用状況 · XYZSearch</title>
+<link rel="stylesheet" href="/static/dashboard.css">
+<link rel="icon" href="/favicon.ico">
+<script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+<header class="mast"><div class="wrap mast-inner">
+  <a class="brand" href="/"><svg aria-hidden="true" width="30" height="30" viewBox="0 0 32 32"><path d="M16 2 30 9 16 16 2 9Z"/><path d="M2 15 16 22 30 15M2 21 16 28 30 21" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/></svg>XYZSearch</a>
+  <div id="actions" hidden><span id="timestamp"></span><button id="refresh" type="button">更新</button><button id="exit" type="button">終了</button></div>
+</div></header>
+<main class="wrap">
+<section id="signin">
+  <p class="eyebrow">管理者用</p>
+  <h1>運用状況を確認する</h1>
+  <p>検索経路、索引の更新状況、ツールの利用量を確認できます。</p>
+  <form autocomplete="off">
+    <label for="token">管理用トークン</label>
+    <input id="token" type="password" maxlength="4096" autocomplete="off" required>
+    <button class="primary">運用状況を表示</button>
+  </form>
+  <p role="alert" hidden></p>
+  <p class="note">トークンはこの画面を開いている間だけ使います。確認後は「終了」を押してください。</p>
+</section>
+<noscript>この画面には JavaScript が必要です。</noscript>
+<div id="dashboard" hidden></div>
+</main>
+<template id="layout">
+  <div class="heading"><div><h1>運用状況</h1><p id="range"></p></div>
+    <div class="period" role="group" aria-label="表示期間">
+      <button data-days="1">今日</button><button data-days="3">3日間</button><button data-days="7">7日間</button>
+    </div>
+  </div>
+  <nav aria-label="運用状況の項目">
+    <button data-panel="routes">検索経路</button>
+    <button data-panel="indexes">索引と巡回</button>
+    <button data-panel="resources">ツールと資源</button>
+  </nav>
+  <p id="notice" role="status" hidden></p>
+  <section id="routes"></section>
+  <section id="indexes" hidden></section>
+  <section id="resources" hidden></section>
+</template>
+</body>
+</html>

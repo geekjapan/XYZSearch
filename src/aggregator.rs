@@ -608,12 +608,12 @@ impl Searcher {
             index_reload: Arc::new(std::sync::Mutex::new(())),
             research_slots: research_slots(&settings),
             plugins: Arc::new(PluginManager::from_settings(&settings)),
+            metrics: Arc::new(Metrics::for_server(&settings)),
             settings: Arc::new(settings),
             registry: Arc::new(registry),
             network: Arc::new(network),
             cache: Arc::new(cache),
             states: Arc::new(EngineStates::new()),
-            metrics: Arc::new(Metrics::new()),
         })
     }
 
@@ -745,7 +745,7 @@ impl Searcher {
                 settings.max_bytes.max(1024),
             )),
             page_reader: self.page_reader.isolated_cache(),
-            metrics: Arc::default(),
+            metrics: Arc::new(self.metrics.for_agent()),
             ..self.clone()
         }
     }
@@ -1410,6 +1410,22 @@ impl Searcher {
             Some(answers) => answers,
             None => collect_index_answers(index_tasks, single_source, local_page_size).await,
         };
+        if let Some(history) = &self.metrics.history {
+            use crate::metrics::history::LocalOutcome;
+            let local = if index_answers.is_empty() {
+                None
+            } else if index_answers
+                .values()
+                .any(|answer| answer.hits.as_ref().is_ok_and(|hits| !hits.is_empty()))
+            {
+                Some(LocalOutcome::Hit)
+            } else if index_answers.values().any(|answer| answer.hits.is_err()) {
+                Some(LocalOutcome::Failed)
+            } else {
+                Some(LocalOutcome::Empty)
+            };
+            history.search(local, response.fallback_used.filter(|_| local_first));
+        }
         let mut index_errors = Vec::new();
         for (source, answer) in index_answers {
             if !(auto && response.fallback_used == Some(true)) {
