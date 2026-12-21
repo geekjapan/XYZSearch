@@ -113,7 +113,7 @@ def report(lines, checks=None):
             old_by_cause[cause(reason)] += 1
         if backend == 'standby':
             counts['standby'] += 1
-        if backend == 'none' and reason != 'blocked':
+        if backend == 'none' and reason not in ('blocked', 'unknown'):
             counts['blocked'] += 1
 
     blockers = []
