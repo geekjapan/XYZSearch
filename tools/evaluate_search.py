@@ -1,4 +1,4 @@
-"""Measure top-five URL hits for the public tech pages in compare-seeds.txt."""
+"""Measure top-five URL hits for public technical documentation."""
 import argparse
 from http.client import HTTPException
 import json
@@ -72,6 +72,34 @@ TARGETS = {
     },
 }
 
+# Each row pairs the Japanese and English queries for one manual page.
+PYTHON_QUERIES = (
+    ('library/json.html', 'JSON エンコーダーとデコーダー', 'JSON encoder and decoder'),
+    ('library/pathlib.html', 'pathlib ファイルシステムのパス', 'pathlib filesystem paths'),
+    ('library/asyncio.html', 'asyncio 非同期 I/O', 'asyncio asynchronous I/O'),
+    ('library/logging.html', 'logging ログ記録', 'Python logging facility'),
+    ('library/sqlite3.html', 'sqlite3 データベース', 'SQLite database interface'),
+    ('library/datetime.html', 'datetime 日付と時刻', 'datetime date and time'),
+    ('library/re.html', 're 正規表現', 'regular expression operations'),
+    ('library/argparse.html', 'argparse コマンドライン引数', 'argparse command line arguments'),
+    ('library/csv.html', 'CSV ファイルの読み書き', 'CSV file reading and writing'),
+    ('library/typing.html', 'typing 型ヒント', 'typing type hints'),
+    ('library/unittest.html', 'unittest ユニットテスト', 'unittest unit testing framework'),
+    ('library/urllib.request.html', 'urllib.request URL を開く', 'urllib.request opening URLs'),
+    ('library/subprocess.html', 'subprocess サブプロセス', 'subprocess management'),
+    ('library/venv.html', 'venv 仮想環境', 'venv virtual environments'),
+    ('library/threading.html', 'threading スレッド', 'threading thread based parallelism'),
+    ('library/zipfile.html', 'zipfile ZIP アーカイブ', 'zipfile ZIP archives'),
+    ('library/math.html', 'math 数学関数', 'math mathematical functions'),
+    ('library/collections.html', 'collections コンテナ', 'collections container datatypes'),
+    ('library/time.html', 'time 時刻 変換', 'time access and conversions'),
+    ('library/os.html', 'os オペレーティングシステム', 'os operating system interfaces'),
+)
+PYTHON_TARGETS = {
+    'ja': {'docs.python.org/ja/3/' + path: [ja] for path, ja, _ in PYTHON_QUERIES},
+    'en': {'docs.python.org/3/' + path: [en] for path, _, en in PYTHON_QUERIES},
+}
+
 
 def matches(url, target):
     parsed = urlsplit(url)
@@ -113,7 +141,10 @@ def probe(server, key, body, target):
 
 
 def main():
+    suites = {'default': TARGETS, 'python': PYTHON_TARGETS}
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--suite', choices=suites, default='default',
+                        help='use the original comparison pages (default) or Python library manuals')
     parser.add_argument('--candidate', type=origin, required=True)
     parser.add_argument('--baseline', type=origin, help='anonymous Firecrawl origin, may use external search')
     args = parser.parse_args()
@@ -128,7 +159,7 @@ def main():
         report.update(baseline={}, meets_baseline={})
     valid = True
     wait = False
-    for lang, targets in TARGETS.items():
+    for lang, targets in suites[args.suite].items():
         rows = {'candidate': []}
         if args.baseline:
             rows['baseline'] = []

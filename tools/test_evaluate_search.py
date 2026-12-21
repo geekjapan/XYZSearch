@@ -47,9 +47,11 @@ class Quality(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return server
 
-    def evaluate(self, candidate, baseline=None, code=0):
+    def evaluate(self, candidate, baseline=None, code=0, suite=None):
         import evaluate_search
         args = ['evaluate_search.py', '--candidate', candidate.base]
+        if suite:
+            args += ['--suite', suite]
         if baseline:
             args += ['--baseline', baseline.base]
         with patch.object(sys, 'argv', args), patch('time.sleep'), redirect_stdout(StringIO()) as stdout, \
@@ -58,7 +60,10 @@ class Quality(unittest.TestCase):
         report = stdout.getvalue()
         for text in ('xyz-secret', 'old-secret', 'sensitive text', 'Python tutorial', 'https://'):
             self.assertNotIn(text, report)
-        return json.loads(report)
+        data = json.loads(report)
+        decoded = json.dumps(data, ensure_ascii=False)
+        self.assertFalse(any(body['query'] in decoded for _, _, body in candidate.calls))
+        return data
 
     def test_candidate_sends_forty_localized_queries_and_counts_url_hits(self):
         def answer(body):
@@ -81,6 +86,20 @@ class Quality(unittest.TestCase):
             self.assertEqual((summary['total'], summary['success'], summary['local']), (20, 20, 20))
             self.assertEqual(summary['hits_at_5'], hits)
         self.assertEqual(report['candidate']['en']['ranks'].count(5), 5)
+
+    def test_python_suite_scores_only_exact_localized_manual_pages(self):
+        new = self.server(lambda body: results('https://docs.python.org/ja/3/library/json.html/other',
+                                               'https://docs.python.org/3/library/json.html',
+                                               'https://docs.python.org/ja/3/library/json.html#basic-usage',
+                                               'https://docs.python.org/3/library/os.html',
+                                               'https://docs.python.org/ja/3/library/pathlib.html'))
+        report = self.evaluate(new, suite='python')
+        self.assertEqual(set(report), {'candidate'})
+        self.assertEqual(report['candidate']['ja']['ranks'], [3, 5] + [0] * 18)
+        self.assertEqual(report['candidate']['en']['ranks'], [2] + [0] * 18 + [4])
+        self.assertEqual(len({body['query'] for _, _, body in new.calls}), 40)
+        self.assertEqual([(body['lang'], body['country'], body['mode']) for _, _, body in new.calls],
+                         [('ja', 'JP', 'local')] * 20 + [('en', 'US', 'local')] * 20)
 
     def test_paired_locales_anonymous_baseline_and_top_five_cutoff(self):
         old = self.server(lambda body: legacy_results('https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html',
@@ -117,11 +136,12 @@ class Quality(unittest.TestCase):
         self.assertEqual(report['meets_baseline'], dict(ja=None, en=True))
 
     def test_baseline_must_bypass_the_new_gateway(self):
-        old = self.server(lambda body: results())
-        new = self.server(lambda body: results())
-        report = self.evaluate(new, old, code=1)
-        self.assertIn('baseline', report['aborted'])
-        self.assertEqual((len(new.calls), len(old.calls)), (1, 1))
+        for suite in (None, 'python'):
+            old = self.server(lambda body: results())
+            new = self.server(lambda body: results())
+            report = self.evaluate(new, old, code=1, suite=suite)
+            self.assertIn('baseline', report['aborted'])
+            self.assertEqual((len(new.calls), len(old.calls)), (1, 1))
 
     def test_unconfirmed_local_search_cannot_score(self):
         status, reply = results('https://docs.python.org/ja/3/tutorial/')
@@ -141,14 +161,15 @@ class Quality(unittest.TestCase):
         self.assertEqual(report["candidate"]["en"]["success"], 0)
 
     def test_explicit_fallback_stops_further_requests(self):
-        status, reply = results('https://docs.python.org/ja/3/tutorial/')
-        reply['fallbackUsed'] = True
-        new = self.server(lambda body: (status, reply))
-        old = self.server(lambda body: results())
-        report = self.evaluate(new, old, code=1)
-        self.assertEqual(len(new.calls), 1)
-        self.assertFalse(old.calls)
-        self.assertTrue(report['aborted'])
+        for suite in (None, 'python'):
+            status, reply = results('https://docs.python.org/ja/3/tutorial/')
+            reply['fallbackUsed'] = True
+            new = self.server(lambda body: (status, reply))
+            old = self.server(lambda body: results())
+            report = self.evaluate(new, old, code=1, suite=suite)
+            self.assertEqual(len(new.calls), 1)
+            self.assertFalse(old.calls)
+            self.assertTrue(report['aborted'])
 
     def test_cannot_send_candidate_credentials_to_the_baseline_origin(self):
         server = self.server(lambda body: results())
