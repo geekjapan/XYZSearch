@@ -13,12 +13,14 @@ import sys
 import time
 
 DAY = 86400
-OPERATIONS = set("""
-search map scrape scrape_v1 mcp other
+STATELESS = {'search', 'map', 'scrape', 'scrape_v1'}
+OPERATIONS = STATELESS | set("""
+mcp other
 crawl crawl_status crawl_cancel batch batch_status batch_cancel
 browser browser_close browser_execute interact interact_close interact_execute
 extract agent
 """.split())
+OPERATIONS_BY_REASON = {'primary_unreachable': {'search'}, 'translated': STATELESS}
 LEGACY_REASONS = set("""
 legacy_only noncanonical content unverified_identity rollout_stage unknown_field
 unsupported_value unsupported_locale source_combination not_ready
@@ -83,19 +85,22 @@ def parse(line, now):
     if not match:
         raise ValueError
     backend, op, status, ms, reason = match.groups()
-    if op not in OPERATIONS:
-        raise ValueError
     if reason is not None and reason not in REASONS[backend]:
         if backend != 'firecrawl':
             raise ValueError
         reason = 'invalid'
+    if op not in OPERATIONS_BY_REASON.get(reason, OPERATIONS):
+        raise ValueError
+    status = int(status)
+    if reason == 'blocked' and 200 <= status < 300:
+        raise ValueError
     raw = record['__REALTIME_TIMESTAMP']
     if not isinstance(raw, str) or not re.fullmatch(r'[0-9]{15,17}', raw):
         raise ValueError
     stamp = int(raw) // 1000000
     if not 946684800 <= stamp <= now:
         raise ValueError
-    return stamp, backend, op, int(status), int(ms), reason or "unknown"
+    return stamp, backend, op, status, int(ms), reason or "unknown"
 
 
 def observation(first, last_legacy, last_conflict, cycle, *, reliable):

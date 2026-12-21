@@ -17,6 +17,8 @@
 
 転送先と理由が矛盾する記録も未分類とし、停止可とは判定せず、再評価の最短時刻を算出しない。旧系への転送が明確で理由だけが不正な場合は、転送件数と時刻を残す。理由は `buckets` で `invalid`、`old_by_cause` で `unknown` とし、旧形式の理由欠落件数には含めない。ダッシュボードではこの転送を日別件数に含め、集計対象から外した行と区別する。
 
+理由を記録した行では、予備系への転送は `search` に限り、互換要求の変換（`translated`）は `search`、`map`、`scrape`、`scrape_v1` に限る。これらの条件に反する行や、`blocked` で成功（2xx）を記録した行も未分類とする。
+
 ```sh
 sudo journalctl -u xyzsearch-edge --no-pager -o json --output-fields=MESSAGE,_COMM \
   --since "$WINDOW_START" --until "$WINDOW_END" | python3 tools/retirement.py
