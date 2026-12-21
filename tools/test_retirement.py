@@ -142,6 +142,26 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(historical['missing_reason'], 1)
                 self.assertEqual(historical['unclassified'], 0)
 
+    def test_denied_handoffs_require_the_gateway_status(self):
+        for reason, status in [('cycle', 508), ('legacy_only', 409), ('unverified_identity', 403),
+                               ('rollout_stage', 503), ('not_ready', 503), ('noncanonical', 422),
+                               ('content', 422), ('unknown_field', 422), ('unsupported_value', 422),
+                               ('unsupported_locale', 422), ('source_combination', 422)]:
+            with self.subTest(reason=reason):
+                denial = 'backend=none route=search status={} ms=1 reason=' + reason
+                valid = report([event(denial.format(status))], now=END)
+                self.assertEqual(valid['blocked_handoffs'], 1)
+                self.assertEqual(valid['unclassified'], 0)
+                bad = [event(denial.format(code), END)
+                       for code in (200, 403, 409, 422, 503, 508) if code != status]
+                data = report(series() + bad, CLEAR, now=END)
+                self.assertEqual(data['unclassified'], len(bad))
+                self.assertEqual(data['blocked_handoffs'], 0)
+                self.assertEqual(data['requests'], len(series()))
+                self.assertFalse(data['eligible'])
+                self.assertIsNone(data['observation']['not_before_utc'])
+                self.assertEqual(dashboard(bad, now=END)['days'], [])
+
     def test_invalid_reason_keeps_the_legacy_dispatch_without_attributing_it(self):
         stamp = END - DAY
         for reason in ('native', 'v2_unknown', 'legacy-only', 'LEGACY_ONLY', '', 'private-fixture'):
