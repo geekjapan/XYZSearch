@@ -22,6 +22,46 @@ pub(crate) fn assess(claim: &str, excerpt: &str) -> Assessment {
     }
 }
 
+/// Avoid building the expected polarity or measurement into the first search.
+/// Derive the query entirely from the user's assertion, before reading any page.
+pub(crate) fn neutral_query(claim: &str) -> Option<String> {
+    let (topic, _) = statement(claim)?;
+    match topic {
+        Topic::Capability { subject, feature } => Some(format!("{subject} {feature}")),
+        Topic::Measurement {
+            subject,
+            metric,
+            period,
+        } => {
+            // Keep the Japanese term in the original language.
+            let metric = if let Some((before, _)) = claim.split_once('は') {
+                before.rsplit_once('の')?.1.trim()
+            } else {
+                metric
+            };
+            Some(format!("{subject} {metric} {period}"))
+        }
+    }
+}
+
+/// The first clear statement and, if present, a counterexample from the same page.
+pub(crate) fn statements<'a>(claim: &str, paragraphs: impl Iterator<Item = &'a str>) -> Vec<usize> {
+    let Some((topic, unit)) = query(claim) else {
+        return Vec::new();
+    };
+    let mut answers = paragraphs
+        .enumerate()
+        .filter_map(|(i, text)| answer(&topic, unit, text).map(|value| (i, value)));
+    let Some((index, first)) = answers.next() else {
+        return Vec::new();
+    };
+    let mut chosen = vec![index];
+    if let Some((counter, _)) = answers.find(|(_, v)| v.unit() == first.unit() && *v != first) {
+        chosen.push(counter);
+    }
+    chosen
+}
+
 pub(crate) fn conflicts(claim: &str, left: &str, right: &str) -> bool {
     let Some((topic, unit)) = query(claim) else {
         return false;

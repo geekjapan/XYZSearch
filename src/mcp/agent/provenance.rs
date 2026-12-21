@@ -171,15 +171,24 @@ fn span(block: &ContentChunk) -> Value {
         "sha256":digest(&block.text)})
 }
 
+enum SelectionGoal {
+    Match(String),
+    Recheck(Version, usize),
+    Compare(Vec<String>),
+}
+
+struct Quoted {
+    citations: Vec<Citation>,
+    facts: Option<super::comparison::Facts>,
+}
+
 fn citation(
     selection: Selection,
     body: String,
     robots: Option<String>,
     resolved: String,
-    query: String,
-    prior: Option<Version>,
-    context: usize,
-) -> Result<Citation, &'static str> {
+    goal: SelectionGoal,
+) -> Result<Quoted, &'static str> {
     let page = selection.parse(&body).map_err(|_| "unreadable")?;
     let directives = crate::crawl::page_directives(&page.html, robots.as_deref());
     // Markdown rendering can merge text nodes. When a scoped opt-out is
@@ -195,7 +204,11 @@ fn citation(
     let (markdown, truncated) = page.markdown(Some(&base), evidence::MAX_DOCUMENT_CHARS);
     let raw_hash = digest(&body);
     let md_hash = digest(&markdown);
-    if prior.as_ref().is_some_and(|v| {
+    let (prior, context) = match &goal {
+        SelectionGoal::Recheck(version, context) => (Some(version), *context),
+        _ => (None, 0),
+    };
+    if prior.is_some_and(|v| {
         v.resolved != resolved
             || v.source != selection.source
             || v.document != raw_hash
@@ -204,50 +217,74 @@ fn citation(
         return Err("changed");
     }
     let blocks = crate::content::evidence_chunks(&markdown, truncated);
-    let position = match &prior {
-        Some(v) => v.position,
-        None => best_block(&blocks, &query).ok_or("no_match")?,
+    let mut positions: Vec<usize> = match &goal {
+        SelectionGoal::Match(query) => best_block(&blocks, query).into_iter().collect(),
+        SelectionGoal::Recheck(v, _) => vec![v.position],
+        SelectionGoal::Compare(questions) => questions
+            .iter()
+            .flat_map(|q| {
+                let positions =
+                    evidence::assessment::statements(q, blocks.iter().map(|b| b.text.as_str()));
+                if positions.is_empty() {
+                    best_block(&blocks, q).into_iter().collect()
+                } else {
+                    positions
+                }
+            })
+            .collect(),
     };
-    let block = blocks.get(position).ok_or("changed")?;
-    let original: String = markdown
-        .chars()
-        .skip(block.char_start)
-        .take(block.char_end - block.char_start)
-        .collect();
-    if original != block.text
-        || evidence::verify_quote(&block.text, &original).status != VerificationStatus::ExactMatch
-    {
-        return Err("unverified");
+    positions.sort_unstable();
+    positions.dedup();
+    if positions.is_empty() {
+        return Err("no_match");
     }
-    let mut excerpt = span(block);
-    if page.text.is_none() {
-        excerpt["dom_path"] = json!(dom_path(&page.html, &markdown, &block.text));
-    } else {
-        excerpt["dom_path"] = Value::Null;
+    let mut citations = Vec::with_capacity(positions.len());
+    for position in positions {
+        let block = blocks.get(position).ok_or("changed")?;
+        let original: String = markdown
+            .chars()
+            .skip(block.char_start)
+            .take(block.char_end - block.char_start)
+            .collect();
+        if original != block.text
+            || evidence::verify_quote(&block.text, &original).status
+                != VerificationStatus::ExactMatch
+        {
+            return Err("unverified");
+        }
+        let mut excerpt = span(block);
+        if page.text.is_none() {
+            excerpt["dom_path"] = json!(dom_path(&page.html, &markdown, &block.text));
+        } else {
+            excerpt["dom_path"] = Value::Null;
+        }
+        let version = Version {
+            resolved: resolved.clone(),
+            source: selection.source,
+            document: raw_hash.clone(),
+            markdown: md_hash.clone(),
+            position,
+            excerpt: digest(&block.text),
+        };
+        if prior.is_some_and(|v| *v != version) {
+            return Err("changed");
+        }
+        let context = blocks
+            [position.saturating_sub(context)..(position + context + 1).min(blocks.len())]
+            .iter()
+            .filter(|b| b.index != position)
+            .map(span)
+            .collect();
+        citations.push(Citation {
+            version,
+            language: crate::content::page_language(&page.html),
+            excerpt,
+            context,
+        });
     }
-    let version = Version {
-        resolved,
-        source: selection.source,
-        document: raw_hash,
-        markdown: md_hash,
-        position,
-        excerpt: digest(&block.text),
-    };
-    if prior.as_ref().is_some_and(|v| *v != version) {
-        return Err("changed");
-    }
-    let context = blocks
-        [position.saturating_sub(context)..(position + context + 1).min(blocks.len())]
-        .iter()
-        .filter(|b| b.index != position)
-        .map(span)
-        .collect();
-    Ok(Citation {
-        version,
-        language: crate::content::page_language(&page.html),
-        excerpt,
-        context,
-    })
+    let facts = matches!(goal, SelectionGoal::Compare(_))
+        .then(|| super::comparison::Facts::read(&page.html, &base, &markdown, directives.nofollow));
+    Ok(Quoted { citations, facts })
 }
 
 fn failure(error: FetchError) -> &'static str {
@@ -278,6 +315,62 @@ impl McpServer {
         prior: Option<Receipt>,
         context: usize,
     ) -> Result<Value, String> {
+        let goal = match &prior {
+            Some(receipt) => SelectionGoal::Recheck(receipt.version.clone(), context),
+            None => SelectionGoal::Match(query.to_owned()),
+        };
+        let (row, quoted) = self.fetch_quotes(url, indexed_at.clone(), goal).await?;
+        let Some(quoted) = quoted else {
+            return Ok(row);
+        };
+        let cite = quoted
+            .citations
+            .into_iter()
+            .next()
+            .expect("matched citation");
+        self.issue_quote(row, cite, prior, indexed_at)
+    }
+
+    pub(super) async fn comparison_source(
+        &self,
+        url: &str,
+        questions: &[String],
+        indexed_at: Option<String>,
+    ) -> Result<(Value, Option<super::comparison::Facts>), String> {
+        let (mut row, quoted) = self
+            .fetch_quotes(
+                url,
+                indexed_at.clone(),
+                SelectionGoal::Compare(questions.to_vec()),
+            )
+            .await?;
+        let Some(quoted) = quoted else {
+            return Ok((row, None));
+        };
+        let mut blocks = Vec::new();
+        for cite in quoted.citations {
+            let mut checked = self.issue_quote(row.clone(), cite, None, indexed_at.clone())?;
+            let object = checked.as_object_mut().expect("citation object");
+            let excerpt = object.remove("excerpt");
+            let evidence_id = object.remove("evidence_id");
+            if checked["status"] == "verified" {
+                blocks.push(json!({"excerpt":excerpt, "evidence_id":evidence_id}));
+            }
+            row = checked;
+        }
+        if !blocks.is_empty() {
+            row["status"] = json!("verified");
+            row["blocks"] = json!(blocks);
+        }
+        Ok((row, quoted.facts))
+    }
+
+    async fn fetch_quotes(
+        &self,
+        url: &str,
+        indexed_at: Option<String>,
+        goal: SelectionGoal,
+    ) -> Result<(Value, Option<Quoted>), String> {
         if !self.can_fetch(url) {
             return Err(UNAVAILABLE.into());
         }
@@ -294,7 +387,7 @@ impl McpServer {
             Ok(fetched) => fetched,
             Err(err) => {
                 row["status"] = json!(failure(err));
-                return Ok(row);
+                return Ok((row, None));
             }
         };
         row["retrieved_at"] = json!(time);
@@ -306,32 +399,35 @@ impl McpServer {
         } = served
         else {
             row["status"] = json!("unsupported_format");
-            return Ok(row);
+            return Ok((row, None));
         };
-        let query = query.to_owned();
-        let expected = prior.as_ref().map(|r| r.version.clone());
         let parsed = crate::content::run_parser(move || {
-            citation(
-                selection,
-                body,
-                x_robots_tag,
-                resolved,
-                query,
-                expected,
-                context,
-            )
+            citation(selection, body, x_robots_tag, resolved, goal)
         })
         .await?;
         if !self.can_fetch(url) {
             return Err(UNAVAILABLE.into());
         }
-        let cite = match parsed {
-            Ok(cite) => cite,
+        match parsed {
+            Ok(quoted) => Ok((row, Some(quoted))),
             Err(reason) => {
                 row["status"] = json!(reason);
-                return Ok(row);
+                Ok((row, None))
             }
-        };
+        }
+    }
+
+    fn issue_quote(
+        &self,
+        mut row: Value,
+        cite: Citation,
+        prior: Option<Receipt>,
+        indexed_at: Option<String>,
+    ) -> Result<Value, String> {
+        let time = row["retrieved_at"]
+            .as_str()
+            .expect("successful read")
+            .to_string();
         row["status"] = json!("verified");
         row["source_url"] = json!(cite.version.resolved);
         row["source"] = json!(cite.version.source);
@@ -370,7 +466,7 @@ impl McpServer {
                 id,
                 owner: self.owner.clone(),
                 issued: Instant::now(),
-                url: url.to_owned(),
+                url: row["url"].as_str().expect("checked URL").to_owned(),
                 version: cite.version,
                 retrieved_at: time,
                 indexed_at,
@@ -379,7 +475,7 @@ impl McpServer {
         Ok(row)
     }
 
-    async fn index_time(&self, hit: &SearchItem) -> Option<String> {
+    pub(super) async fn index_time(&self, hit: &SearchItem) -> Option<String> {
         if !matches!(hit.source_family.as_deref(), Some("local" | "hybrid")) {
             return None;
         }
@@ -550,9 +646,7 @@ mod tests {
                 "<p>Atlas</p>".into(),
                 Some(header.into()),
                 "https://example.com/".into(),
-                "Atlas".into(),
-                None,
-                0,
+                SelectionGoal::Match("Atlas".into()),
             );
             assert!(matches!(parsed, Err("restricted")));
         }
@@ -565,12 +659,10 @@ mod tests {
                 body.into(),
                 None,
                 "https://example.com/".into(),
-                "Atlas".into(),
-                None,
-                0,
+                SelectionGoal::Match("Atlas".into()),
             )
             .unwrap();
-            assert_eq!(parsed.excerpt["dom_path"], Value::Null);
+            assert_eq!(parsed.citations[0].excerpt["dom_path"], Value::Null);
         }
     }
     #[test]
@@ -581,9 +673,7 @@ mod tests {
             body.into(),
             None,
             "https://example.com/".into(),
-            "Atlas".into(),
-            None,
-            2,
+            SelectionGoal::Match("Atlas".into()),
         );
         assert!(matches!(parsed, Err("restricted")));
     }

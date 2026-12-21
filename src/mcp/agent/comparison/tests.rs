@@ -51,6 +51,10 @@ impl Lab {
                     let fragment = match uri.path() {
                         "/spec"|"/copy" => format!(r#"<p>{CLAIM}</p><p>Published by the standards working group of the Atlas project.</p>"#),
                         "/test" => format!("<p>The benchmark and methodology were independently replicated in Toronto.</p><p>{CLAIM}</p>"),
+                        "/samepaper" => format!("<p>{CLAIM}</p><p>This edition is a preprint hosted by the university archive.</p>"),
+                        "/contrary" => format!("<p>{CLAIM}</p><p>Atlas v2 throughput in 2025 is 95 req/s.</p>"),
+                        "/denied" => "<p>Atlas v2 does not support Unicode.</p><p>See the appendix of this year's service comparison.</p>".to_owned(),
+                        "/negative" => "<p>文字コードのサポート状況を公式サンプルから照合しました。</p><p>Atlas v2 は Unicode に対応していない。</p>".to_owned(),
                         "/dispute" => "<p>Atlas v2 throughput in 2025 is 99 req/s.</p><p>Our measurement used the archived package.</p>".to_owned(),
                         "/stale" => "<p>Atlas v2 throughput in 2024 is 70 req/s.</p>".to_owned(),
                         "/missing" => return StatusCode::NOT_FOUND.into_response(),
@@ -69,10 +73,11 @@ impl Lab {
                         }
                         _ => return StatusCode::FORBIDDEN.into_response(),
                     };
-                    let meta = if uri.path()=="/spec" {
+                    let meta = if matches!(uri.path(),"/spec"|"/samepaper") {
                         r#"<meta property="article:modified_time" content="2025-12-20"><meta name="citation_doi" content="10.1234/atlas">"#
                     } else { "" };
-                    Html(format!(r#"<html lang="en"><head>{meta}</head><body><article><h1>Atlas v2 results</h1>{fragment}</article></body></html>"#)).into_response()
+                    let language=if uri.path()=="/negative"{"ja"}else{"en"};
+                    Html(format!(r#"<html lang="{language}"><head>{meta}</head><body><article><h1>Atlas v2 results</h1>{fragment}</article></body></html>"#)).into_response()
                 }
             }));
         tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
@@ -85,10 +90,15 @@ impl Lab {
         for path in paths {
             let host = format!("{path}.example");
             let url = format!("http://{host}:{port}/{path}");
+            let claim = if matches!(*path, "denied" | "negative") {
+                "Atlas v2 supports Unicode."
+            } else {
+                CLAIM
+            };
             db.add(&Page {
                 url: &url,
-                title: "Atlas v2 throughput in 2025",
-                body: CLAIM,
+                title: &format!("Atlas v2 throughput in 2025 · {path}"),
+                body: &format!("{claim} Record from {path}."),
                 lang: "en",
                 snippet: "",
             })
@@ -99,7 +109,10 @@ impl Lab {
         drop(db);
         let mut settings = Settings::defaults();
         settings.search.local_index_path = storage.path().to_string_lossy().into_owned();
-        settings.engines.clear();
+        let mut engine = crate::settings::EngineConfig::new("demo", "mwmbl", "d", &["general"]);
+        engine.base_url = Some(format!("http://{addr}"));
+        settings.engines = vec![engine];
+        settings.search.mode = Some(SearchMode::Auto);
         settings.research.enabled = true;
         settings.research.base_url = format!("http://{addr}/v1");
         settings.research.api_key = "test-only".into();
@@ -196,4 +209,192 @@ async fn conflicts_and_unanswered_items_trigger_bounded_follow_up() {
     assert_eq!(answer["queries"].as_array().unwrap().len(), 4);
     assert_eq!(answer["stop"], "query_limit");
     assert_eq!(lab.reads.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn citations_are_followed_only_by_choice_and_in_scope() {
+    for (direct, follow) in [(false, true), (true, false), (true, true)] {
+        let lab = Lab::new(&["note"], direct, "").await;
+        let answer = lab
+            .run(
+                "search_and_compare",
+                json!({
+                    "question":CLAIM, "max_queries":1,"max_sources":3,
+                    "follow_references":follow,"primary_domains":["origin.example.net"]
+                }),
+            )
+            .await;
+        let expected = usize::from(direct && follow);
+        assert_eq!(lab.links.load(Ordering::Relaxed), expected, "{answer}");
+        assert_eq!(lab.reads.load(Ordering::Relaxed), 1 + expected);
+        let links = answer["sources"][0]["references"].as_array().unwrap();
+        assert_eq!(links.len(), 3);
+        assert!(links.iter().any(|l| l["doi"] == "10.1234/atlas"));
+        assert!(links.iter().any(|l| l["arxiv"] == "2401.12345v2"));
+        assert_eq!(answer["items"][0]["assessment"], "undetermined");
+        assert_eq!(answer["items"][0]["independent_support"], expected);
+        if expected > 0 {
+            assert_eq!(answer["sources"][1]["cited_by"], 1);
+        }
+        assert_eq!(lab.models.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[tokio::test]
+async fn requests_time_and_bytes_are_hard_limits() {
+    let lab = Lab::new(&["spec", "dispute", "test"], false, "").await;
+    let answer = lab
+        .run(
+            "search_and_verify",
+            json!({"question":CLAIM,"max_payload_bytes":512}),
+        )
+        .await;
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= 512);
+    assert_eq!(answer["stop"], "response_limit");
+    assert_eq!(answer["unresolved"], json!([1]));
+    assert_eq!(lab.reads.load(Ordering::Relaxed), 0);
+    let answer = lab
+        .run(
+            "search_and_verify",
+            json!({"question":CLAIM,"max_sources":1}),
+        )
+        .await;
+    assert_eq!(answer["source_attempts"], 1);
+    assert_eq!(answer["stop"], "source_limit");
+    assert_eq!(lab.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(answer["unresolved"], json!([1]));
+    let lab = Lab::new(&["slow"], false, "").await;
+    let now = std::time::Instant::now();
+    let answer = lab
+        .run(
+            "search_and_compare",
+            json!({"question":CLAIM,"timeout_ms":250}),
+        )
+        .await;
+    assert!(now.elapsed() < Duration::from_secs(1));
+    assert_eq!(answer["stop"], "timeout", "{answer}");
+    assert_eq!(answer["source_attempts"], 1);
+    assert_eq!(answer["unresolved"], json!([1]));
+    assert!(answer["sources"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn explicit_model_only_orders_actual_evidence() {
+    for (reply, expected) in [
+        (r#"{"highlights":[{"item":1,"source":1,"block":1}]}"#, true),
+        (r#"{"highlights":[{"item":1,"source":1,"block":9}]}"#, false),
+        (
+            r#"{"highlights":[{"item":1,"source":1,"block":1}],"summary":"made up"}"#,
+            false,
+        ),
+    ] {
+        let lab = Lab::new(&["spec", "test"], false, reply).await;
+        let answer = lab
+            .run(
+                "search_and_compare",
+                json!({"question":CLAIM,"mode":"auto","report":true}),
+            )
+            .await;
+        assert_eq!(lab.models.load(Ordering::Relaxed), 1, "{answer}");
+        assert_eq!(answer["report"].is_string(), expected);
+        assert_eq!(answer["search_network"], false);
+        if expected {
+            let report = answer["report"].as_str().unwrap();
+            assert!(
+                report.contains("[1]")
+                    && report.contains(answer["sources"][0]["url"].as_str().unwrap())
+            );
+        }
+        assert!(!answer.to_string().contains("made up"));
+    }
+}
+
+#[tokio::test]
+async fn a_shared_paper_identifier_or_an_opposed_paragraph_cannot_confirm_a_claim() {
+    for second in ["samepaper", "contrary"] {
+        let lab = Lab::new(&["spec", second], false, "").await;
+        let answer = lab
+            .run(
+                "search_and_verify",
+                json!({"question":CLAIM,"max_queries":1}),
+            )
+            .await;
+        let row = &answer["items"][0];
+        assert_eq!(row["assessment"], "undetermined", "{second} {row}");
+        assert_eq!(answer["unresolved"], json!([1]));
+        if second == "contrary" {
+            assert!(!row["conflicts"].as_array().unwrap().is_empty());
+        } else {
+            assert_eq!(row["independent_support"], 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn explicitly_negative_sources_in_both_languages_can_refute() {
+    let lab = Lab::new(&["negative", "denied"], false, "").await;
+    let answer = lab
+        .run(
+            "search_and_verify",
+            json!({"question":"Atlas v2 supports Unicode."}),
+        )
+        .await;
+    assert_eq!(answer["items"][0]["assessment"], "refute", "{answer}");
+    assert!(
+        answer["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["language"] == "ja")
+    );
+    assert_eq!(answer["items"][0]["independent_refute"], 2);
+    assert_eq!(answer["unresolved"], json!([]));
+}
+
+#[tokio::test]
+async fn verifies_without_assuming_the_claims_value_and_keeps_unknown_dates_unknown() {
+    let lab = Lab::new(&["spec", "test", "dispute"], false, "").await;
+    let answer = lab
+        .run(
+            "search_and_verify",
+            json!({
+                "question": "Atlas v2 throughput in 2025 is 777 req/s. Atlas v2.1 supports PDF.",
+                "max_queries": 2
+            }),
+        )
+        .await;
+    assert_eq!(answer["unresolved"], json!([1, 2]));
+    assert_eq!(answer["queries"][0]["query"], "Atlas v2 throughput 2025");
+    assert_eq!(answer["queries"][1]["query"], "Atlas v2.1 PDF");
+    assert_eq!(answer["items"][0]["assessment"], "undetermined");
+    assert_eq!(answer["items"][0]["independent_refute"], 3);
+    assert_eq!(answer["coverage"]["modified"]["start"], "2025-12-20");
+    assert_eq!(answer["coverage"]["modified"]["end"], "2025-12-20");
+    assert_eq!(answer["coverage"]["undated"], 2);
+    assert!(answer["coverage"]["published"].is_null());
+    assert_eq!(lab.models.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn comparison_report_may_not_attribute_support_to_an_irrelevant_excerpt() {
+    let lab = Lab::new(
+        &["spec", "test", "note"],
+        false,
+        r#"{"highlights":[{"item":1,"source":1,"block":1}]}"#,
+    )
+    .await;
+    let answer = lab
+        .run(
+            "search_and_compare",
+            json!({
+                "question":CLAIM,"mode":"auto","report":true,"primary_domains":["note.example"]
+            }),
+        )
+        .await;
+    assert_eq!(answer["sources"][0]["primary_candidate"], true);
+    assert_eq!(answer["items"][0]["assessment"], "support");
+    assert_eq!(lab.models.load(Ordering::Relaxed), 1);
+    assert_eq!(answer["model_status"], "rejected");
+    assert!(answer["report"].is_null());
+    assert_eq!(lab.links.load(Ordering::Relaxed), 0);
 }

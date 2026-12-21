@@ -283,6 +283,23 @@ pub(crate) struct ResearchOptions<'a> {
 }
 
 impl Searcher {
+    pub(crate) fn research_model(&self, mode: SearchMode) -> Option<LLMClient> {
+        let settings = &self.settings.research;
+        if mode == SearchMode::LocalOnly
+            || self.is_local_only()
+            || !settings.enabled
+            || settings.api_key.is_empty()
+        {
+            return None;
+        }
+        LLMClient::new(
+            &settings.base_url,
+            &settings.api_key,
+            &settings.model,
+            Duration::from_secs(settings.timeout),
+        )
+        .ok()
+    }
     /// Run a deep research pass for one question.
     ///
     /// With an LLM configured this plans sub-queries and synthesises a cited
@@ -317,23 +334,9 @@ impl Searcher {
         let started = Instant::now();
         let mut fallback_used = false;
         let mut undated_excluded = 0;
-        let settings = self.settings.research.clone();
-        let llm = if options.mode != SearchMode::LocalOnly
-            && !self.is_local_only()
-            && !options.evidence_only
-            && settings.enabled
-            && !settings.api_key.is_empty()
-        {
-            LLMClient::new(
-                &settings.base_url,
-                &settings.api_key,
-                &settings.model,
-                Duration::from_secs(settings.timeout),
-            )
-            .ok()
-        } else {
-            None
-        };
+        let llm = (!options.evidence_only)
+            .then(|| self.research_model(options.mode))
+            .flatten();
 
         // 1. plan sub-queries
         let mut planned_with_llm = false;

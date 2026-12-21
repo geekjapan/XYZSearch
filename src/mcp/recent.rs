@@ -158,13 +158,35 @@ struct Article {
     engagement: BTreeMap<Source, BTreeMap<String, i64>>,
 }
 
-#[derive(Clone, Copy)]
-struct Window {
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+pub(super) struct Window {
+    #[serde(serialize_with = "iso_date")]
+    #[schemars(with = "String")]
     start: NaiveDate,
+    #[serde(serialize_with = "iso_date")]
+    #[schemars(with = "String")]
     end: NaiveDate,
 }
 
+fn iso_date<S: serde::Serializer>(date: &NaiveDate, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(date)
+}
+
+/// Only count an exact mention in material that the caller has found eligible.
+pub(super) fn exact_mention(text: &str, lowercase_claim: &str) -> bool {
+    !lowercase_claim.is_empty() && text.to_lowercase().contains(lowercase_claim)
+}
+
 impl Window {
+    pub(super) fn observe(window: &mut Option<Self>, date: NaiveDate) {
+        let dates = window.get_or_insert(Self {
+            start: date,
+            end: date,
+        });
+        dates.start = dates.start.min(date);
+        dates.end = dates.end.max(date);
+    }
+
     fn for_source(self, source: Source) -> Self {
         let Some(provider) = source.provider() else {
             return self;
@@ -548,12 +570,7 @@ impl McpServer {
                 if *source_date < article.date {
                     article.date.clone_from(source_date);
                 }
-                let dates = observed.get_or_insert(Window {
-                    start: date,
-                    end: date,
-                });
-                dates.start = dates.start.min(date);
-                dates.end = dates.end.max(date);
+                Window::observe(&mut observed, date);
                 stats.articles += 1;
                 let metrics = article.engagement.entry(source).or_default();
                 for name in [
@@ -608,8 +625,8 @@ impl McpServer {
                     _ if !matches!(
                         article.evidence,
                         Evidence::UrlOnly | Evidence::FeedMetadata | Evidence::FeedSummary
-                    ) && (article.title.to_lowercase().contains(&claim)
-                        || article.snippet.to_lowercase().contains(&claim)) =>
+                    ) && (exact_mention(&article.title, &claim)
+                        || exact_mention(&article.snippet, &claim)) =>
                     {
                         Some(article.url.clone())
                     }
