@@ -118,6 +118,7 @@ pub mod nine_gag;
 pub mod npm;
 pub mod nyaa;
 pub mod odysee;
+pub mod official;
 pub mod ollama;
 pub mod open_meteo;
 pub mod openalex;
@@ -260,6 +261,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "cachy_os" => cachy_os::CachyOs::from_config(config)?,
         "ccc_media" => ccc_media::CccMedia::from_config(config)?,
         "cinii" => cinii::Cinii::from_config(config)?,
+        "egov" | "worldbank" => official::Official::from_config(config)?,
         "cloudflareai" => cloudflareai::CloudflareAi::from_config(config)?,
         "core" => core::Core::from_config(config)?,
         "360search_videos" => r360search_videos::Videoscarch360::from_config(config)?,

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod api;
+mod official;
 mod policy;
 mod reddit;
 mod x;
@@ -28,6 +29,8 @@ enum Source {
     Github,
     #[serde(alias = "hn")]
     Hackernews,
+    Egov,
+    Worldbank,
     Reddit,
     Youtube,
     X,
@@ -39,7 +42,13 @@ impl Source {
             Self::X => Some(Provider::X),
             Self::Reddit => Some(Provider::Reddit),
             Self::Youtube => Some(Provider::Youtube),
-            Self::Local | Self::Web | Self::News | Self::Github | Self::Hackernews => None,
+            Self::Local
+            | Self::Web
+            | Self::News
+            | Self::Github
+            | Self::Hackernews
+            | Self::Egov
+            | Self::Worldbank => None,
         }
     }
 }
@@ -90,6 +99,7 @@ fn local() -> String {
 #[derive(Clone)]
 enum Plan {
     Search(Box<SearchRequest>),
+    Document(Box<SearchRequest>),
     X(String),
     Youtube {
         ids: BTreeSet<String>,
@@ -176,6 +186,8 @@ struct Comparison {
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_seconds: Option<u64>,
     articles: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    records: Option<usize>,
     undated_excluded: usize,
     outside_window: usize,
     engagement: BTreeMap<String, i64>,
@@ -198,6 +210,8 @@ struct Report {
     end: String,
     comparison: BTreeMap<Source, Comparison>,
     timeline: Vec<Article>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    official_records: Vec<official::Record>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undated_videos: Vec<youtube::UndatedVideo>,
     trends: BTreeMap<String, usize>,
@@ -300,6 +314,11 @@ impl McpServer {
             if !verify && !args.query.trim().is_empty() {
                 return Err("use query with lookup only to verify a claim".into());
             }
+            if let Some(&source) = args.sources.first()
+                && source.official_engine().is_some()
+            {
+                return self.document_lookup(source, &args.lookup);
+            }
             let provider = args
                 .sources
                 .first()
@@ -400,6 +419,8 @@ impl McpServer {
         let mut comparison = BTreeMap::new();
         let mut articles = BTreeMap::<String, Article>::new();
         let mut undated_videos = Vec::new();
+        let mut official_records = Vec::new();
+        let documents_only = args.sources.iter().all(|s| s.official_engine().is_some());
         let batches = futures::future::join_all(args.sources.iter().map(|&source| {
             let plan = plan.clone();
             let page_limit = if source == Reddit {
@@ -419,6 +440,11 @@ impl McpServer {
         }))
         .await;
         for (source, (results, mut stats, window)) in args.sources.into_iter().zip(batches) {
+            if source.official_engine().is_some() {
+                official::collect(source, results, &mut stats, &mut official_records);
+                comparison.insert(source, stats);
+                continue;
+            }
             let mut observed = None::<Window>;
             let returned = results.len();
             for Item { hit, details } in results {
@@ -552,6 +578,11 @@ impl McpServer {
                     }
                     _ => None,
                 })
+                .chain(
+                    official_records
+                        .iter()
+                        .filter_map(|record| record.mention(&claim)),
+                )
                 .collect();
             Verification {
                 claim: args.query,
@@ -581,10 +612,13 @@ impl McpServer {
             comparison,
             insufficient_period: trends.len() < 2,
             timeline,
+            official_records,
             undated_videos,
             trends,
             verification,
-            count_scope: if lookup {
+            count_scope: if documents_only {
+                "official_records"
+            } else if lookup {
                 "known_ids"
             } else {
                 "distinct_dated_sample"
@@ -633,6 +667,7 @@ impl McpServer {
                         Ok(captions) => api.youtube_lookup(ids, captions).await,
                         Err(reason) => Err(reason),
                     },
+                    Plan::Document(_) => Err(Reason::InvalidResponse),
                     Plan::X(id) => api.x_posts(x::Request::Lookup(id)).await,
                     Plan::Reddit { id, comments } => api.reddit_lookup(id, *comments).await,
                 },
@@ -648,9 +683,13 @@ impl McpServer {
                 }
             };
         }
-        let Plan::Search(mut request) = plan else {
+        let (Plan::Search(mut request) | Plan::Document(mut request)) = plan else {
             unreachable!()
         };
+        if source.official_engine().is_some() {
+            request.time_range = None;
+            request.query.time_range = None;
+        }
         if source != Local {
             for engine in self.searcher.registry.iter() {
                 let meta = engine.meta();
@@ -664,10 +703,13 @@ impl McpServer {
                                     == if source == News { "news" } else { "general" }
                             })
                     }
-                    _ => false,
+                    _ => source.official_engine() == Some(meta.engine_id.as_str()),
                 };
                 if matches && !request.disabled_engines.contains(&meta.name) {
-                    request.engines.push(meta.name.clone())
+                    request.engines.push(meta.name.clone());
+                    if source.official_engine().is_some() {
+                        break;
+                    }
                 }
             }
             if request.engines.is_empty() {

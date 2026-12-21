@@ -18,6 +18,7 @@ pub(in crate::mcp) struct Discovery {
     domain_search: bool,
     external: bool,
     social_evidence: &'static str,
+    official_sources: BTreeSet<&'static str>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -204,7 +205,23 @@ static REDDIT_USER_AGENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLoc
 impl McpServer {
     pub(in crate::mcp) fn discovery(&self) -> Discovery {
         let search = self.tool_router.has_route("search");
+        let can_query = search
+            || RESEARCH_TOOLS
+                .iter()
+                .any(|name| self.tool_router.has_route(name));
+        let official_sources = self
+            .searcher
+            .registry
+            .iter()
+            .filter(|_| can_query && !self.searcher.is_local_only())
+            .filter_map(|engine| match engine.engine_id() {
+                "egov" => Some("egov"),
+                "worldbank" => Some("worldbank"),
+                _ => None,
+            })
+            .collect();
         Discovery {
+            official_sources,
             general_search: search,
             domain_search: search,
             external: search && !self.searcher.is_local_only(),

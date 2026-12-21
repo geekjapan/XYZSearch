@@ -190,8 +190,8 @@ hotkeys = "default"
 
 [outgoing]
 identified_ua = true
-# Public services with published per-host limits. Other hosts remain parallel.
-host_spacing_overrides = { "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "repology.org" = 1100, "wiby.me" = 1100 }
+# Per-host limits and a conservative pause for opt-in government data requests.
+host_spacing_overrides = { "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "api.worldbank.org" = 1100, "laws.e-gov.go.jp" = 1100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "repology.org" = 1100, "wiby.me" = 1100 }
 # Additional trusted CA bundle for TLS-intercepting proxies (PEM).
 # ca_bundle = "/path/to/proxy-ca.pem"
 request_timeout = 4.0
@@ -391,6 +391,20 @@ engine = "cinii"
 disabled = true # Disabled until endpoint/use conditions are reviewed.
 shortcut = "ci"
 categories = ["science", "scientific publications"]
+
+[[engines]]
+name = "egov"
+engine = "egov"
+shortcut = "egov"
+categories = ["egov"]
+disabled = true
+
+[[engines]]
+name = "worldbank"
+engine = "worldbank"
+shortcut = "worldbank"
+categories = ["worldbank"]
+disabled = true
 
 [[engines]]
 name = "semantic scholar"
