@@ -188,7 +188,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.disableLegacy {
 		d = withoutLegacy(d)
 	}
-	route := operation(r)
+	route := operationForReason(r, d.reason)
 	defer func() {
 		log.Printf("backend=%s route=%s status=%d ms=%d reason=%s", backend, route, d.status, time.Since(started).Milliseconds(), d.reason)
 	}()

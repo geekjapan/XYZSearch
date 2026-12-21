@@ -20,7 +20,17 @@ crawl crawl_status crawl_cancel batch batch_status batch_cancel
 browser browser_close browser_execute interact interact_close interact_execute
 extract agent
 """.split())
-OPERATIONS_BY_REASON = {'primary_unreachable': {'search'}, 'translated': STATELESS}
+LEGACY_ONLY_OPERATIONS = set("""
+root production_check liveness readiness search_v1 map_v1 scrape_status
+crawl_preview crawl_active crawl_ongoing crawl_errors batch_errors
+extract_status agent_status agent_cancel browser_list interact_list
+browser_replay interact_replay browser_replay_page interact_replay_page
+""".split())
+OPERATIONS_BY_REASON = {
+    'primary_unreachable': {'search'},
+    'translated': STATELESS,
+    'legacy_only': OPERATIONS | LEGACY_ONLY_OPERATIONS,
+}
 LEGACY_REASONS = set("""
 legacy_only noncanonical content unverified_identity rollout_stage unknown_field
 unsupported_value unsupported_locale source_combination not_ready
