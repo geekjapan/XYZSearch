@@ -75,8 +75,8 @@ fn sniff_meta_charset(body: &[u8]) -> Option<&'static encoding_rs::Encoding> {
 }
 
 /// Classify a page-read error for the `raw_content_status` field. Returns
-/// one of `too_large`, `robots_blocked`, `render_failed`, `extract_failed`,
-/// `fetch_failed` or `unknown`.
+/// an access category, `too_large`, `robots_blocked`, `render_failed`,
+/// `extract_failed`, `fetch_failed` or `unknown`.
 pub fn classify_fetch_error(error: &str) -> &'static str {
     if let Some(issue) = AccessIssue::from_message(error) {
         issue.kind()

@@ -19,7 +19,7 @@ class Server(BaseHTTPRequestHandler):
     def do_POST(self):
         self.server.request_data = (self.path, self.headers.get("Authorization"),
                                     json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-        self.send_response(200)
+        self.send_response(getattr(self.server, "status", 200))
         self.end_headers()
         if self.path == "/session/scrape":
             self.wfile.write(json.dumps(self.server.snapshot, ensure_ascii=False).encode())
@@ -51,6 +51,8 @@ class Bridge(unittest.TestCase):
             input=json.dumps({"url": target, "html": html, "max_bytes": 1024, **fields}).encode(),
             env=env, timeout=15)
         message = json.loads(result)
+        if message["type"] == "blocked":
+            return message
         if message["type"] == "error":
             raise ValueError(message["message"])
         return base64.b64decode(message["body"]).decode()
@@ -94,6 +96,18 @@ class Bridge(unittest.TestCase):
             self.assertTrue(params["renderOnly"])
             self.assertIs(params.get("autoSnapshot", False), auto)
             self.assertEqual(params["actions"], [{"type": "wait", "milliseconds": 500}])
+
+    def test_capture_preserves_document_access_errors(self):
+        self.renderer()
+        self.server.status = 502
+        for status, challenged in [(200, True), (403, False), (429, False)]:
+            self.server.snapshot = {"error": "Document unavailable", "statusCode": status,
+                                    "challenged": challenged, "html": "private"}
+            self.assertEqual(self.render(None, capture=True),
+                             {"type": "blocked", "status_code": status, "challenged": challenged})
+        self.server.snapshot = {"error": "Browser operation failed"}
+        with self.assertRaisesRegex(ValueError, "Capture rendering failed"):
+            self.render(None, capture=True)
 
     def test_capture_rejects_invalid_snapshot_without_firecrawl_retry(self):
         self.renderer()
