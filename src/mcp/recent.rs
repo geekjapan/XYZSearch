@@ -197,6 +197,8 @@ struct Comparison {
     #[serde(skip_serializing_if = "Option::is_none")]
     omitted_by_limit: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    ambiguous_omitted: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     estimated_quota_units: Option<usize>,

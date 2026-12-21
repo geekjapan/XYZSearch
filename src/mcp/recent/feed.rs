@@ -120,7 +120,8 @@ impl McpServer {
             }
             stats.feeds.push(coverage);
         }
-        let mut items = merge(candidates);
+        let (mut items, ambiguous) = merge(candidates);
+        stats.ambiguous_omitted = Some(ambiguous);
         stats.has_more |= items.len() > SEARCH_LIMIT;
         stats.omitted_by_limit = Some(items.len().saturating_sub(SEARCH_LIMIT));
         items.truncate(SEARCH_LIMIT);
@@ -230,7 +231,10 @@ struct Candidate {
 }
 
 fn edition(language: Option<&str>) -> Option<&str> {
-    language?.split('-').next()
+    language?
+        .split('-')
+        .next()
+        .filter(|code| !matches!(*code, "" | "und" | "zxx" | "mul"))
 }
 
 // Preserve day-only precision. An update is never a publication date.
@@ -368,40 +372,44 @@ impl Sample {
     }
 }
 
-/// A syndication date or bookmark comment must never replace the publisher's
-/// own metadata. Distinct languages at the publisher remain separate editions.
-fn merge(mut candidates: Vec<Candidate>) -> Vec<Item> {
-    candidates.sort_by_key(|c| Reverse((c.citation.same_origin, c.revision, c.date)));
-    let mut groups = BTreeMap::<String, Vec<Item>>::new();
-    for candidate in candidates {
-        let citation = candidate.citation;
-        let editions = groups.entry(dedup_key(&candidate.hit.url)).or_default();
-        if let Some(item) = editions.iter_mut().find(|item| {
-            let primary = &item.feed_sources[0];
-            !primary.same_origin
-                || !citation.same_origin
-                || primary.language.is_none()
-                || citation.language.is_none()
-                || edition(primary.language.as_deref()) == edition(citation.language.as_deref())
-        }) {
-            if !item
-                .feed_sources
-                .iter()
-                .any(|c| c.source_url == citation.source_url)
-            {
-                item.feed_sources.push(citation);
+/// Establish labelled editions first, regardless of who distributed them.
+/// A later unlabelled copy cannot replace or arbitrarily choose a translation.
+fn merge(mut candidates: Vec<Candidate>) -> (Vec<Item>, usize) {
+    candidates.sort_by_key(|c| {
+        Reverse((
+            edition(c.citation.language.as_deref()).is_some(),
+            c.citation.same_origin,
+            c.revision,
+            c.date,
+        ))
+    });
+    let mut groups = BTreeMap::<String, BTreeMap<Option<String>, Item>>::new();
+    let mut ambiguous = 0;
+    for Candidate { hit, citation, .. } in candidates {
+        let editions = groups.entry(dedup_key(&hit.url)).or_default();
+        let key = match edition(citation.language.as_deref()) {
+            Some(language) => Some(language.to_owned()),
+            None if editions.len() > 1 => {
+                ambiguous += 1;
+                continue;
             }
-        } else {
-            editions.push(Item {
-                hit: candidate.hit,
-                details: None,
-                feed_sources: vec![citation],
-            });
+            None => editions.keys().next().cloned().flatten(),
+        };
+        let item = editions.entry(key).or_insert_with(|| Item::from(hit));
+        if !item
+            .feed_sources
+            .iter()
+            .any(|source| source.source_url == citation.source_url)
+        {
+            item.feed_sources.push(citation);
         }
     }
-    let mut items: Vec<_> = groups.into_values().flatten().collect();
+    let mut items: Vec<_> = groups
+        .into_values()
+        .flat_map(BTreeMap::into_values)
+        .collect();
     items.sort_by(|a, b| b.hit.published_date.cmp(&a.hit.published_date));
-    items
+    (items, ambiguous)
 }
 
 pub(super) fn article_key(
