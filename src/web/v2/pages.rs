@@ -82,6 +82,7 @@ pub(super) fn document(mut page: Value) -> Value {
     }
     for key in [
         "title",
+        "visibility",
         "description",
         "language",
         "canonical",

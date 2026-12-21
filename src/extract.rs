@@ -100,19 +100,6 @@ pub struct MapReport {
     pub elapsed_ms: u64,
 }
 
-/// Read one body and learn the address it was finally served from.
-///
-/// Callers that resolve the page's own links or label their answer with the
-/// fetched URL need the final URL: redirects are followed hop by hop, so the
-/// requested address may name a different place than the markup came from.
-pub(crate) async fn body_resolved(
-    reader: &PageReader,
-    url: &str,
-    language: &crate::fetch::AcceptLanguage,
-) -> Result<(String, String), String> {
-    reader.raw_resolved(url, language).await
-}
-
 /// Whether `candidate` belongs to `seed`'s origin (scheme, host and port).
 ///
 /// A shared string prefix is not enough: `https://example.com` is a prefix of
@@ -527,15 +514,9 @@ pub struct Record {
 /// no record at all: an empty record would look like a match.
 fn document_record(url: &str, document: &Html, budget: &ExtractionBudget) -> Vec<Record> {
     let mut fields = std::collections::BTreeMap::new();
-    if let Some(title) = document
-        .select(&Selector::parse("title").expect("static selector"))
-        .next()
-    {
-        let title: String = title.text().collect::<String>().trim().to_string();
-        if !title.is_empty() {
-            let title = budget.cut(&title, MAX_FIELD_CHARS).to_string();
-            fields.insert("title".to_string(), title);
-        }
+    if let Some(title) = crate::content::page_title(document) {
+        let title = budget.cut(&title, MAX_FIELD_CHARS).to_string();
+        fields.insert("title".to_string(), title);
     }
     let text = crate::content::main_text(document);
     let text = text.trim();
@@ -640,12 +621,12 @@ impl ExtractionBudget {
         let mut out = String::new();
         let mut chars = 0;
         let mut space = false;
-        for node in root.descendants() {
+        for node in crate::content::field_nodes(root) {
             let text = node.value().as_text().map_or("", |text| &**text);
             if !self.visit(1 + text.len()) {
                 break;
             }
-            for character in text.chars() {
+            for character in crate::content::visibility::prose(text).chars() {
                 if character.is_whitespace() {
                     space = !out.is_empty();
                     continue;
@@ -774,6 +755,9 @@ fn jsonld_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> V
     for (index, element) in document.select(&selector).enumerate() {
         if records.len() >= limit || budget.bytes.get() == 0 {
             break;
+        }
+        if !crate::content::visibility::displayed(element) {
+            continue;
         }
         let raw = element.text().collect::<String>();
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -936,9 +920,18 @@ pub async fn extract(
 ) -> Result<ExtractReport, String> {
     let limit = limit.clamp(1, MAX_RECORDS);
     let started = std::time::Instant::now();
-    let (text, final_url) = body_resolved(reader, url, language).await?;
+    let (served, final_url, _) = reader
+        .served_resolved(url, language, &crate::fetch::ConditionalHeaders::NONE)
+        .await?;
+    let (body, layout) = match served {
+        crate::fetch::ServedBody::Markup { body, layout, .. } => (body, layout),
+        crate::fetch::ServedBody::Pdf { .. } => return Err("the page is a PDF, not markup".into()),
+        crate::fetch::ServedBody::NotModified { .. } => {
+            return Err("the page answered 304 Not Modified".into());
+        }
+    };
     let (url, records, truncated) = run_parser(move || {
-        let document = parse_html(&text)?;
+        let (document, _) = crate::content::parse_snapshot(&body, layout.as_ref())?;
         // One record past the caller's limit is the truncation probe: it tells
         // the report whether the page held more than was asked for.
         let (mut records, clipped) = bounded_records(&final_url, &document, limit + 1);

@@ -66,6 +66,7 @@ const SCRAPE_RESPONSE = {
   elapsed_ms: 123,
   truncated: false,
   title: "Docs",
+  visibility: "html_only",
   description: "The guide",
   canonical: "https://example.com/docs",
   image: "https://example.com/og.png",
@@ -113,6 +114,7 @@ const CRAWL_RESPONSE = {
       status: "ok",
       truncated: false,
       title: "Home",
+      visibility: "computed_styles",
       markdown: "# Home",
       fingerprint: "ffffffffffffffff",
       links: ["https://example.com/about"],
@@ -577,6 +579,7 @@ test("scrape encodes query parameters", async () => {
 test("scrape response is parsed with records", async () => {
   const result = await makeClient().scrape("https://example.com/docs", { formats: "markdown" });
   assert.equal(result.title, "Docs");
+  assert.equal(result.visibility, "html_only");
   assert.equal(result.markdown, "# Docs\n\nHello");
   assert.equal(result.fingerprint, "0123456789abcdef");
   assert.deepEqual(result.feeds, ["https://example.com/feed.xml"]);
@@ -661,6 +664,7 @@ test("crawl encodes parameters and parses pages", async () => {
   const page = report.pages[0];
   assert.equal(page.depth, 0);
   assert.equal(page.title, "Home");
+  assert.equal(page.visibility, "computed_styles");
   assert.deepEqual(page.links, ["https://example.com/about"]);
   assert.equal(page.records?.[0].source, "document");
 });

@@ -144,6 +144,7 @@ struct Document {
     url: String,
     title: String,
     html: String,
+    layout: Option<crate::content::Layout>,
     #[serde(default, rename = "xRobotsTag")]
     x_robots_tag: Vec<String>,
     http: Option<crate::fetch::HttpMetadata>,
@@ -157,6 +158,7 @@ pub(super) struct Snapshot {
     pub(super) url: String,
     pub(super) title: String,
     pub(super) markdown: String,
+    pub(super) visibility: crate::content::Visibility,
     pub(super) controls: Vec<Control>,
     pub(super) truncated: bool,
     pub(super) note: String,
@@ -195,6 +197,9 @@ fn control(
     origin: &url::Origin,
     follow: bool,
 ) -> Option<Control> {
+    if !crate::content::visibility::displayed(element) {
+        return None;
+    }
     let mut path = Vec::new();
     let mut node = element;
     while let Some(parent) = node.parent_element() {
@@ -211,8 +216,26 @@ fn control(
         .attr("aria-label")
         .or_else(|| element.attr("placeholder"))
         .or_else(|| element.attr("name"))
-        .map(|s| s.chars().take(120).collect())
-        .unwrap_or_else(|| element.text().flat_map(str::chars).take(120).collect());
+        .map(|s| s.chars().take(120).collect::<String>())
+        .unwrap_or_else(|| {
+            element
+                .descendants()
+                .take(1024)
+                .filter_map(|node| {
+                    let text = node.value().as_text()?;
+                    let parent = node.parent().and_then(scraper::ElementRef::wrap)?;
+                    (crate::content::visibility::displayed(parent)
+                        && !matches!(
+                            parent.value().name(),
+                            "script" | "style" | "template" | "noscript"
+                        ))
+                    .then_some(text)
+                })
+                .flat_map(|text| text.chars())
+                .take(120)
+                .collect()
+        });
+    let label = crate::content::visibility::prose(&label).into_owned();
     let same_origin_link = follow
         && element.value().name() == "a"
         && !element
@@ -243,7 +266,9 @@ impl Document {
     }
 
     fn snapshot(self) -> Snapshot {
-        let document = scraper::Html::parse_document(&self.html);
+        let mut document = scraper::Html::parse_document(&self.html);
+        let visibility =
+            crate::content::visibility::apply_layout(&mut document, self.layout.as_ref());
         let base = crate::content::document_base(&document, &self.url);
         let follow = !self.header_directives().nofollow
             && !crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT).nofollow;
@@ -261,9 +286,13 @@ impl Document {
         controls.truncate(40);
         Snapshot {
             facts: facts::extract(&document),
+            visibility,
             session_id: self.id,
             url: self.url,
-            title: self.title.chars().take(512).collect(),
+            title: crate::content::visibility::prose(&self.title)
+                .chars()
+                .take(512)
+                .collect(),
             markdown: crate::content::truncate_markdown(&markdown, DEFAULT_READ_CHARS),
             controls,
             truncated,
@@ -462,6 +491,7 @@ impl McpServer {
             x_robots_tag: page.header_directives().label(),
             http: page.http,
             body: page.html,
+            layout: page.layout,
             last_modified: None,
             etag: None,
             link_header: None,
@@ -575,6 +605,70 @@ mod tests {
             "id":ID, "url":url, "title":"Sample",
             "html":format!("<title>Sample</title><main><button>Save</button><p>{text}</p><a href='/again'>Again</a></main>")
         })).into_response()
+    }
+
+    #[test]
+    fn visibility_separates_controls_and_accessible_labels_from_evidence() {
+        let document: Document = serde_json::from_value(json!({
+            "url":"https://example.org/", "title":"Article",
+            "html": format!("{}<button style='opacity:0'>maskedexample</button><button>Visible<span hidden>maskedexample</span></button>",
+                include_str!("../../tests/fixtures/extraction/visibility.html")),
+        })).unwrap();
+        let page = document.snapshot();
+        assert_eq!(page.controls.len(), 2);
+        assert_eq!(page.controls[0].label, "Accessible label");
+        assert_eq!(page.controls[1].label, "Visible");
+        assert!(!page.markdown.contains("Accessible label"));
+        assert!(!page.markdown.contains("maskedexample"));
+        assert!(
+            page.facts
+                .iter()
+                .all(|fact| !fact.text.contains("maskedexample"))
+        );
+        assert!(
+            page.facts
+                .iter()
+                .any(|fact| fact.text.contains("Rust ownership gives"))
+        );
+    }
+
+    #[test]
+    fn visibility_applies_layout_to_browser_facts_and_controls_at_the_original_positions() {
+        let document: Document = serde_json::from_value(json!({
+            "url":"https://example.org/", "title":"Article",
+            "html":"<main><p>maskedexample</p><button>maskedexample</button><button>Next</button><p>Here</p></main>",
+            "layout":"+html:2,+body:1,+main:4,-p:0,-button:0,+button:0,+p:0",
+        })).unwrap();
+        let page = document.snapshot();
+        assert_eq!(page.controls.len(), 1);
+        assert_eq!(page.controls[0].label, "Next");
+        assert!(page.controls[0].selector.ends_with(":nth-child(3)"));
+        assert!(!page.markdown.contains("maskedexample"));
+        assert_eq!(page.facts.len(), 1);
+        assert_eq!(page.facts[0].text, "Here");
+    }
+
+    #[test]
+    fn visibility_discards_all_observations_if_the_snapshot_tree_changed() {
+        for rows in [
+            "+html:2,+body:1,+main:2,-p:0",
+            "+html:2,+body:1,+main:2,-p:0,+div:0",
+            "+html:2,+body:1,+main:2,-p:0,+p:1",
+            "+html:2,+body:1,+main:2,-p:0,+p:0,+p:0",
+        ] {
+            let document: Document = serde_json::from_value(json!({
+                "url":"https://example.org/", "title":"Article",
+                "html":"<main><p>Keep this paragraph</p><p style='display:none'>maskedexample</p></main>",
+                "layout":rows,
+            })).unwrap();
+            let page = document.snapshot();
+            assert!(matches!(
+                page.visibility,
+                crate::content::Visibility::HtmlOnly
+            ));
+            assert!(page.markdown.contains("Keep this paragraph"));
+            assert!(!page.markdown.contains("maskedexample"));
+        }
     }
 
     #[test]

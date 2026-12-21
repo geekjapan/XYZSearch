@@ -54,6 +54,8 @@ toml = "1.2"
 yaml_serde = "0.10.7"
 askama = { version = "0.16", default-features = false, features = ["derive", "std", "urlencode"] }
 scraper = "0.29"
+cssparser = "0.38"
+ego-tree = "0.11"
 tiktoken = { version = "4.1.2", default-features = false, features = ["vocab-cl100k_base", "vocab-o200k_base"] }
 url = "2"
 percent-encoding = "2"

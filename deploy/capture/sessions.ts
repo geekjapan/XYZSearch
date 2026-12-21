@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { constants as fileFlags, open as openFile } from 'node:fs/promises';
 import type { LookupFunction } from 'node:net';
+import { readLayout } from './visibility.cjs';
 
 if (ALLOW_LOCAL_WEBHOOKS || PROXY_SERVER) {
   throw new Error('The browser worker requires direct, public-only network access');
@@ -275,13 +276,14 @@ async function snapshot(session: Session) {
   await assertSafeTargetUrl(url);
   const title = await page.title();
   const html = await page.content();
+  if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
+  const snapshot = await page.evaluate(readLayout, { limit: 2000000, html });
   session.checkAccess();
   if (security.blockedNavigationRequestUrl || session.robotsHeaders !== robotsHeaders || session.reloadStatus !== reloadStatus ||
       page.url() !== url || session.state === 'closed') {
     throw new Error('Page changed during read');
   }
-  if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
-  return { url, title, html, statusCode, xRobotsTag };
+  return { url, title, html, statusCode, xRobotsTag, layout: snapshot?.layout };
 }
 
 type BrowserAction =

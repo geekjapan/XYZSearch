@@ -10,6 +10,7 @@ use regex::Regex;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
+use crate::content::visibility::formatting;
 use crate::evidence::{
     EvidenceParagraph, MAX_DOCUMENT_CHARS, Sentence, SourceDocument, SourceTimestamps, char_prefix,
     content_terms, split_sentences,
@@ -215,8 +216,9 @@ pub fn verify_quote(quote: &str, source_text: &str) -> QuoteVerification {
 fn is_blank(c: char) -> bool {
     c.is_whitespace()
         || c.is_control()
-        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
+        || formatting(c)
+        || matches!(c, '\u{200c}' | '\u{200d}' | '\u{2061}'..='\u{2065}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// Checks the `[n]` citations in a synthesized report against `sources`
@@ -298,17 +300,25 @@ fn query_terms(query: &str) -> Vec<String> {
     set.into_iter().collect()
 }
 
-/// Lowercases and keeps only alphanumeric chars, returning the normalized
-/// string plus a map from each normalized char index to the original one.
+/// Ignore spacing and sentence punctuation. Keep combining marks, joined
+/// words, emoji and operators so a change of meaning cannot verify a quote.
 fn normalize_chars(text: &str) -> (String, Vec<usize>) {
     let mut normalized = String::new();
     let mut map = Vec::new();
     for (index, c) in text.chars().enumerate() {
-        if c.is_alphanumeric() {
-            for lower in c.to_lowercase() {
-                normalized.push(lower);
-                map.push(index);
-            }
+        if c.is_whitespace()
+            || c.is_control()
+            || formatting(c)
+            || matches!(
+                c,
+                '.' | ',' | ';' | ':' | '?' | '!' | '"' | '、' | '。' | '，' | '！' | '？'
+            )
+        {
+            continue;
+        }
+        for lower in c.to_lowercase() {
+            normalized.push(lower);
+            map.push(index);
         }
     }
     (normalized, map)

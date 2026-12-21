@@ -94,6 +94,7 @@ SCRAPE_RESPONSE = {
     "elapsed_ms": 123,
     "truncated": False,
     "title": "Docs",
+    "visibility": "html_only",
     "description": "The guide",
     "canonical": "https://example.com/docs",
     "image": "https://example.com/og.png",
@@ -142,6 +143,7 @@ CRAWL_RESPONSE = {
             "status": "ok",
             "truncated": False,
             "title": "Home",
+            "visibility": "computed_styles",
             "markdown": "# Home",
             "fingerprint": "ffffffffffffffff",
             "links": ["https://example.com/about"],
@@ -723,6 +725,7 @@ class TestScrape(ClientTestCase):
         result = self.client.scrape("https://example.com/docs", formats="markdown")
         self.assertEqual(result.status, "ok")
         self.assertEqual(result.title, "Docs")
+        self.assertEqual(result.visibility, "html_only")
         self.assertEqual(result.markdown, "# Docs\n\nHello")
         self.assertEqual(result.fingerprint, "0123456789abcdef")
         self.assertEqual(result.feeds, ["https://example.com/feed.xml"])
@@ -815,6 +818,7 @@ class TestCrawlMapExtract(ClientTestCase):
         self.assertIsInstance(page, CrawledPage)
         self.assertEqual(page.depth, 0)
         self.assertEqual(page.title, "Home")
+        self.assertEqual(page.visibility, "computed_styles")
         self.assertEqual(page.links, ["https://example.com/about"])
         self.assertIsInstance(page.records[0], Record)
 

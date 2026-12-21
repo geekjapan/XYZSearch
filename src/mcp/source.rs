@@ -101,6 +101,7 @@ impl Resolution {
             }
             ServedBody::Markup {
                 body,
+                layout,
                 http,
                 x_robots_tag,
                 ..
@@ -134,7 +135,7 @@ impl Resolution {
                 } else if matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "") {
                     self.source_kind = Some(SourceKind::Page);
                     let (text, rules, mut links) = off_thread(move || {
-                        let html = crate::content::parse_html(&body)?;
+                        let html = crate::content::parse_snapshot(&body, layout.as_ref())?.0;
                         let rules = page_directives(&html, x_robots_tag.as_deref());
                         let links = crate::content::source_links(&html, base.as_str(), rules);
                         Ok((

@@ -52,6 +52,10 @@ test('capture sessions', async t => {
         guarded.push(request.url());
         if (request.url().startsWith('https://ads.fixture.invalid/')) return route.abort();
         if (request.url().startsWith('https://paced.fixture.invalid/')) paced.push(performance.now());
+        if (request.url().endsWith('/layout')) {
+          return route.fulfill({ status: 200, contentType: 'text/html',
+            body: '<style>.quiet{opacity:0}</style><main><p class="quiet">Hidden</p><p>Visible</p></main>' });
+        }
         if (request.url().endsWith('/paced')) {
           return route.fulfill({ status: 200, contentType: 'text/html', body: '<main>OK</main><script src="/app.js"></script>' });
         }
@@ -122,6 +126,16 @@ test('capture sessions', async t => {
       assert.deepEqual(reply, { error: 'Document unavailable', statusCode, challenged });
       assert.equal(guarded.length, path === 'next' ? 2 : 1);
       assert.equal(browser.contexts().length, 0);
+    }
+  });
+
+  await t.test('computed visibility accompanies the original snapshot without another request', async () => {
+    for (const renderOnly of [true, false]) {
+      guarded.length = 0;
+      const page = await scrape('layout', { renderOnly, actions: [] });
+      assert.ok(page.html.includes('<p class="quiet">Hidden</p><p>Visible</p>'));
+      assert.equal(page.layout, '+html:2,+body:1,+main:2,-p:0,+p:0');
+      assert.deepEqual(guarded, ['https://fixture.invalid/layout']);
     }
   });
 

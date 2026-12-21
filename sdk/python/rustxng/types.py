@@ -188,6 +188,7 @@ class ScrapeResult:
     extra: dict[str, Any] = field(default_factory=dict)
     truncated_by_budget: bool = False
     alternatives: list[SourceLink] = field(default_factory=list)
+    visibility: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -249,6 +250,7 @@ class CrawledPage:
     elapsed_ms: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     alternatives: list[SourceLink] = field(default_factory=list)
+    visibility: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:

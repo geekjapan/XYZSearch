@@ -853,3 +853,27 @@ fn verify_quote_spans_are_exact_for_multibyte_and_crlf_text() {
         assert_eq!(slice_chars(source, start, end), matched);
     }
 }
+
+#[test]
+fn visibility_normalization_does_not_equate_different_symbols_or_joined_words() {
+    for (quote, original) in [
+        ("Compile 👩‍💻", "Compile 👨‍💻"),
+        ("می‌روم", "میروم"),
+        ("café", "cafe"),
+        ("x + 1", "x − 1"),
+    ] {
+        let status = verify_quote(quote, original).status;
+        assert!(!matches!(
+            status,
+            VerificationStatus::ExactMatch | VerificationStatus::NormalizedMatch
+        ));
+    }
+    let check = verify_quote("Rust ownership", "資料 Rust owner\u{200b}ship.");
+    assert_eq!(check.status, VerificationStatus::NormalizedMatch);
+    assert_eq!(check.matched_char_start, Some(3));
+    assert_eq!(check.matched_char_end, Some(18));
+    assert_eq!(
+        verify_quote("\u{200d}\u{fe0f}", "\u{200d}\u{fe0f}").status,
+        VerificationStatus::Mismatch
+    );
+}

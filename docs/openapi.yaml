@@ -308,6 +308,10 @@ components:
       required: [url, status, elapsed_ms, truncated]
       properties:
         url: { type: string, description: Final delivered URL (after redirects) }
+        visibility:
+          type: string
+          enum: [html_only, computed_styles]
+          description: Signals available for excluding hidden text. Neither mode proves every glyph is visible.
         http:
           type: object
           description: HTTP metadata when available for a retrieved document.
@@ -408,6 +412,10 @@ components:
       required: [url, depth, status, truncated]
       properties:
         url: { type: string, description: Final delivered URL (after redirects) }
+        visibility:
+          type: string
+          enum: [html_only, computed_styles]
+          description: Signals available for excluding hidden text. Neither mode proves every glyph is visible.
         depth: { type: integer, minimum: 0 }
         status:
           type: string

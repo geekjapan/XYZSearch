@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 const net = require('node:net');
+const { readLayout } = require('../../deploy/capture/visibility.cjs');
 const readline = require('node:readline');
 const { ResourceMonitor } = require('./resource-monitor.cjs');
 
@@ -138,16 +139,13 @@ async function main() {
       let output;
       do {
         version = await resources.wait();
-        output = await page.evaluate(limit => {
-          const value = document.documentElement.outerHTML;
-          return typeof value === 'string' && value.length <= limit ? value : null;
-        }, maxBytes);
+        output = await page.evaluate(readLayout, { limit: maxBytes });
       } while (!resources.unchanged(version));
-      if (output === null || Buffer.byteLength(output) > maxBytes) throw new Error('rendered HTML too large');
-      return Buffer.from(output).toString('base64');
+      if (output === null || Buffer.byteLength(output.html) > maxBytes) throw new Error('rendered HTML too large');
+      return { body: Buffer.from(output.html).toString('base64'), layout: output.layout };
     })();
-    const body = await Promise.race([rendered, failure, resources.deadline]);
-    process.stdout.write(JSON.stringify({ type: 'html', body }) + '\n');
+    const snapshot = await Promise.race([rendered, failure, resources.deadline]);
+    process.stdout.write(JSON.stringify({ type: 'html', ...snapshot }) + '\n');
   } finally {
     resources?.close();
     if (browser) await browser.close();
