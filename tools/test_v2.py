@@ -61,6 +61,11 @@ def reader_searches():
 def check_search_permissions(query):
     # A late denial must not leave the caller's first search running.
     before = reader_searches()
+    positional = ["checkpoint", 2, 15000, "local", "en", "US", False, False, False,
+                  {}, [], [], ["web"], None, None]
+    for invalid in (positional, positional[:-2], dict(query, sources=["web", "unsupported"])):
+        request("search", invalid, token="reader", status=422)
+        assert reader_searches() == before, "partial search on invalid request"
     request("search", dict(query, sources=["web", "news"]), token="reader", status=400)
     assert reader_searches() == before, "partial search before news denial"
     for term in ("checkpoint", "unindexedtestxyz"):
