@@ -7,6 +7,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
 import system_archives as system
 
@@ -110,6 +111,41 @@ class SystemArchives(unittest.TestCase):
         self.out.mkdir()
         with self.assertRaises(FileExistsError):
             system.build(self.root, self.out)
+
+    def test_kernel_requires_matching_sphinx_docs_version_and_file_license(self):
+        header = (b'# Sphinx inventory version 2\n# Project: The Linux Kernel\n# Version: 7.4.0\n'
+                  b'# The remainder of this file is compressed using zlib.\n')
+        inventory = header + zlib.compress(
+            b'driver/usb std:doc -1 driver/usb.html USB driver model\n'
+            b'driver/bus std:doc -1 driver/bus.html Bus model\n'
+            b'driver/link std:doc -1 driver/link.html USB models\n'
+            b'driver/hub std:doc -1 driver/different.html Hub\n'
+            b'driver/pci std:label -1 driver/pci.html PCI\n')
+        body = ('.. SPDX-License-Identifier: (GPL-2.0+ OR MIT)\n\n'
+                'USB driver model\n================\n\n:Author: A. Writer <x@example.invalid>\n'
+                'Devices register callbacks in :c:func:`usb_register`. Each USB interface '
+                'binds to a driver that handles the detected device.\n\n'
+                '.. code-block:: c\n\n   dangerous();\n\n.. include:: /private\n')
+        self.prepare('linux', {'Documentation/driver/usb.rst': body,
+                               'Documentation/driver/link.rst': '.. SPDX-License-Identifier: GPL-2.0\n'
+                                   'USB models\nLiteral include of ``tools/Documentation/long-path-to-example-data.txt``.',
+                               'Documentation/driver/bus.rst': body.partition('\n')[2],
+                               'Documentation/driver/hub.rst': body,
+                               'Documentation/driver/pci.rst': body}, {'objects.inv': inventory})
+        counts = system.build(self.root, self.out)['sources']['linux']
+        page, = records(self.out / 'pages.jsonl')
+        self.assertEqual(page['url'], 'https://docs.kernel.org/driver/usb.html')
+        self.assertEqual(page['title'], 'USB driver model')
+        self.assertIn('in usb_register.', page['body'])
+        self.assertNotRegex(page['body'], 'dangerous|private|SPDX|==|:Author:|example.invalid')
+        self.assertIn('A. Writer', records(self.out / 'manifest.jsonl')[0]['credit'])
+        self.assertEqual(records(self.out / 'manifest.jsonl')[0]['license'], 'GPL-2.0-or-later')
+        self.assertEqual(counts['unsupported_license'], 1)
+        self.assertEqual(counts['insufficient_prose'], 1)
+        self.assertEqual(counts['not_published'], 2)
+        (self.root / 'objects.inv').write_bytes(inventory.replace(b'7.4.0', b'7.3.0'))
+        with self.assertRaises(ValueError):
+            system.build(self.root, self.root / 'stale')
 
 
 def sitemap(prefix, *paths):

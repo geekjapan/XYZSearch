@@ -15,5 +15,26 @@
     },
     "credit": "© 2026 The Kubernetes Authors",
     "changes": "Plain text excerpts from documentation. Removed markup, templates, comments and code blocks."
+  },
+  "linux": {
+    "revision": "7.4",
+    "release": "7.4.0",
+    "archive": "linux-7.4.tar.xz",
+    "root": "linux-7.4",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz",
+    "archive_sha256": "59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6",
+    "publication": {
+      "objects.inv": "https://docs.kernel.org/objects.inv"
+    },
+    "licenses": {
+      "GPL-2.0-only": "LICENSES/preferred/GPL-2.0",
+      "GPL-2.0-or-later": "LICENSES/preferred/GPL-2.0",
+      "GFDL-1.1-no-invariants-or-later": "LICENSES/deprecated/GFDL-1.1",
+      "MIT": "LICENSES/preferred/MIT",
+      "BSD-2-Clause": "LICENSES/preferred/BSD-2-Clause",
+      "BSD-3-Clause": "LICENSES/preferred/BSD-3-Clause"
+    },
+    "credit": "Linux kernel documentation contributors",
+    "changes": "XYZSearch plain text excerpts, 2026-12-21. Removed reStructuredText markup, directives and code blocks."
   }
 }

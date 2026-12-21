@@ -10,6 +10,7 @@ import tempfile
 from typing import NamedTuple
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
+import zlib
 
 if __package__:
     from .archive_policy import Robots
@@ -127,8 +128,90 @@ def kube_page(name, text, published):
     return Page(url, heading, lang, ' '.join(prose(body).replace('|', ' ').split()), 'CC-BY-4.0')
 
 
+def kernel_urls(inputs, pin):
+    header = ('# Sphinx inventory version 2\n# Project: The Linux Kernel\n'
+              f'# Version: {pin["release"]}\n'
+              '# The remainder of this file is compressed using zlib.\n').encode()
+    inventory = inputs['objects.inv']
+    if not inventory.startswith(header):
+        raise ValueError('unmatched kernel inventory')
+    stream = zlib.decompressobj()
+    data = stream.decompress(inventory[len(header):], 16 << 20)
+    if not stream.eof or stream.unused_data:
+        raise ValueError('oversized or invalid kernel inventory')
+    published = {}
+    for entry in data.decode().splitlines():
+        row = re.fullmatch(r'([\w./+-]+) std:doc -?\d+ \1\.html (.+)', entry)
+        if row:
+            published[row[1]] = row[2]
+    if not published:
+        raise ValueError('empty kernel inventory')
+    return published
+
+
+def rst_prose(text):
+    parts = []
+    skip_indent = None
+    for line in text.expandtabs().splitlines():
+        value = line.strip()
+        if not value:
+            continue
+        indent = len(line) - len(line.lstrip())
+        if skip_indent is not None and indent > skip_indent:
+            continue
+        skip_indent = None
+        if value == '..' or value.startswith('.. ') or re.match(r'^:[\w -]+:(?:\s|$)', value):
+            if not re.match(r'\.\. (?:note|warning|important|tip)::', value):
+                skip_indent = indent
+            continue
+        if value.endswith('::'):
+            skip_indent = indent
+            value = value[:-1]
+        if not re.search(r'\w', value):
+            continue
+        parts.append(value)
+    body = ' '.join(parts)
+    body = re.sub(r':[\w:-]+:(?=`)', '', body)
+    body = re.sub(r'`([^`]+?)\s*<[^>`]+>`_?', r'\1', body)
+    return ' '.join(body.translate(str.maketrans('|', ' ', '`*')).split())
+
+
+def kernel_page(name, text, published):
+    stem = name[len('Documentation/'):-4]
+    ja = stem.startswith('translations/ja_JP/')
+    if stem.startswith('translations/') and not ja:
+        return 'out_of_scope'
+    if stem not in published:
+        return 'not_published'
+    if stem.startswith('translations/ja_JP/disclaimer'):
+        return 'out_of_scope'
+    spdx = re.match(r'\.\. SPDX-License-Identifier: ([^\n]+)', text)
+    if not spdx:
+        return 'unsupported_license'
+    expression = spdx[1].strip()
+    if expression.startswith('(') and expression.endswith(')'):
+        expression = expression[1:-1]
+    if not re.fullmatch(r'[\w.+-]+(?: OR [\w.+-]+)*', expression):
+        return 'unsupported_license'
+    choices = expression.split(' OR ')
+    aliases = {'GPL-2.0': 'GPL-2.0-only', 'GPL-2.0+': 'GPL-2.0-or-later'}
+    options = [aliases.get(item, item) for item in choices]
+    license_id = next((item for item in options if item.startswith('GPL-')), options[-1])
+    body = rst_prose(text)
+    if re.search(r'Literal include of \S+\.$', body) or not re.search(r'[。.!?](?:\s|$)', body):
+        return 'insufficient_prose'
+    return Page(f'https://docs.kernel.org/{stem}.html', published[stem], 'ja' if ja else 'en', body, license_id)
+
+
+def credit(pin, text):
+    names = re.findall(r'(?im)^(?:\.\. |\.\\\" )?(:authors?: .+|copyright .+)$', text[:4096])
+    notices = (re.sub(r'\s*<[^<>]*@[^<>]*>', '', name).strip() for name in names)
+    return ' / '.join(dict.fromkeys([pin['credit'], *notices]))
+
+
 READERS = {
     'kubernetes': (r'content/(en|ja)/docs/[a-zA-Z0-9_./-]+\.md', kube_urls, kube_page),
+    'linux': (r'Documentation/[\w./+-]+\.rst', kernel_urls, kernel_page),
 }
 
 
@@ -176,7 +259,7 @@ def collect(root, target, pins):
             license_url = ('https://creativecommons.org/licenses/by/4.0/' if license_id == 'CC-BY-4.0'
                            else f'https://spdx.org/licenses/{license_id}.html')
             record = dict(common, source=source, revision=pin['revision'], path=name,
-                          body_sha256=sha, credit=pin['credit'], license=license_id,
+                          body_sha256=sha, credit=credit(pin, text), license=license_id,
                           license_url=license_url, changes=pin['changes'])
             rows[url] = (dict(common, body=body), record)
         sources[source] = dict(counts)
