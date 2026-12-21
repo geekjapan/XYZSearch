@@ -57,7 +57,9 @@ def restrict_products(row):
 
 def public_fragment(element):
     fragment = str(element.html_content)
-    if not identity(element.attrib):
+    # Both the outer row and a conflicting descendant must carry a product
+    # identifier. Most fragments can pass straight to the existing text parser.
+    if fragment.count("data-sku") + fragment.count("data-product-id") < 2 or not identity(element.attrib):
         return fragment
     node = html.fromstring(fragment, parser=html.HTMLParser(no_network=True))
     return html.tostring(restrict_products(node), encoding="unicode")
