@@ -226,6 +226,11 @@ impl LocalIndex {
         self.fields.version()
     }
 
+    /// Legacy XYZSearch schema 4 still uses the schema 3 tokenizers.
+    pub fn uses_v4_tokenizers(&self) -> bool {
+        self.fields.v4.is_some()
+    }
+
     /// Number of indexed documents.
     pub fn document_count(&self) -> u64 {
         self.reader.searcher().num_docs()
@@ -551,7 +556,7 @@ impl LocalIndex {
         {
             return Err("local search domain filters exceed their size limit".to_string());
         }
-        let words = if self.fields.v4.is_some() {
+        let words = if self.uses_v4_tokenizers() {
             query::query_terms(trimmed)?
         } else {
             content_words(trimmed)
@@ -589,7 +594,7 @@ impl LocalIndex {
         )];
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
-        if self.fields.v4.is_some() && words.len() > 1 && cjk_query && is_plain_query(trimmed) {
+        if self.uses_v4_tokenizers() && words.len() > 1 && cjk_query && is_plain_query(trimmed) {
             for (term, variant) in [
                 ("入門", "チュートリアル"),
                 ("インタプリタ", "インタープリタ"),
@@ -610,7 +615,7 @@ impl LocalIndex {
             parser.set_field_boost(self.fields.title, TITLE_BOOST);
             let literal = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
             if let Ok(phrase) = parser.parse_query(&format!("\"{literal}\"")) {
-                if cjk_query && self.fields.v4.is_none() {
+                if cjk_query && !self.uses_v4_tokenizers() {
                     // Schema 3 keeps mixed scripts in one plain token.
                     required.push(phrase);
                 } else {
@@ -726,7 +731,7 @@ impl LocalIndex {
         ];
         if !self.uses_bigrams(word) || word.chars().count() < 2 {
             let plain = term_in_fields(word, &fields);
-            if !cjk_query || has_cjk(word) || self.fields.v4.is_some() {
+            if !cjk_query || has_cjk(word) || self.uses_v4_tokenizers() {
                 return plain;
             }
             // Schema 3 retains words such as `Rustの所有権` as one token.
@@ -764,7 +769,7 @@ impl LocalIndex {
             BooleanQuery::union_with_minimum_required_clauses(terms, needed),
         );
         // The bigram positions of schema 3 cannot express a phrase.
-        if self.fields.v4.is_none() || sequence.len() < 2 {
+        if !self.uses_v4_tokenizers() || sequence.len() < 2 {
             return scattered;
         }
         // Unscaled, a long term would outweigh a rare exact word because it
@@ -790,7 +795,7 @@ impl LocalIndex {
 
     /// Whether the bigram fields hold text from this script.
     fn uses_bigrams(&self, text: &str) -> bool {
-        if self.fields.v4.is_some() {
+        if self.uses_v4_tokenizers() {
             tokenizer::has_bigrams(text)
         } else {
             has_cjk(text)

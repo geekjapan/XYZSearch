@@ -28,6 +28,8 @@ python3 tools/python_docs.py --en "$work/en.zip" --ja "$work/ja.zip" \
 
 次の例は `rustxng-index` が PATH にあり、既存の索引が `index-docs` にある場合。更新ジョブの停止を確認する。実運用では索引とともにシードや更新用の補助データも独立して保管する。
 
+`verify` の成功だけで使用中の形式を判断できない。旧 v3 と初期 XYZSearch v4 は現在の RustXNG v4 とトークナイザーが異なるため、`import-jsonl` は登録前に検出して停止する。移行の警告があれば別のディレクトリで再構築するか、[旧索引からの移行](../README.md)を確認してから、作業用コピーに対して `rustxng-index migrate --index "$work/next"` を実行する。旧索引の保存内容によっては、移行後に本文を再収集する必要がある。
+
 ```bash
 rustxng-index backup "$work/backup" --index index-docs
 rustxng-index restore "$work/backup" --index "$work/next"

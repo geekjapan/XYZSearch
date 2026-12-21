@@ -136,6 +136,7 @@ import-jsonl FILE (also --import-jsonl FILE)
   --index DIR             import local UTF-8 JSON objects with string fields
                           url, title, body and lang, one per line (2 MiB max)
                           up to 100000 unique public HTTP(S) URLs in one commit
+                          use a new directory or a RustXNG v4 index
 delete-url (also --delete-url URL)
   --index DIR             remove one document at once
 embed (also --embed)     write <index>/vectors.bin from an embeddings endpoint
@@ -366,7 +367,15 @@ fn import_jsonl(index: &Path, file: &Path) -> Result<(), String> {
         }
         let handle = match &writer {
             Some(handle) => handle,
-            None => writer.insert(LocalIndex::open_for_write(index)?),
+            None => {
+                let handle = LocalIndex::open_for_write(index)?;
+                if !handle.uses_v4_tokenizers() {
+                    return Err("import-jsonl requires RustXNG v4 tokenizers. Run \
+                         `rustxng-index migrate --index DIR` or rebuild the index first."
+                        .into());
+                }
+                writer.insert(handle)
+            }
         };
         handle
             .add(&Page {
