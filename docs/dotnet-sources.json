@@ -1,0 +1,45 @@
+{
+  "revision": "7cc99ae4d80a97e5c033e190f2e864130dd2d530",
+  "archive": "https://codeload.github.com/dotnet/dotnet-api-docs/tar.gz/refs/heads/main",
+  "views": [
+    "net-11.0",
+    "windowsdesktop-11.0",
+    "net-11.0-pp"
+  ],
+  "sitemaps": {
+    "ms-dotnet-72": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_72.xml",
+    "ms-dotnet-73": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_73.xml",
+    "ms-dotnet-74": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_74.xml",
+    "ms-dotnet-75": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_75.xml",
+    "ms-dotnet-76": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_76.xml",
+    "ms-dotnet-77": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_77.xml",
+    "ms-dotnet-78": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_78.xml",
+    "ms-dotnet-79": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_79.xml",
+    "ms-dotnet-80": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_80.xml",
+    "ms-dotnet-81": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_81.xml",
+    "ms-dotnet-82": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_82.xml",
+    "ms-dotnet-83": "https://learn.microsoft.com/_sitemaps/dotnet_en-us_83.xml"
+  },
+  "sha256": {
+    "dotnet-api-docs.tgz": "70c6ab47d772dcc38c2bc0241dddffdbb82a4f869a5482cffb6b8da8d3f285e8",
+    "ms-index": "69fac7029ffce35309c34d23d0467cd6e073b6ce2fdca86d329632c2cc3862fd",
+    "learn.microsoft.com.robots": "960054479af442fe1599ec890c8902fbe29786aa3fb948781042050063b4f327",
+    "ms-dotnet-72": "1c0113deb18e142edd5717870dc2580ee6a907cf71c6956c5d94e177d7c620b0",
+    "ms-dotnet-73": "245b0a7b9c0686a062de9819af7b02e60c860e7110f7f212278da40a229c0b07",
+    "ms-dotnet-74": "0db1aae8ef5a6df3acc9035c9228175ca96fcd5e20ebd081cdd66a51429c6b4b",
+    "ms-dotnet-75": "e1dbc1b4e6a7586b9d1a814edee9c6a1c3f2e2cc84cf981db86bf0fb2027bb6d",
+    "ms-dotnet-76": "69295255d51e74424ce3220de56fbdf686cf600aeba870e43b4508ce5225becd",
+    "ms-dotnet-77": "61a01db7436236a8e42021cb9adccb47dba23320c60f1cd6cdf55dee78ae7357",
+    "ms-dotnet-78": "f70e88fbc6a6992d4f2ca92235c1dd8156f6c85cd016854fb2d9e8d4ed4d9547",
+    "ms-dotnet-79": "2fdeca59211fda67637b3a3c5216cbfdd0efa5d3a11e29f096d87dbb6f385ca3",
+    "ms-dotnet-80": "67df5e14e5b7013e11fc0b555f49a1b7756c9d1309f492f5164d4fdbbb3c69de",
+    "ms-dotnet-81": "28c4848697c243eeb9463e59f09911885f5d0e633874832b1422600d9f8201d0",
+    "ms-dotnet-82": "07678706829423292c0c5cc5de359a1413536419e5f4fbb90ef0f59343ffca11",
+    "codeload.github.com.404": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed",
+    "ms-dotnet-83": "4cdb62ddea0bd7fbeb904c830e32642a7e9914c8d2595731ad3a0c0f55d686f9"
+  },
+  "notices": {
+    "LICENSE": "243f341367f0ee35271c8924aaf5d075157c62538042e2f3c11ff9a1fcc5539c",
+    "ThirdPartyNotices": "de3041d53f23e31a9e1fb857bcd529eeb46f20e181bbf76737109d96b7c510ac"
+  }
+}
