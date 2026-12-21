@@ -271,6 +271,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browser_sessions_accept_the_same_scoped_request_on_all_v2_routes() {
+        let options = json!({"scope":"#panel","diff":true});
+        let url = "https://example.org/";
+        assert!(
+            serde_json::from_value::<Create>(json!({"url":url, "accessibility":options})).is_ok()
+        );
+        assert!(
+            serde_json::from_value::<Execute>(json!({"actions":[], "accessibility":options}))
+                .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<Scrape>(
+                json!({"url":url, "keepSession":true, "accessibility":options})
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn browser_document_preserves_requested_accessibility_alongside_controls() {
         let delta = json!({"mode":"diff","added":[],"changed":[],"removed":["0123456789abcdef01234567"],"truncated":false});
         let controls = json!([{"label":"Settings","selector":"button","kind":"button"}]);
