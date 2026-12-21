@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
+use axum::response::Html;
 
 pub(super) struct Site {
     pub searcher: Searcher,
@@ -145,6 +146,27 @@ fn response(uri: Uri, headers: HeaderMap, links: Vec<Value>) -> Response {
     match path {
         "/api/v1/search/" => axum::Json(links).into_response(),
         "/robots.txt" => "User-agent: *\nDisallow: /blocked\n".into_response(),
+        "/html" => Html("<article>htmlfixture</article>").into_response(),
+        "/noindex" => Html("<meta name=robots content=noindex><article>transientfixture</article>").into_response(),
+        "/nofollow" => Html("<meta name=robots content=nofollow><link rel=alternate type=text/markdown href=/never><article>nofollowfixture <a href=/never>link</a></article>").into_response(),
+        "/nosnippet" => ([("x-robots-tag","nosnippet")],Html("<article>snippetfixture</article>")).into_response(),
+        "/challenge" => Html("<title>Just a moment...</title><p>Verify you are human. denied-canary</p>").into_response(),
+        "/login" => (StatusCode::UNAUTHORIZED,"denied-canary").into_response(),
+        "/forbidden" => (StatusCode::FORBIDDEN,"denied-canary").into_response(),
+        "/busy" => (StatusCode::TOO_MANY_REQUESTS,"denied-canary").into_response(),
+        "/deleted" => (StatusCode::GONE,"denied-canary").into_response(),
+        "/js" => Html("<article>Loading</article><script>document.querySelector('article').textContent = 'renderedfixture'</script>").into_response(),
+        "/js-private" => Html(r#"<article>Loading</article><script>
+            const tag = document.createElement('meta')
+            tag.name = 'robots'
+            tag.content = 'noindex'
+            document.head.appendChild(tag)
+            document.querySelector('article').textContent = 'transientfixture'
+            </script>"#).into_response(),
+        "/js-check" => Html(r#"<main>Loading</main><script>
+            document.title = 'Just a moment...'
+            document.querySelector('main').textContent = 'Verify you are human. denied-canary'
+            </script>"#).into_response(),
         _ => panic!("unplanned request"),
     }
 }

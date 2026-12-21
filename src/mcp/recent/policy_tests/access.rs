@@ -9,6 +9,7 @@ use crate::{
 use std::{sync::Mutex, time::Instant};
 
 mod origin;
+mod pages;
 
 struct Service {
     key: &'static str,
@@ -271,7 +272,13 @@ fn isolated(mode: &str) {
         .env("XYZ_JOB_DIR", root.path())
         .env("XYZ_TOOLS", "full")
         .env("XYZ_TEST_SOURCE_MODE", mode);
-    for key in ["PATH", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH"] {
+    for key in [
+        "PATH",
+        "TMPDIR",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "NODE_PATH",
+        "LD_LIBRARY_PATH",
+    ] {
         if let Some(value) = std::env::var_os(key) {
             child.env(key, value);
         }
@@ -316,13 +323,33 @@ fn source_routes_share_a_session() {
     isolated("static");
 }
 
+#[test]
+#[ignore = "requires tools/page-renderer's Firefox installation"]
+fn rendered_routes_share_a_session() {
+    isolated("firefox");
+}
+
 #[tokio::test]
 #[ignore = "called in a process with isolated configuration"]
 async fn source_worker() {
-    let Ok(_mode) = std::env::var("XYZ_TEST_SOURCE_MODE") else {
+    let Ok(mode) = std::env::var("XYZ_TEST_SOURCE_MODE") else {
         return;
     };
-    let site = origin::Site::new().await;
+    let rendered = mode == "firefox";
+    let mut site = origin::Site::new().await;
+    if rendered {
+        site.searcher.page_reader = site.searcher.page_reader.with_renderer(
+            vec![
+                "node".into(),
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tools/page-renderer/render.cjs"
+                )
+                .into(),
+            ],
+            crate::settings::PageRendererFallback::None,
+        );
+    }
     for (role, enabled) in [("search_only", false), ("fetch", true)] {
         let access = AgentAccess {
             name: role.into(),
@@ -355,6 +382,9 @@ async fn source_worker() {
             hits: site.hits.clone(),
         };
         session.capabilities().await;
-        session.social_routes(&site.base).await;
+        if !rendered {
+            session.social_routes(&site.base).await;
+        }
+        session.pages(&site, rendered).await;
     }
 }

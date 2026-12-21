@@ -33,7 +33,7 @@ def check_public_sample(permitted):
         assert result["scope"] == "unavailable"
         assert result["error_kind"] == "fetch_required"
         assert not result.get("source_url") and not result.get("text")
-        print(f"public sample search_only scope=unavailable reason=fetch_required elapsed_ms={elapsed}")
+        print(f"public sample search_only scope=unavailable reason=fetch_required mcp_calls=1 elapsed_ms={elapsed}")
         return
     if result["scope"] != "body":
         # Only the reader's classification is safe to report.
@@ -44,7 +44,7 @@ def check_public_sample(permitted):
     assert result["discovery_url"] == result["source_url"] == sample
     assert result["retrieved_at"] and result["text"].strip()
     assert result["source_kind"] == "page" and result["error_kind"] is None
-    print(f"public sample fetch scope=body attribution=verified elapsed_ms={elapsed}")
+    print(f"public sample fetch scope=body attribution=verified mcp_calls=1 elapsed_ms={elapsed}")
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -93,5 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for source in sources:
             assert report["comparison"][source]["warning"] == "missing_credentials"
             assert report["comparison"][source]["requests"] == 0
-            print(f"official {source} unverified reason=missing_credentials requests=0")
+            elapsed = report["comparison"][source]["elapsed_ms"]
+            assert type(elapsed) is int and elapsed >= 0
+            print(f"official {source} unverified reason=missing_credentials requests=0 elapsed_ms={elapsed}")
         client.stdin.close()
