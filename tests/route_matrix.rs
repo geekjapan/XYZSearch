@@ -166,7 +166,14 @@ async fn route_matrix_worker() {
     for n in 0..=repetitions {
         let mut routes = vec!["v2", "rest", "mcp"];
         if mode == "current" {
-            routes.extend(["rest_evidence", "mcp_evidence"]);
+            routes.extend([
+                "rest_evidence",
+                "mcp_evidence",
+                "rest_compare",
+                "mcp_compare",
+                "rest_verify",
+                "mcp_verify",
+            ]);
         }
         if n % 2 == 1 {
             routes.reverse();
@@ -175,7 +182,8 @@ async fn route_matrix_worker() {
             let before = pages.load(Ordering::SeqCst);
             let policies_before = policies.load(Ordering::SeqCst);
             let mut args = json!({"mode":"local","query":"Atlas","limit":2});
-            let evidence = route.ends_with("evidence");
+            let comparison = route.ends_with("compare") || route.ends_with("verify");
+            let evidence = route.ends_with("evidence") || comparison;
             if evidence {
                 args["format"] = json!("evidence");
             }
@@ -192,6 +200,31 @@ async fn route_matrix_worker() {
                     .await;
                     let mut row = result["data"].clone();
                     row["url"] = json!(url);
+                    results.push(row);
+                }
+            } else if comparison {
+                let method = if route.ends_with("compare") {
+                    "search_and_compare"
+                } else {
+                    "search_and_verify"
+                };
+                let params = json!({"question":"Atlas","max_queries":1,"max_sources":2});
+                let reply = if route.starts_with("rest") {
+                    rest(&app, &format!("/api/v1/tools/{method}"), params).await
+                } else {
+                    tool(&client, method, params).await
+                };
+                assert_eq!(reply["search_network"], false);
+                assert_eq!(reply["model_status"], "not_requested");
+                assert_eq!(reply["items"][0]["assessment"], "undetermined");
+                assert_eq!(reply["unresolved"], json!([1]));
+                assert_eq!(reply["source_attempts"], 2);
+                assert_eq!(reply["query_attempts"], 1);
+                assert!(!reply.to_string().contains("HIDDEN_MARKER"));
+                for source in reply["sources"].as_array().unwrap() {
+                    let mut row = source.clone();
+                    row["excerpt"] = source["blocks"][0]["excerpt"].clone();
+                    row["evidence_id"] = source["blocks"][0]["evidence_id"].clone();
                     results.push(row);
                 }
             } else {
@@ -217,7 +250,7 @@ async fn route_matrix_worker() {
                 if evidence {
                     assert_eq!(row["status"], "verified", "{row}");
                     assert_eq!(row["language"], lang);
-                    assert_eq!(row["evidence_id"].is_string(), route == "mcp_evidence");
+                    assert_eq!(row["evidence_id"].is_string(), route.starts_with("mcp"));
                     assert_eq!(row["source_url"], url);
                     assert_eq!(row["excerpt"]["text"], text);
                     assert_eq!(row["excerpt"]["headings"], json!([title]));
@@ -247,14 +280,14 @@ async fn route_matrix_worker() {
     assert_eq!(
         pages.load(Ordering::SeqCst),
         if current {
-            10 * (repetitions + 1) + 2
+            18 * (repetitions + 1) + 2
         } else {
             6 * (repetitions + 1)
         }
     );
     // One policy per isolated REST invocation, shared across the two
     // sources in a workflow. One further policy covers the MCP session.
-    let rest_calls = if current { 4 } else { 3 };
+    let rest_calls = if current { 6 } else { 3 };
     assert_eq!(
         policies.load(Ordering::SeqCst),
         1 + rest_calls * (repetitions + 1)

@@ -398,3 +398,120 @@ async fn comparison_report_may_not_attribute_support_to_an_irrelevant_excerpt() 
     assert!(answer["report"].is_null());
     assert_eq!(lab.links.load(Ordering::Relaxed), 0);
 }
+
+/// Paired local comparison. The baseline combines the previous single-block
+/// workflow with the existing evidence bundle, without a second fetch.
+#[tokio::test]
+#[ignore = "repeat the paired MCP measurement on a quiet machine"]
+async fn compare_investigation_cost() {
+    const RUNS: usize = 30;
+    const SET: &[&str] = &[
+        "spec", "copy", "test", "dispute", "stale", "missing", "note",
+    ];
+    let lab = Lab::new(SET, false, "").await;
+    let mut samples = [Vec::new(), Vec::new()];
+    let mut requests = [0; 2];
+    let mut sizes = [0; 2];
+    for trial in 0..=RUNS {
+        for i in [trial % 2, 1 - trial % 2] {
+            let before = lab.reads.load(Ordering::Relaxed);
+            let start = std::time::Instant::now();
+            let arguments = if i == 0 {
+                json!({"query":CLAIM, "mode":"local", "limit":SET.len(), "format":"evidence"})
+            } else {
+                json!({"question":CLAIM, "max_queries":3, "max_sources":10, "timeout_ms":5_000})
+            };
+            let result = lab
+                .run(["search_and_read", "search_and_verify"][i], arguments)
+                .await;
+            assert_eq!(result["search_network"], false);
+            if i == 0 {
+                let docs: Vec<_> = result["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|s| {
+                        let url = s["source_url"].as_str()?;
+                        Some(crate::evidence::SourceDocument {
+                            id: url.rsplit('/').next()?.into(),
+                            url: url.into(),
+                            canonical_url: None,
+                            title: String::new(),
+                            text: s["excerpt"]["text"].as_str()?.into(),
+                            timestamps: SourceTimestamps::new(
+                                None,
+                                None,
+                                s["retrieved_at"].as_str()?.into(),
+                            ),
+                            merged_sources: vec![],
+                        })
+                    })
+                    .collect();
+                let bundle = crate::evidence::build_evidence_bundle(CLAIM, &docs, SET.len());
+                assert_eq!(docs.len(), SET.len() - 1);
+                if trial == 0 {
+                    let conflicts: Vec<_> = bundle
+                        .conflicts
+                        .iter()
+                        .map(|c| (&c.claim_a.source_id, &c.claim_b.source_id))
+                        .collect();
+                    let matching = bundle
+                        .independence
+                        .clusters
+                        .iter()
+                        .filter(|cluster| {
+                            cluster
+                                .member_source_ids
+                                .iter()
+                                .any(|id| docs.iter().any(|d| d.id == *id && d.text == CLAIM))
+                        })
+                        .count();
+                    println!("baseline literal clusters={matching}, conflict pairs={conflicts:?}");
+                }
+                std::hint::black_box(bundle);
+            } else {
+                let item = &result["items"][0];
+                assert_eq!(result["source_attempts"], SET.len());
+                assert_eq!(result["query_attempts"], 3);
+                assert_eq!(item["independent_support"], 2);
+                assert_eq!(item["independent_refute"], 1);
+                assert_eq!(item["assessment"], "undetermined");
+                assert_eq!(item["conflicts"].as_array().unwrap().len(), 3);
+                for conflict in item["conflicts"].as_array().unwrap() {
+                    for point in conflict.as_array().unwrap() {
+                        let source = point["source"].as_u64().unwrap() as usize - 1;
+                        let block = point["block"].as_u64().unwrap() as usize - 1;
+                        let passage = &result["sources"][source]["blocks"][block];
+                        assert!(passage["evidence_id"].is_string());
+                        assert!(matches!(
+                            passage["excerpt"]["text"].as_str(),
+                            Some(CLAIM | "Atlas v2 throughput in 2025 is 99 req/s.")
+                        ));
+                    }
+                }
+            }
+            let elapsed = start.elapsed();
+            let reads = lab.reads.load(Ordering::Relaxed) - before;
+            assert_eq!(reads, SET.len());
+            assert!(elapsed < Duration::from_secs(5));
+            if trial != 0 {
+                samples[i].push(elapsed.as_micros());
+                requests[i] += reads;
+                sizes[i] += serde_json::to_vec(&result).unwrap().len();
+            }
+        }
+    }
+    for (i, mut times) in samples.into_iter().enumerate() {
+        times.sort_unstable();
+        println!(
+            "{} n={RUNS} p50_us={} p95_us={} requests={} mean_json_bytes={}",
+            ["read_bundle", "verify"][i],
+            times[RUNS / 2 - 1],
+            times[(95 * RUNS).div_ceil(100) - 1],
+            requests[i],
+            sizes[i] / RUNS
+        );
+    }
+    assert_eq!(lab.models.load(Ordering::Relaxed), 0);
+    assert_eq!(lab.links.load(Ordering::Relaxed), 0);
+}
