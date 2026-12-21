@@ -62,6 +62,7 @@ pub(super) struct Scrape {
     skip_tls_verification: bool,
     #[serde(default)]
     keep_session: bool,
+    accessibility: Option<Value>,
     #[serde(flatten)]
     options: Options,
 }
@@ -129,11 +130,16 @@ async fn scrape_document(session: Session, input: Scrape) -> Answer {
                 "keepSession requires Markdown and no initial actions",
             ));
         }
-        let page = session.call("browser_create", json!({"url":url})).await?;
+        let page = session
+            .call("browser_create", browser_args(url, input.accessibility))
+            .await?;
         let id = page["session_id"].clone();
         let mut data = document(page);
         data["metadata"]["scrapeId"] = id.clone();
         return Ok(Json(json!({"success":true,"data":data,"scrape_id":id})));
+    }
+    if input.accessibility.is_some() {
+        return Err(invalid("accessibility requires keepSession"));
     }
     if let Some(ms) = options.wait_for {
         options
@@ -226,12 +232,21 @@ pub(super) struct Create {
     url: String,
 }
 
-pub(super) async fn create(session: Session, Input { data: input, .. }: Input<Create>) -> Answer {
-    let mut args = json!({"url":input.url});
-    if let Some(options) = input.accessibility {
+fn browser_args(url: String, accessibility: Option<Value>) -> Value {
+    let mut args = json!({"url":url});
+    if let Some(options) = accessibility {
         args["accessibility"] = options;
     }
-    let data = session.call("browser_create", args).await?;
+    args
+}
+
+pub(super) async fn create(session: Session, Input { data: input, .. }: Input<Create>) -> Answer {
+    let data = session
+        .call(
+            "browser_create",
+            browser_args(input.url, input.accessibility),
+        )
+        .await?;
     Ok(Json(
         json!({"success":true,"id":data["session_id"],"data":data}),
     ))
