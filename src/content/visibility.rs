@@ -11,7 +11,7 @@ fn collapsed(element: ElementRef<'_>) -> bool {
     element.value().name() == "details" && element.attr("open").is_none()
 }
 
-pub(super) fn children(
+pub(crate) fn children(
     element: ElementRef<'_>,
 ) -> impl DoubleEndedIterator<Item = ego_tree::NodeRef<'_, scraper::Node>> {
     let folded = collapsed(element);

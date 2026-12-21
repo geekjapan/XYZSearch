@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod tables;
 use super::*;
 use crate::content::{SourceKind, source_url};
 use crate::fetch::{AcceptLanguage, ConditionalHeaders, ServedBody};
 use scraper::{Html, Selector};
 use serde_json::{Value, json};
 use std::time::Duration;
+use tables::TableRequest;
 use url::Url;
 
 const IMAGE_ERROR: &str = "invalid screenshot: expected a decodable JPEG or PNG";
@@ -133,9 +135,22 @@ impl Rows {
         source: String,
         rows: impl Iterator<Item = Value>,
     ) -> Result<Json<Items>, String> {
+        self.try_page(source, rows.map(Ok))
+    }
+
+    fn validate(&self) -> Result<(), String> {
         if self.offset >= ROW_CAP || !(1..=50).contains(&self.limit) {
             return Err("offset must be below 1000 and limit between 1 and 50".into());
         }
+        Ok(())
+    }
+
+    fn try_page(
+        &self,
+        source: String,
+        rows: impl Iterator<Item = Result<Value, String>>,
+    ) -> Result<Json<Items>, String> {
+        self.validate()?;
         let mut output = Items {
             source,
             data: Vec::new(),
@@ -145,7 +160,11 @@ impl Rows {
         };
         let mut remaining =
             DEFAULT_PAYLOAD_BYTES.saturating_sub(serde_json::to_vec(&output).unwrap().len() + 32);
-        for row in rows.skip(self.offset) {
+        for (position, row) in rows.enumerate() {
+            let row = row?;
+            if position < self.offset {
+                continue;
+            }
             let index = self.offset + output.data.len();
             let size = serde_json::to_vec(&row).unwrap().len() + 1;
             if output.data.len() == self.limit || index == ROW_CAP || size > remaining {
@@ -380,24 +399,34 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Read HTML table rows as arrays of header or data cells.",
+        description = "Read table rows (default), cells with typed values and spans, or explicit chart series. Use the zero-based index to select one table or chart in detailed formats. Unknown values are null.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
-    async fn extract_tables(&self, Parameters(a): Parameters<Rows>) -> Result<Json<Items>, String> {
-        let (body, base) = self.media_body(&a.url).await?;
-        let doc = Html::parse_document(&body);
-        let rows = Selector::parse("table tr").unwrap();
-        a.page(
-            base.to_string(),
-            doc.select(&rows).map(|row| {
-                let cells: Vec<_> = row
-                    .child_elements()
-                    .filter(|el| matches!(el.value().name(), "th" | "td"))
-                    .map(|el| crate::content::normalise(&el.text().collect::<String>()))
-                    .collect();
-                json!(cells)
-            }),
-        )
+    async fn extract_tables(
+        &self,
+        Parameters(a): Parameters<TableRequest>,
+    ) -> Result<Json<Items>, String> {
+        self.media_permission(&a.url)?;
+        a.validate()?;
+        let (served, resolved, _) = self
+            .pages
+            .served_resolved(
+                &a.url,
+                &AcceptLanguage::default(),
+                &ConditionalHeaders::NONE,
+            )
+            .await?;
+        let ServedBody::Markup {
+            body, selection, ..
+        } = served
+        else {
+            return Err("the page is not markup".into());
+        };
+        crate::content::run_parser(move || {
+            let page = selection.parse(&body)?;
+            a.extract(&page.html, resolved)
+        })
+        .await?
     }
 
     #[tool(
