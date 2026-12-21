@@ -1696,6 +1696,44 @@ mod tests {
     }
 
     #[test]
+    fn reference_promotions_require_matching_qualifiers_and_code_context() {
+        let (_dir, index) = temp_index();
+        let code = "https://manual.example/protocol/781";
+        let method = "https://manual.example/DrawSurface/clear";
+        for candidate in [
+            page(
+                code,
+                "781 Invalid Credentials",
+                "Client supplied wrong credentials.",
+            ),
+            page(
+                "https://manual.example/volume/781",
+                "781 chapters on handling protocol violations on failed login",
+                "A common failure in handling retries.",
+            ),
+            page(method, "DrawSurface.clear()", "Remove content from image."),
+            page(
+                "https://manual.example/attributes/clear",
+                "clear()",
+                "How do I call DrawSurface.clear for a drawing area?",
+            ),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+
+        for (question, expected) in [
+            ("How do I handle protocol 781 on a failed login?", code),
+            (
+                "How do I call DrawSurface.clear for a drawing area?",
+                method,
+            ),
+        ] {
+            assert_eq!(index.search(question, 1).unwrap()[0].url, expected);
+        }
+    }
+
+    #[test]
     fn reference_heading_beats_members_and_partial_matches_before_pagination() {
         let (_dir, index) = temp_index();
         let exact = "https://manual.example/lib/buffer.html";
