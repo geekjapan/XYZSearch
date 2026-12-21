@@ -101,6 +101,39 @@ fn response(uri: Uri) -> Response {
               <link>https://else.example/doc</link><dc:date>{today}T02:00:00Z</dc:date></item>
         </rdf:RDF>"#
         ),
+        "/login" => return (StatusCode::UNAUTHORIZED, "login-canary").into_response(),
+        "/denied" => return (StatusCode::FORBIDDEN, "denied-canary").into_response(),
+        "/gone" => return (StatusCode::GONE, "gone-canary").into_response(),
+        "/challenge" => {
+            return ([("cf-mitigated", "challenge")], "challenge-canary").into_response();
+        }
+        "/rate" => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "0")],
+                "rate-canary",
+            )
+                .into_response();
+        }
+        "/away" => {
+            return axum::response::Redirect::temporary("http://other.example/not-a-target")
+                .into_response();
+        }
+        "/many" => {
+            let items:Vec<_>=(0..12).map(|i|json!({
+              "id":i.to_string(),"title":"Rust", "summary":"hidden-canary",
+              "date_published":today.to_string(),"url":format!("http://tech.example/item/{i}"),
+              "content_html":"full-canary"
+            })).collect();
+            return (
+                [
+                    ("content-type", "application/feed+json"),
+                    ("x-robots-tag", "noindex,nosnippet"),
+                ],
+                json!({"items":items,"next_url":"http://other.example/next"}).to_string(),
+            )
+                .into_response();
+        }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([("content-type", "application/xml")], xml).into_response()
@@ -263,4 +296,144 @@ async fn metadata_reads_keep_ids_and_dates_without_turning_excerpts_into_article
     assert!(!atom.to_string().contains("改訂版の目次"));
     assert_eq!(atom["data"][0]["language"], "ja");
     assert_eq!(atom["data"][0]["entry_id"], "urn:tech:1");
+}
+
+fn feed_query(paths: &[&str]) -> Value {
+    let urls: Vec<_> = paths
+        .iter()
+        .map(|path| format!("http://tech.example/{path}"))
+        .collect();
+    json!({"mode":"external","sources":["feed"],"query":"Rust","feed_urls":urls})
+}
+
+#[tokio::test]
+async fn feeds_need_explicit_sources_and_fresh_read_authority_before_network() {
+    for outcome in ["tool_denied", "access_denied", "external_disabled"] {
+        let (mut server, hits) = site().await;
+        server.remember(std::iter::once(JP.to_owned()));
+        match outcome {
+            "tool_denied" => {
+                server.tool_router.remove_route("get_feed");
+                server.tool_router.remove_route("resolve_source");
+            }
+            "access_denied" => server.direct = false,
+            _ => {
+                let mut settings = (*server.searcher.settings).clone();
+                settings.search.mode = Some(crate::settings::SearchMode::LocalOnly);
+                server.searcher = Arc::new(Searcher::new(settings).unwrap());
+            }
+        }
+        let client = connect(server).await;
+        let caps = call(&client, "get_capabilities", json!({})).await;
+        assert_eq!(caps["discovery"]["feed"], false);
+        let out = call(&client, "research_sources", feed_query(&["feed"])).await;
+        assert_eq!(out["comparison"]["feed"]["warning"], outcome);
+        assert_eq!(out["comparison"]["feed"]["requests"], 0);
+        assert!(hits.lock().unwrap().is_empty());
+    }
+    let (server, hits) = site().await;
+    let client = connect(server).await;
+    let caps = call(&client, "get_capabilities", json!({})).await;
+    assert_eq!(caps["discovery"]["feed"], true);
+    for args in [
+        json!({"query":"Rust","feed_urls":[JP]}),
+        json!({"query":"Rust","mode":"external","feed_urls":[JP]}),
+        json!({"query":"Rust","mode":"external","sources":["web","feed"]}),
+        json!({"query":"Rust","sources":["feed"],"feed_urls":[JP]}),
+        json!({"query":"Rust","mode":"external","sources":["feed","web"],"feed_urls":[JP,"http://tech.example/other?token=bad"]}),
+        json!({"query":"Rust","mode":"external","sources":["feed"],"feed_urls":["http://127.0.0.1/no"]}),
+        json!({"query":"Rust","mode":"external","sources":["feed"],"feed_urls":[JP,EN,JP,EN,JP]}),
+        json!({"mode":"external","sources":["feed"],"feed_urls":[JP],"lookup":[ARTICLE]}),
+    ] {
+        let result = client
+            .call_tool(tool("research_sources", args))
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true));
+    }
+    assert!(hits.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_missing_or_blocked_feed_cannot_fall_back_to_links_or_another_service() {
+    let (server, hits) = site().await;
+    let client = connect(server).await;
+    for (paths, reasons) in [
+        (
+            ["login", "denied", "gone", "missing"],
+            ["login_required", "access_denied", "deleted", "not_found"],
+        ),
+        (
+            ["challenge", "rate", "blocked", "away"],
+            [
+                "challenge",
+                "rate_limited",
+                "robots_blocked",
+                "access_denied",
+            ],
+        ),
+    ] {
+        let out = call(&client, "compare_sources", feed_query(&paths)).await;
+        let feeds = &out["comparison"]["feed"]["feeds"];
+        assert_eq!(out["comparison"]["feed"]["status"], "error");
+        assert!(!out.to_string().contains("canary"));
+        for (i, reason) in reasons.iter().enumerate() {
+            assert_eq!(feeds[i]["warning"], *reason, "{out}");
+        }
+        if paths[1] == "rate" {
+            assert_eq!(feeds[1]["retry_after_seconds"], 0);
+        }
+    }
+    let all = hits.lock().unwrap().clone();
+    let mut bodies: Vec<_> = all
+        .iter()
+        .filter(|path| path.as_str() != "/robots.txt")
+        .map(String::as_str)
+        .collect();
+    bodies.sort();
+    assert_eq!(
+        bodies,
+        [
+            "/away",
+            "/challenge",
+            "/denied",
+            "/gone",
+            "/login",
+            "/missing",
+            "/rate"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_feed_sample_is_bounded_and_never_verifies_a_claim_about_a_linked_document() {
+    let (mut server, hits) = site().await;
+    server.tool_router = McpServer::profile_router("research").unwrap();
+    let state = server.clone();
+    let client = connect(server).await;
+    let out = call(&client, "verify_claim", feed_query(&["many", "missing"])).await;
+    assert_eq!(out["comparison"]["feed"]["status"], "partial");
+    assert_eq!(out["comparison"]["feed"]["has_more"], true);
+    assert_eq!(out["timeline"].as_array().unwrap().len(), 10);
+    assert_eq!(out["verification"]["exact_mentions"], json!([]));
+    assert!(!out.to_string().contains("canary"));
+    for row in out["timeline"].as_array().unwrap() {
+        assert_eq!(row["snippet"], "");
+        assert_eq!(row["evidence"], "feed_metadata");
+        assert!(!state.was_returned(row["url"].as_str().unwrap()));
+    }
+    let mut args = feed_query(&["feed"]);
+    args["query"] = json!("Rust https://other.example/not-a-target");
+    let out = call(&client, "get_timeline", args).await;
+    assert_eq!(out["timeline"], json!([]));
+    let out = call(&client, "get_trends", feed_query(&["feed"])).await;
+    assert_eq!(out["timeline"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        hits.lock()
+            .unwrap()
+            .iter()
+            .filter(|u| u.as_str() != "/robots.txt")
+            .count(),
+        4
+    );
 }
