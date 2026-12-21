@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 import time
@@ -21,7 +22,7 @@ from compare_sdk_trial import client, job
 from test_sdk_completion import Worker, HOST, HOOK
 from test_sdk_lifecycle import wait
 from test_trial_sessions import run as session_checks
-from retirement import LINE
+from retirement_trial import exercise_roles, role_settings, verify_operations
 
 
 def endpoint():
@@ -61,7 +62,6 @@ def rehearsal(args, root, stack):
     main, entry = endpoint(), endpoint()
     while main.port == entry.port:
         entry = endpoint()
-    (root/'cred').write_text(compat)
     stage = root/'stage'
     stage.write_text('legacy')
     out = stack.enter_context((root/'operations').open('wb'))
@@ -136,15 +136,41 @@ tools=["search","read_page","browser_create","interact","browser_close"]
         return p
 
     binary = args.binary.resolve()
-    server_args = [binary, 'serve', '--profile', 'clean', '--config', settings,
-                   '--bind', '127.0.0.1', '--port', str(main.port)]
+    server_args = [binary, 'serve', '--profile', 'clean', '--bind', '127.0.0.1',
+                   '--port', str(main.port), '--config']
     gateway_args = [args.edge.resolve(), '-listen', entry.netloc,
                     '-legacy', 'http://127.0.0.1:' + str(old.server_port),
                     '-xyz', main.geturl(), '-token-file', root/'cred', '-stage-file', stage]
-    primary = launch(server_args, main, env)
+    (root/'cred').touch(mode=0o600)
+    result = {}
+    if not args.public:
+        role_config = root/'roles.toml'
+        roles = role_settings(role_config, entry.netloc, args.index)
+        (root/'cred').write_text(roles['compat']['token'])
+        primary = launch([*server_args, role_config], main, dict(env, XYZ_ALLOW_FETCH='1'))
+        with (root/'role-operations').open('wb') as log:
+            gateway = launch([*gateway_args, '-disable-legacy'], entry, {}, log)
+            checks = exercise_roles(entry.port, roles)
+            stop(gateway)
+        stop(primary)
+        n = len(roles)
+        expected_roles = Counter({('xyzsearch', 'mcp', 200, 'native'): 4*n,
+                                  ('xyzsearch', 'mcp', 202, 'native'): 2*n,
+                                  ('xyzsearch', 'mcp', 401, 'native'): n*(n-1),
+                                  ('none', 'mcp', 403, 'blocked'): n})
+        seen = verify_operations((root/'role-operations').read_text().splitlines(), expected_roles)
+        assert Legacy.attempts == Legacy.submissions == 0
+        result['role_rehearsal'] = dict(checks, successful_mcp=seen['mcp'],
+                                        legacy_attempts=Legacy.attempts, legacy_posts=Legacy.submissions)
+
+    (root/'cred').write_text(compat)
+    primary = launch([*server_args, settings], main, env)
     gateway = launch(gateway_args, entry, {}, out)
 
-    def post(path, body, status=200, backend='xyzsearch', token='fc-trial', extra=None):
+    expected = Counter()
+
+    def post(path, body, status=200, backend='xyzsearch', token='fc-trial', extra=None,
+             reason='translated'):
         conn = HTTPConnection(entry.hostname, entry.port, timeout=40)
         try:
             # Reproduce the headers supplied by Serve inside a disposable loopback listener.
@@ -156,17 +182,19 @@ tools=["search","read_page","browser_create","interact","browser_close"]
             data = r.read()
             if r.status != status or r.getheader('X-XYZSearch-Backend') != backend:
                 raise RuntimeError((path, r.status, status, backend))
+            action = 'scrape_v1' if path == '/v1/scrape' else path.rsplit('/', 1)[1]
+            expected[backend or 'none', action, status, reason] += 1
             return json.loads(data) if status == 200 else None
         finally:
             conn.close()
 
     query = dict(query='Python tutorial', limit=2)
-    assert post('/v2/search', query, backend='firecrawl')['success']
+    assert post('/v2/search', query, backend='firecrawl', reason='rollout_stage')['success']
     stage.write_text('live')
     assert len(post('/v2/search', query)['data']['web']) == 2
     started = time.monotonic()
     stage.write_text('legacy')
-    assert post('/v2/search', query, backend='firecrawl')['success']
+    assert post('/v2/search', query, backend='firecrawl', reason='rollout_stage')['success']
     rollback_ms = round(1000*(time.monotonic()-started), 3)
     assert rollback_ms <= 300000
     stage.write_text('live')
@@ -177,10 +205,10 @@ tools=["search","read_page","browser_create","interact","browser_close"]
     # even a connect() without a request body.
     gateway = launch([*gateway_args, '-disable-legacy'], entry, {}, out)
     assert len(post('/v2/search', query)['data']['web']) == 2
-    assert len(post('/v2/search', dict(query, mode='local'), token=operator)['data']['web']) == 2
-    post('/v2/search', dict(query, unsupported=True), 422, None)
-    post('/v2/crawl', {'url': EXAMPLE}, 409, None)
-    post('/v2/search', query, 508, None, extra={'X-XYZSearch-Firecrawl':'1'})
+    assert len(post('/v2/search', dict(query, mode='local'), token=operator, reason='native')['data']['web']) == 2
+    post('/v2/search', dict(query, unsupported=True), 422, None, reason='unknown_field')
+    post('/v2/crawl', {'url': EXAMPLE}, 409, None, reason='legacy_only')
+    post('/v2/search', query, 508, None, reason='cycle', extra={'X-XYZSearch-Firecrawl':'1'})
     post('/v2/scrape', {'url':'http://127.0.0.1/'}, 422)
     if args.public:
         scrape = dict(url=EXAMPLE, formats=['markdown'])
@@ -199,7 +227,7 @@ tools=["search","read_page","browser_create","interact","browser_close"]
             assert wait(sdk.get_batch_scrape_status, batch.id).completed == 1
         schema = dict(type='object', properties={'title':{'type':'string'}}, required=['title'])
         data = post('/v2/extract', dict(urls=[EXAMPLE], prompt='Read the title', schema=schema,
-                                       webhook=HOOK), token=operator)
+                                       webhook=HOOK), token=operator, reason='native')
         assert data['data'] == {'title': worker.title} and data['notificationDelivered']
         with patch.dict(os.environ, XYZ_MCP_TOKEN=operator, XYZ_READER=observer, XYZ_BASE=entry.geturl()):
             session_checks(named=True, webhook=HOOK)
@@ -208,27 +236,20 @@ tools=["search","read_page","browser_create","interact","browser_close"]
             'agent.completed', 'batch_scrape.completed', 'crawl.completed', 'extract.completed']
         assert worker.sessions == 0
     stop(primary)
-    post('/v2/search', query, 503, None)
+    post('/v2/search', query, 503, None, reason='not_ready')
     post('/v2/search', {**query, 'mode':'local'}, 502)
     started = time.monotonic()
-    launch(server_args, main, env)
+    launch([*server_args, settings], main, env)
     assert len(post('/v2/search', query)['data']['web']) == 2
     restore_ms = round(1000*(time.monotonic()-started), 3)
     stop(gateway)
     assert restore_ms <= 300000 and Legacy.attempts == 2 and Legacy.submissions == 2 and not Legacy.leaks
-    seen = Counter()
-    for line in (root/'operations').read_text().splitlines():
-        match = LINE.fullmatch(line)
-        if not match:
-            raise RuntimeError('unexpected gateway log format')
-        backend, action, status, _, _ = match.groups()
-        if backend == 'xyzsearch' and status.startswith('2'):
-            seen[action] += 1
+    seen = verify_operations((root/'operations').read_text().splitlines(), expected, public=args.public)
     assert seen['search'] == 5
     if args.public:
         assert seen['crawl'] == seen['batch'] == 2
         assert seen['agent'] == seen['extract'] == 1 and seen['mcp'] >= 5
-    return dict(public=args.public, legacy_trial_posts=Legacy.submissions,
+    return dict(result, public=args.public, legacy_trial_posts=Legacy.submissions,
                 isolation_attempts=Legacy.attempts-2, credential_leaks=Legacy.leaks,
                 rollback_ms=rollback_ms, restore_ms=restore_ms, successful_routes=dict(seen))
 

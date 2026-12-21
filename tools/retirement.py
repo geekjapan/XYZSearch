@@ -77,16 +77,7 @@ def load_json(text):
     return json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant)
 
 
-def parse(line, now):
-    if len(line) > 65536:
-        raise ValueError
-    record = load_json(line)
-    message = record['MESSAGE']
-    if not isinstance(message, str):
-        raise ValueError
-    if 'backend=' not in message and record.get('_COMM') == 'systemd':
-        # Startup/shutdown messages are not requests.
-        return None
+def parse_operation(message, *, historical=False):
     match = LINE.fullmatch(message)
     if not match:
         raise ValueError
@@ -100,13 +91,29 @@ def parse(line, now):
     status = int(status)
     if backend == 'none' and reason is not None and status not in DENIAL_STATUSES[reason]:
         raise ValueError
+    if not historical and (op == 'other' or reason in (None, 'invalid')):
+        raise ValueError
+    return backend, op, status, int(ms), reason or "unknown"
+
+
+def parse(line, now):
+    if len(line) > 65536:
+        raise ValueError
+    record = load_json(line)
+    message = record['MESSAGE']
+    if not isinstance(message, str):
+        raise ValueError
+    if 'backend=' not in message and record.get('_COMM') == 'systemd':
+        # Startup/shutdown messages are not requests.
+        return None
+    operation = parse_operation(message, historical=True)
     raw = record['__REALTIME_TIMESTAMP']
     if not isinstance(raw, str) or not re.fullmatch(r'[0-9]{15,17}', raw):
         raise ValueError
     stamp = int(raw) // 1000000
     if not 946684800 <= stamp <= now:
         raise ValueError
-    return stamp, backend, op, status, int(ms), reason or "unknown"
+    return stamp, *operation
 
 
 def observation(first, last_legacy, last_conflict, cycle, *, reliable):

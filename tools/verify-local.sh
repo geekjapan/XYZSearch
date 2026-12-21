@@ -34,6 +34,7 @@ if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
     python3 "tools/test_${source}_archives.py"
   done
   python3 -m unittest discover -s tools -p 'test_scale*.py'
+  python3 tools/test_exercise_retirement.py
   cargo test --locked --example revisit
   if python3 -c 'import numpy, usearch.index' 2>/dev/null; then
     python3 tools/test_local_vectors.py
