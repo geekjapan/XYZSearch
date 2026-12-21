@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { constants as fileFlags, open as openFile } from 'node:fs/promises';
 import type { LookupFunction } from 'node:net';
 import { readLayout } from './visibility.cjs';
-import { AccessibleControls, TargetChanged, accessPrompt, sessionHTML, validAccessibility, validTarget } from './accessibility.cjs';
+import { AccessibleControls, SessionInputs, TargetChanged, accessPrompt, sessionHTML, validAccessibility, validTarget } from './accessibility.cjs';
 
 if (ALLOW_LOCAL_WEBHOOKS || PROXY_SERVER) {
   throw new Error('The browser worker requires direct, public-only network access');
@@ -30,6 +30,7 @@ type Session = {
   initialStatus: number;
   checkAccess: () => void;
   accessibility?: AccessibleControls;
+  inputs: SessionInputs;
   cdp: import('playwright').CDPSession;
   readonly robotsHeaders: Promise<string[] | undefined>;
   readonly reloadStatus?: Promise<number | undefined>;
@@ -47,6 +48,7 @@ async function dispose(id: string) {
   session.state = 'closed';
   clearTimeout(session.expire);
   session.accessibility?.clear();
+  session.inputs.clear();
   await session.page.context().close().catch(() => {});
   pageSemaphore.release();
 }
@@ -250,7 +252,7 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     const id = randomBytes(16).toString('hex');
     const contentType = response.headers()['content-type'];
     const session: Session = {
-      owner, page, cdp, checkAccess, initialStatus: response.status(), security: securityState, state: 'idle',
+      owner, page, cdp, checkAccess, inputs: new SessionInputs(), initialStatus: response.status(), security: securityState, state: 'idle',
       get robotsHeaders() { return robotsHeaders; },
       get reloadStatus() { return reloadStatus; },
       initialDocument: { url: response.url(), contentType: contentType && Buffer.byteLength(contentType) <= 512 ? contentType : undefined },
@@ -285,9 +287,9 @@ async function snapshot(session: Session, persistent: boolean, options: unknown)
   const html = await page.content();
   if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
   const snapshot = await page.evaluate(readLayout, { limit: 2000000, html });
-  const safe = persistent ? await sessionHTML(page) : { html, title: await page.title() };
+  const safe = persistent ? await sessionHTML(page, session.inputs) : { html, title: await page.title() };
   const accessibility = options === undefined ? undefined :
-    await (session.accessibility ??= new AccessibleControls(page, session.cdp)).take(options);
+    await (session.accessibility ??= new AccessibleControls(page, session.cdp, session.inputs)).take(options);
   session.checkAccess();
   if (security.blockedNavigationRequestUrl || session.robotsHeaders !== robotsHeaders || session.reloadStatus !== reloadStatus ||
       page.url() !== url || session.state === 'closed') {
@@ -375,7 +377,10 @@ async function execute(session: Session, actions: BrowserAction[], autoSnapshot:
       try {
         await checkPrompt(session);
         if (action.type === 'click') await handle.click();
-        else if (action.type === 'write') await handle.fill(action.text);
+        else if (action.type === 'write') {
+          if (persistent) await session.inputs.beforeWrite(handle, action.text);
+          await handle.fill(action.text);
+        }
         else await handle.press(action.key);
       } finally {
         await handle.dispose().catch(() => {});
@@ -384,7 +389,12 @@ async function execute(session: Session, actions: BrowserAction[], autoSnapshot:
     }
     switch (action.type) {
       case 'click': await target(action.selector).click(); break;
-      case 'write': await target(action.selector).fill(action.text); break;
+      case 'write': {
+        const editor = target(action.selector);
+        if (persistent) await session.inputs.beforeWrite(editor, action.text);
+        await editor.fill(action.text);
+        break;
+      }
       case 'press':
         if (action.selector) await target(action.selector).press(action.key);
         else await page.keyboard.press(action.key);

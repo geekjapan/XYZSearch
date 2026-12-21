@@ -55,12 +55,15 @@ def product(node):
     return 0
 
 
+def field_role(node):
+    return token(next((k + "=" + node.get(k) for k in ("itemprop", "data-field", "data-role")
+                       if node.get(k)), ""))
+
+
 def shape(node, value):
     classes = " ".join(sorted(node.get("class", "").split()))
-    role = next((k + "=" + node.get(k) for k in ("itemprop", "data-field", "data-role")
-                 if node.get(k)), "")
     return Shape(tag(node), tag(node.getparent()), tag(node.getprevious()), tag(node.getnext()),
-                 token(classes), token(role), token(" ".join(c.tag for c in node)),
+                 token(classes), field_role(node), token(" ".join(c.tag for c in node)),
                  product(node), value_kind(value))
 
 

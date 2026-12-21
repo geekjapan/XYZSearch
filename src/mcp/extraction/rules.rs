@@ -89,9 +89,7 @@ impl Rule {
             .ok_or("Invalid rule origin")?
             .origin()
             .ascii_serialization();
-        let root =
-            PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap_or_else(|| ".xyz-jobs".into()))
-                .join("row-rules");
+        let root = rules_root();
         let key = Sha256::digest(
             json!([owner, origin, self.id, self.version])
                 .to_string()
@@ -139,19 +137,24 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-impl Store {
-    fn lock(&self) -> Result<File, String> {
-        let root = self.file.parent().ok_or(IO_ERROR)?;
-        let lock = File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join(".lock"))
-            .map_err(|_| IO_ERROR)?;
-        lock.lock().map_err(|_| IO_ERROR)?;
-        Ok(lock)
-    }
+fn rules_root() -> PathBuf {
+    PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap_or_else(|| ".xyz-jobs".into()))
+        .join("row-rules")
+}
 
+fn lock(file: &Path) -> Result<File, String> {
+    let root = file.parent().ok_or(IO_ERROR)?;
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(".lock"))
+        .map_err(|_| IO_ERROR)?;
+    lock.lock().map_err(|_| IO_ERROR)?;
+    Ok(lock)
+}
+
+impl Store {
     fn valid_rows(&self, rows: &[RowShape]) -> bool {
         (1..=50).contains(&rows.len())
             && rows.iter().all(|r| r.fields.len() == self.fields)
@@ -176,7 +179,7 @@ impl Store {
         }
         let root = self.file.parent().ok_or(IO_ERROR)?;
         fs::create_dir_all(root).map_err(|_| IO_ERROR)?;
-        let _guard = self.lock()?;
+        let _guard = lock(&self.file)?;
         if let Some(existing) = read(&self.file)?
             && existing.expires_at_ms > now()
         {
@@ -205,31 +208,74 @@ impl Store {
     }
 
     pub async fn save(self, rows: Vec<RowShape>, ttl: Duration) -> Result<i64, String> {
-        let store = self.clone();
-        let expiry = off_thread(move || store.write(rows, ttl)).await?;
-        // An apply after restart also checks the persisted deadline. A timer for
-        // a deleted rule must never remove a replacement with a later expiry.
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis((expiry - now()).max(0) as u64)).await;
-            let _ = off_thread(move || self.erase(true)).await;
-        });
-        Ok(expiry)
+        off_thread(move || self.write(rows, ttl)).await
     }
 
     pub fn erase(&self, expired_only: bool) -> Result<(), String> {
-        if !self.file.try_exists().map_err(|_| IO_ERROR)? {
-            return Ok(());
+        erase_record(&self.file, expired_only)
+    }
+}
+
+fn erase_record(file: &Path, expired_only: bool) -> Result<(), String> {
+    if !file.try_exists().map_err(|_| IO_ERROR)? {
+        return Ok(());
+    }
+    let _guard = lock(file)?;
+    if expired_only && read(file)?.is_none_or(|record| record.expires_at_ms > now()) {
+        return Ok(());
+    }
+    match fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(IO_ERROR.into()),
+    }
+}
+
+// Sweep the store once per service, including records left over after a
+// restart. Load still checks the deadline synchronously. The locked recheck
+// protects any replacement written after the directory entry was inspected.
+fn reap_expired(root: &Path) -> Result<(), String> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(IO_ERROR.into()),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|_| IO_ERROR)?;
+        if !entry.file_type().is_ok_and(|ty| ty.is_file()) {
+            continue;
         }
-        let _guard = self.lock()?;
-        if expired_only && read(&self.file)?.is_none_or(|record| record.expires_at_ms > now()) {
-            return Ok(());
-        }
-        match fs::remove_file(&self.file) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(IO_ERROR.into()),
+        let path = entry.path();
+        let managed = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .and_then(|s| s.strip_suffix(".json"))
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()));
+        if managed
+            && read(&path)
+                .is_ok_and(|stored| stored.is_some_and(|item| item.expires_at_ms <= now()))
+        {
+            erase_record(&path, true)?;
         }
     }
+    Ok(())
+}
+
+/// Start one bounded maintenance loop for the managed rule directory.
+pub fn schedule_rule_cleanup() {
+    let root = rules_root();
+    if std::env::var("XYZ_ALLOW_INDEX").as_deref() != Ok("1") && !root.is_dir() {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            let directory = root.clone();
+            if off_thread(move || reap_expired(&directory)).await.is_err() {
+                tracing::warn!("could not expire stored row rules");
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -303,6 +349,35 @@ mod tests {
         ] {
             assert!(rule.store("one", url, &args).is_err());
         }
+    }
+
+    #[test]
+    fn sweep_rechecks_expiry_after_restart_without_touching_unmanaged_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let inactive = Store {
+            file: dir.path().join(format!("{}.json", "a".repeat(64))),
+            fields: 1,
+            signature: [0; 32],
+        };
+        let active = Store {
+            file: dir.path().join(format!("{}.json", "b".repeat(64))),
+            ..inactive.clone()
+        };
+        let rows = || {
+            vec![RowShape {
+                id: 42,
+                tag: 21,
+                fields: vec![Some([1; 9])],
+            }]
+        };
+        inactive.write(rows(), Duration::ZERO).unwrap();
+        active.write(rows(), Duration::from_secs(30)).unwrap();
+        let other = dir.path().join("other.json");
+        fs::copy(&inactive.file, &other).unwrap();
+        reap_expired(dir.path()).unwrap();
+        assert!(!inactive.file.exists());
+        assert!(active.load().is_ok());
+        assert!(other.exists());
     }
 
     #[test]

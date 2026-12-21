@@ -76,7 +76,7 @@ def extract(html, syntax, selector, fields, schema, generate=False, attributes=N
         specs.append({"name": name, "selector": expression, "type": "text"})
 
     rows = []
-    remaining = 120_000
+    remaining = row_selectors.RESPONSE_LIMIT
     for position, element in enumerate(elements[:50], 1):
         # A separate fragment keeps missing rows aligned with their source position.
         parser = strategy({"baseSelector": element.tag if syntax == "css" else ".",
@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(413)
         except Exception:
             return self.send_error(400, "Invalid extraction input")
-        if len(body) > 120_000:
+        if len(body) > row_selectors.RESPONSE_LIMIT:
             return self.send_error(413)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

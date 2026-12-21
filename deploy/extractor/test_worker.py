@@ -171,6 +171,37 @@ class Extraction(unittest.TestCase):
         self.assertIsNone(row["values"]["price"])
         self.assertEqual(row["decisions"]["price"], "identity_mismatch")
 
+    def test_adaptive_extraction_bounds_values_before_accumulating_fields(self):
+        from unittest.mock import patch
+        import row_selectors
+        from worker import extract
+        markup = "<article><p>" + "本" * 40001 + "</p></article>"
+        for mode in ({"capture": True}, {"generate": True}):
+            with patch.object(row_selectors, "value_of", wraps=row_selectors.value_of) as read:
+                with self.assertRaises(OverflowError):
+                    extract(markup, "css", "article", {"a": "p", "b": "p"}, {}, **mode)
+                self.assertEqual(read.call_count, 1)
+
+    def test_exact_match_rejects_a_conflicting_explicit_role(self):
+        for syntax, selector, field in [("css", "article", ".cost"),
+                                        ("xpath", "//article", ".//b[@class='cost']")]:
+            args = dict(syntax=syntax, selector=selector, fields={"price": field},
+                        schema={"type": "object", "properties": {"price": {"type": "string"}}})
+            for attr in ["itemprop", "data-field", "data-role"]:
+                source = f"<article data-sku='A'><b class='cost' {attr}='price'>¥10</b></article>"
+                model = self.extract(**args, html=source, capture=True)["model"]
+                modified = source.replace("price", "shippingRate").replace("¥10", "¥25").replace(
+                    "</article>", f"<b {attr}='price'>¥100</b></article>")
+                wrong = self.extract(**args, html=modified, model=model, generate=True)["rows"][0]
+                self.assertIsNone(wrong["values"]["price"])
+                self.assertFalse(wrong["valid"])
+                self.assertEqual(wrong["decisions"]["price"], "role_mismatch")
+                self.assertNotIn("price", wrong["selectors"]["fields"])
+                unchanged = source.replace(f" {attr}='price'", "").replace("¥10", "¥12")
+                row = self.extract(**args, html=unchanged, model=model)["rows"][0]
+                self.assertEqual(row["values"]["price"], "¥12")
+                self.assertEqual(row["decisions"]["price"], "exact")
+
     def test_only_a_missing_row_selector_can_relocate_a_row(self):
         args = dict(syntax="css", selector="article.card", fields={"price": ".cost"}, schema={})
         def card(sku, cls, amount):

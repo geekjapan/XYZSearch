@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
 mod rules;
+pub use rules::schedule_rule_cleanup;
 use rules::{Action, Rule};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
