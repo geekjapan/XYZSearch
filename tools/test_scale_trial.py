@@ -25,6 +25,8 @@ class Trial(unittest.TestCase):
     def test_metrics_must_not_mask_a_failed_release(self):
         summary = {'p95_ms': 20.0}
         thresholds(100000, summary, {'stable': True, 'regressions': []})
+        with self.assertRaises(ValueError):
+            thresholds(100000, summarize([20.0004]), {'stable': True, 'regressions': []})
         for data in ({'stable': False, 'regressions': []}, {'stable': True, 'regressions': ['ja:at_5']}):
             with self.assertRaises(ValueError):
                 thresholds(30000, summary, data)
@@ -87,15 +89,17 @@ class Trial(unittest.TestCase):
             for name in ('gate90.json', 'extended618.json', 'inventory.json'):
                 (pending / name).write_text('{}')
             with self.assertRaisesRegex(ValueError, 'incomplete'):
-                require_completion(pending)
+                require_completion(pending, 'a' * 64)
             self.assertFalse((work / 'candidate').exists())
-            complete(work)
+            complete(work, 'a' * 64)
             candidate = work / 'candidate'
-            require_completion(candidate)
+            require_completion(candidate, 'a' * 64)
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                require_completion(candidate, 'b' * 64)
             self.assertFalse(pending.exists())
             (candidate / 'gate90.json').write_text('{"passed":false}')
             with self.assertRaisesRegex(ValueError, 'changed'):
-                require_completion(candidate)
+                require_completion(candidate, 'a' * 64)
 
     def test_linux_memory_is_read_from_the_owned_child(self):
         with TemporaryDirectory() as directory:

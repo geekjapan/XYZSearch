@@ -104,6 +104,20 @@ class PythonDocs(unittest.TestCase):
              'https://docs.python.org/ja/3/tutorial/index.html',
              'https://docs.python.org/ja/3/glossary.html'])
 
+    def test_snippet_restrictions_apply_to_the_page_or_marked_subtree(self):
+        for name, rule in [('none', 'none,foo'), ('hidden', 'NoSnippet'), ('zero', 'max-snippet:0'),
+                           ('limit', 'max-snippet: 15'), ('archive', 'noarchive')]:
+            self.en[f'library/{name}.html'] = page('en', name, meta=f'<meta name=robots content="{rule}">')
+        self.en['library/agent.html'] = page(
+            'en', 'restricted', meta='<meta name="XYZSearch" content="nosnippet"><meta name=robots content="all">')
+        self.en[TUTORIAL] = page('en', 'Read <div data-nosnippet><b>restricted</b></div>this',
+                                 meta='<meta name="anotherbot" content="nosnippet">')
+        self.ja['library/secret.html'] = page('ja', '抜粋不可', tag='main data-nosnippet')
+        result = self.convert()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([json.loads(line)['body'] for line in self.output.read_text().splitlines()],
+                         ['Read this', 'Python を学ぶ'])
+
     def test_unsafe_zip_paths_are_rejected(self):
         for name in ('../library/x.html', 'library/../../x.html', 'library/%2e%2e/x.html',
                      'library/..\\x.html', '/library/x.html', 'library/x#y.html'):

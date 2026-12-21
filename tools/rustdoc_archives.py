@@ -15,8 +15,10 @@ import zipfile
 
 if __package__:
     from .archive_policy import MAX_BYTES, Robots
+    from .manual_archives import restricted_meta
 else:
     from archive_policy import MAX_BYTES, Robots
+    from manual_archives import restricted_meta
 
 PINS = Path(__file__).resolve().parents[1] / 'docs/rustdoc-sources.json'
 MIN_CHARS = 160
@@ -125,14 +127,14 @@ class Rustdoc(HTMLParser):
 
     def read(self, raw, filename):
         head, header_end, body = raw.partition(b'</head>')
-        _, start, main = body.partition(b'<main>')
+        before, start, main = body.partition(b'<main>')
         if not header_end or not start or b'<meta' in body.lower():
             return
         for section in self.SECTION.finditer(main):
             if section[1] not in self.KEEP or filename.startswith(('index.', 'type.')):
                 main = main[:section.start()]
                 break
-        self.feed((head + header_end + main).decode('utf-8'))
+        self.feed((head + header_end + before + start + main).decode('utf-8'))
         self.close()
 
     def metadata(self, fields):
@@ -142,13 +144,13 @@ class Rustdoc(HTMLParser):
         elif meta.get('name') == 'rustdoc-vars':
             self.library = fields.get('data-current-crate')
             self.root_path = fields.get('data-root-path')
-        if (meta.get('http-equiv') == 'refresh'
-                or meta.get('name') in {'robots', 'xyzsearch'} and re.search(
-                    r'\b(noindex|none|nosnippet|max-snippet|noarchive)\b', meta.get('content', ''))):
+        if restricted_meta(fields):
             self.restricted = True
 
     def handle_starttag(self, tag, attrs):
         fields = dict(attrs)
+        if not self.main and 'data-nosnippet' in fields:
+            self.restricted = True
         if tag == 'html':
             self.language = fields.get('lang')
         elif tag == 'section' and fields.get('id') == 'main-content':

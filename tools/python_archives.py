@@ -15,12 +15,31 @@ from time import sleep as pause, time
 
 if __package__:
     from .archive_policy import MAX_BYTES, Robots
+    from .manual_archives import INDEX_RESTRICTION, PRODUCT
 else:
     from archive_policy import MAX_BYTES, Robots
+    from manual_archives import INDEX_RESTRICTION, PRODUCT
 
 HOST = 'docs.python.org'
-AGENT = 'XYZSearch/1.0'
+AGENT = f'{PRODUCT}/1.0'
 MAX_ARCHIVE = 80 * 1024 * 1024
+
+
+def restricted_header(value):
+    """Match the agent scope of one X-Robots-Tag field as in src/crawl.rs."""
+    applies = True
+    for part in re.split('[,;]', value.lower()):
+        part = part.strip()
+        name, colon, rest = part.partition(':')
+        if colon and name and not re.search(r'\s', name):
+            if name in ('max-image-preview', 'max-video-preview', 'unavailable_after'):
+                continue
+            if name != 'max-snippet' and rest:
+                applies = name in ('*', PRODUCT.lower())
+                part = rest
+        if applies and INDEX_RESTRICTION.search(part):
+            return True
+    return False
 
 
 def request(path, headers):
@@ -38,9 +57,10 @@ def request(path, headers):
                 fields = {key.lower(): response.headers.get(key) for key in response.headers}
                 if response.status in (429, 503):
                     return response.status, fields, b''
-                blocked = [value for key in ('X-Robots-Tag', 'Cache-Control')
-                           for value in response.headers.get_all(key, [])]
-                if any(re.search(r'\b(noindex|none|no-store)\b', value, re.I) for value in blocked):
+                rules = response.headers.get_all('X-Robots-Tag', [])
+                cache = response.headers.get_all('Cache-Control', [])
+                if (any(restricted_header(value) for value in rules)
+                        or any(re.search(r'\b(noindex|none|no-store)\b', value, re.I) for value in cache)):
                     raise ValueError('origin forbids indexing or storage')
                 if response.status != 200:
                     return response.status, fields, b''
@@ -126,7 +146,7 @@ def fetch_pair(cache, series):
         status, _, body = checked_request(cache, '/robots.txt', {})
         delay = 1
         if status != 404:
-            rules = Robots(body.decode('utf-8'), AGENT.split('/')[0])
+            rules = Robots(body.decode('utf-8'), PRODUCT)
             if not all(rules.allowed(path) for path in paths.values()):
                 raise ValueError('archive path disallowed or robots.txt unverified')
             delay = max(delay, rules.delay)

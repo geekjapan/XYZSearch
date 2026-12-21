@@ -14,10 +14,10 @@ import zlib
 
 if __package__:
     from .archive_policy import Robots
-    from .manual_archives import digest, line, prose
+    from .manual_archives import digest, hidden, line, prose
 else:
     from archive_policy import Robots
-    from manual_archives import digest, line, prose
+    from manual_archives import digest, hidden, line, prose
 
 
 PINS = Path(__file__).resolve().parents[1] / 'docs/system-sources.json'
@@ -211,7 +211,7 @@ def man_urls(inputs, pin):
         raise ValueError('unmatched man-pages release')
     section = index.partition(f'<a id="{project}"></a>')[2]
     block, end, _ = section.partition('</pre>')
-    if not end or re.search(r'(?i)\bnoindex\b|\bnofollow\b', index.partition('</head>')[0]):
+    if not end or hidden(index, follow_links=True):
         raise ValueError('unconfirmed manual index')
     urls = {MAN + match for match in re.findall(r'<a href="(man[1-9]/[\w@.+:-]+\.html)">', block)}
     if not urls:

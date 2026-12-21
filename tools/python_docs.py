@@ -9,6 +9,11 @@ import sys
 from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile, ZipFile
 
+if __package__:
+    from .manual_archives import restricted_meta
+else:
+    from manual_archives import restricted_meta
+
 BASE = {'en': 'https://docs.python.org/3/', 'ja': 'https://docs.python.org/ja/3/'}
 MAX_HTML_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
@@ -35,15 +40,10 @@ class Article(HTMLParser):
         parent, target = self.stack[-1]
         if tag == 'html':
             self.lang = attrs.get('lang')
-        if tag == 'meta':
-            if (attrs.get('http-equiv') or '').lower() == 'refresh':
-                self.exclude = True
-            if (attrs.get('name') or '').lower() == 'robots':
-                rules = (attrs.get('content') or '').lower()
-                if re.search(r'\b(noindex|none)\b', rules):
-                    self.exclude = True
+        if tag == 'meta' and restricted_meta(attrs):
+            self.exclude = True
         if (target == 'hidden' or tag in IGNORE or role in ('navigation', 'menu')
-                or 'hidden' in attrs or attrs.get('aria-hidden') == 'true'
+                or 'hidden' in attrs or 'data-nosnippet' in attrs or attrs.get('aria-hidden') == 'true'
                 or HIDDEN.search(attrs.get('style') or '')):
             target = 'hidden'
         elif tag == 'title' and parent == 'head':

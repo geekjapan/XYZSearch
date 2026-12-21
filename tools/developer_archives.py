@@ -17,10 +17,10 @@ import zlib
 
 if __package__:
     from .archive_policy import Robots
-    from .manual_archives import digest, line, prose
+    from .manual_archives import digest, hidden, line, prose
 else:
     from archive_policy import Robots
-    from manual_archives import digest, line, prose
+    from manual_archives import digest, hidden, line, prose
 
 
 PINS = Path(__file__).resolve().parents[1] / 'docs/developer-sources.json'
@@ -131,10 +131,6 @@ def inventory(path):
         raise ValueError('Truncated or oversized Sphinx inventory')
     return {stem: (suffix, title) for stem, suffix, title in re.findall(
         r'(?m)^(\S+) std:doc -?\d+ (\S+) (.+)$', contents.decode())}
-
-
-def hidden(page):
-    return re.search(r'''(?i)<meta\s[^>]*\b(?:noindex|refresh|content=["']none["'])''', page)
 
 
 def sphinx(root, source, counts):
@@ -264,7 +260,7 @@ def guides(root, source, counts):
         pattern = r'content/(manuals|reference)/.+\.md'
     else:
         page = (root / source['catalog']).read_text()
-        if hidden(page):
+        if hidden(page, follow_links=True):
             raise ValueError('Hidden contents page')
         published = set(re.findall(r'href="/((?:docs?|ref)/[^"?#]+)"', page))
         if reader == 'go':

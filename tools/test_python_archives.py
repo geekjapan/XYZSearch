@@ -1,4 +1,5 @@
 """Exercise HTTP validators, robots, cache integrity and holdoff without networking."""
+from email.message import Message
 import tempfile
 from pathlib import Path
 import unittest
@@ -8,6 +9,39 @@ if __package__:
     from . import python_archives as docs
 else:
     import python_archives as docs
+
+
+class ResponsePolicy(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(docs.socket, 'getaddrinfo', return_value=[(0, 0, 0, '', ('1.1.1.1', 443))]))
+        self.enterContext(patch.object(docs.socket, 'create_connection'))
+        self.enterContext(patch.object(docs.ssl, 'create_default_context'))
+        client = self.enterContext(patch.object(docs, 'HTTPSConnection')).return_value
+        self.response = client.getresponse.return_value.__enter__.return_value
+        self.response.read.return_value = b'archive'
+
+    def request(self, *tags, status=200, cache='public'):
+        self.response.status = status
+        self.response.headers = Message()
+        for tag in tags:
+            self.response.headers['X-Robots-Tag'] = tag
+        self.response.headers['Cache-Control'] = cache
+        return docs.request('/archives/docs.zip', {})
+
+    def test_restricted_archive_is_never_read_or_reused(self):
+        for tags in [('nosnippet',), ('no-store',), ('other: index', 'max-snippet: 0'),
+                     ('other: all; XYZSearch: MAX-SNIPPET:15',), ('noindex:',),
+                     ('*: none,foo',), ('max-image-preview:large, noindex',), ('XYZSearch: noarchive',)]:
+            for status in (200, 304):
+                with self.subTest(tags=tags, status=status), self.assertRaises(ValueError):
+                    self.request(*tags, status=status)
+        with self.assertRaises(ValueError):
+            self.request('other: nosnippet', cache='private, no-store')
+        self.response.read.assert_not_called()
+
+    def test_foreign_agent_scope_ends_at_another_agent_or_a_new_header(self):
+        self.assertEqual(self.request('other: noindex, nosnippet, max-snippet:4', 'XYZSearch: nofollow')[2], b'archive')
+        self.assertEqual(self.request('other: none; xyzsearch: index,follow')[2], b'archive')
 
 
 class Archives(unittest.TestCase):
