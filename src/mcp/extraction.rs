@@ -84,8 +84,11 @@ struct Rows {
 
 #[derive(Serialize, JsonSchema)]
 struct RowAnswer {
+    #[serde(skip_serializing_if = "String::is_empty")]
     source_url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     syntax: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     selector: String,
     #[serde(flatten)]
     result: Rows,
@@ -283,6 +286,15 @@ impl McpServer {
         if let Some(rule) = &args.rule {
             rule.validate(self)?;
             if rule.action == Action::Delete {
+                if !args.selector.is_empty()
+                    || !args.syntax.is_empty()
+                    || !args.fields.is_empty()
+                    || !args.attributes.is_empty()
+                    || !args.schema.is_null()
+                    || args.generate
+                {
+                    return Err("Delete takes only url and rule".into());
+                }
                 let store = rule.store(&self.owner, &args.url, &args)?;
                 off_thread(move || store.erase(false)).await?;
                 return Ok(Json(args.answer(String::new(), Rows::default(), None)));
