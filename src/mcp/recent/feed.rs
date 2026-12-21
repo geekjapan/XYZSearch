@@ -3,7 +3,10 @@
 use super::*;
 use crate::content::{SourceKind, source_url};
 use crate::fetch::{AcceptLanguage, ConditionalHeaders, FetchError, PageReader, ServedBody};
-use crate::mcp::media::feed::{self, Listing, Record};
+use crate::mcp::media::{
+    ROW_CAP,
+    feed::{self, Listing, Record},
+};
 use std::cmp::Reverse;
 use url::Url;
 
@@ -15,6 +18,7 @@ pub(super) struct Citation {
     entry_id: Option<String>,
     language: Option<String>,
     published: String,
+    date_basis: &'static str,
     updated: Option<String>,
     scope: &'static str,
     same_origin: bool,
@@ -81,6 +85,7 @@ impl McpServer {
     ) -> (Vec<Item>, Comparison) {
         stats.operation = "feed";
         stats.page_limit = urls.len();
+        stats.result_limit = Some(SEARCH_LIMIT);
         if let Err(reason) = self.feed_access() {
             stats.warning = Some(reason);
             return (Vec::new(), stats);
@@ -117,6 +122,7 @@ impl McpServer {
         }
         let mut items = merge(candidates);
         stats.has_more |= items.len() > SEARCH_LIMIT;
+        stats.omitted_by_limit = Some(items.len().saturating_sub(SEARCH_LIMIT));
         items.truncate(SEARCH_LIMIT);
         (items, stats)
     }
@@ -223,6 +229,10 @@ struct Candidate {
     revision: Option<chrono::DateTime<Utc>>,
 }
 
+fn edition(language: Option<&str>) -> Option<&str> {
+    language?.split('-').next()
+}
+
 fn revision(entry: &Record) -> Option<chrono::DateTime<Utc>> {
     chrono::DateTime::parse_from_rfc3339(&entry.updated)
         .or_else(|_| chrono::DateTime::parse_from_rfc2822(&entry.updated))
@@ -262,7 +272,7 @@ impl Sample {
         directives: crate::crawl::Directives,
     ) -> Self {
         let mut sample = Self {
-            examined: listing.entries.len(),
+            examined: listing.entries.len().min(ROW_CAP),
             deleted: listing.deleted,
             has_more: listing.has_more,
             ..Self::default()
@@ -270,11 +280,12 @@ impl Sample {
         // Opaque IDs are scoped to this feed and this edition. Resolve revisions
         // before filtering so a stale, matching title cannot revive old content.
         let mut latest = BTreeMap::new();
-        for entry in listing.entries {
+        for entry in listing.entries.into_iter().take(ROW_CAP) {
+            let language = edition(entry.language.as_deref()).map(str::to_owned);
             let key = if let Some(id) = &entry.entry_id {
-                (true, id.clone(), entry.language.clone())
+                (true, id.clone(), language)
             } else if let Some(link) = &entry.url {
-                (false, dedup_key(link), entry.language.clone())
+                (false, dedup_key(link), language)
             } else {
                 continue;
             };
@@ -318,6 +329,11 @@ impl Sample {
                 entry_id: entry.entry_id,
                 language: entry.language,
                 published: entry.published,
+                date_basis: if listing.rdf {
+                    "rss_dc_date"
+                } else {
+                    "feed_entry"
+                },
                 updated: updated.map(|_| entry.updated),
                 scope: if content.is_empty() {
                     "metadata"
@@ -358,7 +374,7 @@ fn merge(mut candidates: Vec<Candidate>) -> Vec<Item> {
                 || !citation.same_origin
                 || primary.language.is_none()
                 || citation.language.is_none()
-                || primary.language == citation.language
+                || edition(primary.language.as_deref()) == edition(citation.language.as_deref())
         }) {
             if !item
                 .feed_sources

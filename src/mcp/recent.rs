@@ -193,6 +193,10 @@ struct Comparison {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     feeds: Vec<feed::Coverage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    result_limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    omitted_by_limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     estimated_quota_units: Option<usize>,
@@ -496,9 +500,9 @@ impl McpServer {
                     Youtube => Evidence::ProviderMetadata,
                     Reddit if hit.content.is_empty() => Evidence::ProviderMetadata,
                     Reddit => Evidence::ProviderBody,
+                    _ if social::classify(url).is_some() => Evidence::UrlOnly,
                     Feed if hit.content.is_empty() => Evidence::FeedMetadata,
                     Feed => Evidence::FeedSummary,
-                    _ if social::classify(url).is_some() => Evidence::UrlOnly,
                     _ => Evidence::SearchSnippet,
                 };
                 let key = feed::article_key(&articles, url, &feed_sources);

@@ -129,7 +129,7 @@ pub(super) struct Items {
     note: String,
 }
 
-const ROW_CAP: usize = 1000;
+pub(super) const ROW_CAP: usize = 1000;
 impl Rows {
     fn page(
         &self,
