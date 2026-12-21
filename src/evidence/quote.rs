@@ -10,7 +10,7 @@ use regex::Regex;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use crate::content::visibility::formatting;
+use crate::content::visibility::{formatting, prose_chars};
 use crate::evidence::{
     EvidenceParagraph, MAX_DOCUMENT_CHARS, Sentence, SourceDocument, SourceTimestamps, char_prefix,
     content_terms, split_sentences,
@@ -305,10 +305,9 @@ fn query_terms(query: &str) -> Vec<String> {
 fn normalize_chars(text: &str) -> (String, Vec<usize>) {
     let mut normalized = String::new();
     let mut map = Vec::new();
-    for (index, c) in text.chars().enumerate() {
+    for (index, c) in prose_chars(text) {
         if c.is_whitespace()
             || c.is_control()
-            || formatting(c)
             || matches!(
                 c,
                 '.' | ',' | ';' | ':' | '?' | '!' | '"' | '、' | '。' | '，' | '！' | '？'

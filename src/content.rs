@@ -1524,9 +1524,8 @@ pub(crate) fn main_container(html: &Html) -> Option<ElementRef<'_>> {
         };
         if let Some(text) = node.value().as_text() {
             if let Some(frame) = frames.last_mut() {
-                let count = text
-                    .chars()
-                    .filter(|ch| !ch.is_whitespace() && !visibility::formatting(*ch))
+                let count = visibility::prose_chars(text)
+                    .filter(|(_, ch)| !ch.is_whitespace())
                     .count();
                 frame.text += count;
                 if frame.in_link {
@@ -2991,7 +2990,7 @@ fn resolve_link(base: Option<&url::Url>, value: &str) -> Option<String> {
 /// The document title for the search index, falling back to a readable heading.
 pub fn index_title(html: &Html) -> String {
     let selector = scraper::Selector::parse("h1").expect("static selector");
-    page_title(html)
+    document_title(html)
         .or_else(|| {
             html.select(&selector)
                 .filter(|el| readable(*el))
@@ -3002,8 +3001,12 @@ pub fn index_title(html: &Html) -> String {
 }
 
 /// The page's `<title>`, or its `og:title` when the element is empty.
-/// `head > title` scopes out SVG `<title>` elements in the body.
 pub(crate) fn page_title(html: &Html) -> Option<String> {
+    document_title(html).or_else(|| meta_property(html, "og:title"))
+}
+
+/// `head > title` scopes out SVG `<title>` elements in the body.
+fn document_title(html: &Html) -> Option<String> {
     let title = scraper::Selector::parse("head title").ok()?;
     html.select(&title)
         .filter(|el| visibility::displayed(*el))
@@ -3011,7 +3014,6 @@ pub(crate) fn page_title(html: &Html) -> Option<String> {
             let text = normalise(&visibility::prose(&element.text().collect::<String>()));
             (!text.is_empty()).then_some(text)
         })
-        .or_else(|| meta_property(html, "og:title"))
 }
 
 /// The page's `meta[name=description]`, or `og:description`. The `name`
