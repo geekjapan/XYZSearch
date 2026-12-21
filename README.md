@@ -154,6 +154,7 @@ MCP と `/api/v1/tools/{name}` は、設定したエージェントごとに検�
 管理者は `GET /api/v1/admin/stats` に管理者の Bearer トークンを付けると、`agents` に各エージェント、`shared` に通常の Web と管理者の集計を取得できます。検索回数・エンジンへの要求数とエラー数・キャッシュ統計は起動後の値です。ジョブ数は保存先のチェックポイントを数えます。管理者トークンを設定するまでこの API は無効です。
 
 - [索引・テーマ・ジョブのバックアップと復元](docs/recovery.md)
+- [保存許可のある資料を WARC からオフラインで再解析する管理 CLI](docs/warc.md)
 
 - [ローカル検索結果の再順位付け](docs/ranking.md)
 - [Ollama と Qdrant による意味検索](docs/vectors.md)

@@ -685,11 +685,60 @@ impl LocalIndex {
         )
     }
 
+    /// Rank an isolated set of pages with the same lexical search as the local
+    /// index. No directory, live graph, external lemmatizer or wall-clock
+    /// recency is consulted. A single segment fixes insertion order for ties.
+    pub fn rank_snapshot(query: &str, pages: &[Page<'_>]) -> Result<Vec<Hit>, String> {
+        let index = Index::create_in_ram(build_schema());
+        tokenizer::register(index.tokenizers())?;
+        let fields = Fields::resolve(&index.schema())?;
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .map_err(|e| format!("snapshot reader: {e}"))?;
+        let writer = index
+            .writer_with_num_threads(1, 32_000_000)
+            .map_err(|e| format!("snapshot writer: {e}"))?;
+        let snapshot = Self {
+            generation: None,
+            path: PathBuf::new(),
+            index,
+            graph: crate::ranking::Cache::new(Path::new("")),
+            reader,
+            fields,
+            writer: Some(Mutex::new(Some(writer))),
+            vectors: Mutex::new(None),
+            _operation_lock: None,
+        };
+        for page in pages {
+            snapshot.add_at(page, 0, None)?;
+        }
+        snapshot.commit()?;
+        snapshot.search_lexical(
+            query,
+            &SearchOptions {
+                range: 0..pages.len(),
+                ..Default::default()
+            },
+            false,
+        )
+    }
+
     /// Search with every available restriction and preference.
     pub fn search_with_options(
         &self,
         query: &str,
         options: &SearchOptions<'_>,
+    ) -> Result<Vec<Hit>, String> {
+        self.search_lexical(query, options, true)
+    }
+
+    fn search_lexical(
+        &self,
+        query: &str,
+        options: &SearchOptions<'_>,
+        use_local_signals: bool,
     ) -> Result<Vec<Hit>, String> {
         check_query_size(query)?;
         let range = &options.range;
@@ -729,7 +778,11 @@ impl LocalIndex {
             required_matches(words.len())
         };
         let cjk_query = has_cjk(trimmed);
-        let lemmas = lemma::lookup(&words).unwrap_or_default();
+        let lemmas = if use_local_signals {
+            lemma::lookup(&words).unwrap_or_default()
+        } else {
+            Default::default()
+        };
         let terms = words
             .iter()
             .map(|word| {
@@ -812,7 +865,7 @@ impl LocalIndex {
         let searcher = self.reader.searcher();
         // Always rerank the same prefix before slicing, including across page boundaries.
         const CANDIDATES: usize = 128;
-        let graph = if range.start < CANDIDATES {
+        let graph = if use_local_signals && range.start < CANDIDATES {
             self.graph.load()
         } else {
             None

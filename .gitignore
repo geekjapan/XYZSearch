@@ -25,3 +25,6 @@ bench/content-ollama.json
 /.xyz-jobs/
 settings.private.toml
 /tools/page-renderer/node_modules
+
+# Optional private captures for offline comparison
+xyz-warc-*.warc.gz

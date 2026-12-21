@@ -29,6 +29,12 @@
 //! index, so an external batch scheduler decides when to start the command and
 //! the command decides which sites are due.
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod warc;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -151,6 +157,13 @@ embed (also --embed)     write <index>/vectors.bin from an embeddings endpoint
   --batch-size N          texts per request (default 64)
   --index DIR
 
+warc (Linux x86_64/aarch64, local operator, offline)
+  record DIR --allow-storage ANALYSIS QUERY  read approved UTF-8 JSON from stdin
+  inspect DIR ID                             list sources and checksums
+  replay DIR ID ANALYSIS QUERY               emit changes only
+  delete DIR ID | prune DIR                  erase one or all expired archives
+  ANALYSIS: text-v1 or markdown-v1. See docs/warc.md.
+
 --help                  show this text"
     );
 }
@@ -168,6 +181,11 @@ fn main() {
     // Commands work both as `rustxng-index verify` and as `rustxng-index --verify`.
     let name = command.strip_prefix("--").unwrap_or(&command);
     let result = match name {
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        "warc" => warc::run(&args[1..]),
         "crawl" | "search" | "stats" | "schedule" | "report-schedule" => {
             Options::parse_for(name, &args[1..]).and_then(|options| match name {
                 "crawl" => crawl(&options),

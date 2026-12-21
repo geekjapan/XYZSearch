@@ -86,6 +86,11 @@ encoding_rs = "0.8.35"
 tiniestsegmenter = "0.3.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
+# The offline archive command runs only where it can enforce network isolation.
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+flate2 = "1"
+libc = "0.2"
+
 [features]
 default = []
 # Opt in with --features db-engines.
