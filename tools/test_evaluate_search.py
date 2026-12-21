@@ -87,6 +87,36 @@ class Quality(unittest.TestCase):
             self.assertEqual(summary['hits_at_5'], hits)
         self.assertEqual(report['candidate']['en']['ranks'].count(5), 5)
 
+    def test_mixed_suite_requires_both_manuals_in_a_single_unlocalized_response(self):
+        def answer(body):
+            module = body['query']
+            en = f'https://docs.python.org/3/library/{module}.html'
+            ja = f'https://docs.python.org/ja/3/library/{module}.html'
+            padding = ['https://example.org/other'] * (9 if module == 'asyncio' else 8)
+            return results(en, *padding, ja)
+
+        new = self.server(answer)
+        report = self.evaluate(new, suite='mixed')['candidate']['mixed']
+        self.assertEqual((report['total'], report['success'], report['local']), (10, 10, 10))
+        self.assertEqual(report['hits_at_10'], 9)
+        self.assertEqual(report['ranks'].count(10), 9)
+        self.assertEqual(report['ranks'].count(0), 1)
+        self.assertEqual(report['ja_ranks'].count(10), 9)
+        self.assertEqual(report['en_ranks'], [1] * 10)
+        self.assertEqual(len({body['query'] for _, _, body in new.calls}), 10)
+        self.assertEqual(len(new.calls), 10)
+        for _, _, body in new.calls:
+            self.assertEqual(body, dict(query=body['query'], mode='local', limit=10))
+
+    def test_mixed_suite_can_compare_direct_firecrawl_with_no_credentials(self):
+        new = self.server(lambda body: results())
+        old = self.server(lambda body: legacy_results('https://docs.python.org/ja/3/library/json.html',
+                                                      'https://docs.python.org/3/library/json.html'))
+        report = self.evaluate(new, old, code=1, suite='mixed')
+        self.assertEqual(report['meets_baseline'], {'mixed': False})
+        self.assertEqual(report['baseline']['mixed']['hits_at_10'], 1)
+        self.assertTrue(all(auth is None and 'mode' not in body for _, auth, body in old.calls))
+
     def test_python_suite_scores_only_exact_localized_manual_pages(self):
         new = self.server(lambda body: results('https://docs.python.org/ja/3/library/json.html/other',
                                                'https://docs.python.org/3/library/json.html',
@@ -136,7 +166,7 @@ class Quality(unittest.TestCase):
         self.assertEqual(report['meets_baseline'], dict(ja=None, en=True))
 
     def test_baseline_must_bypass_the_new_gateway(self):
-        for suite in (None, 'python'):
+        for suite in (None, 'python', 'mixed'):
             old = self.server(lambda body: results())
             new = self.server(lambda body: results())
             report = self.evaluate(new, old, code=1, suite=suite)
@@ -161,7 +191,7 @@ class Quality(unittest.TestCase):
         self.assertEqual(report["candidate"]["en"]["success"], 0)
 
     def test_explicit_fallback_stops_further_requests(self):
-        for suite in (None, 'python'):
+        for suite in (None, 'python', 'mixed'):
             status, reply = results('https://docs.python.org/ja/3/tutorial/')
             reply['fallbackUsed'] = True
             new = self.server(lambda body: (status, reply))
