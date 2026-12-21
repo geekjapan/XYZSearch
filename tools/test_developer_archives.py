@@ -60,6 +60,28 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual((self.target / attribution['notice']).read_text(), 'Redistribution terms\n')
         self.assertEqual(json.loads((self.target / 'aliases.jsonl').read_text())['duplicate_of'], row['url'])
 
+    def test_restricted_pages_never_enter_the_index_or_aliases(self):
+        metadata = {
+            'public': '<meta name="description" content="nosnippet"><meta name="robots" content="index">',
+            'snippet': '<meta name=robots content=nosnippet>',
+            'zero': '<meta name="robots" content="max-snippet:0">',
+            'limit': '<META CONTENT="follow, MAX-SNIPPET: 15" NAME="XYZSearch">',
+            'compound': '<meta name="robots" content="none,foo">',
+            'encoded': '<meta name="robots" content="no&#115;nippet">',
+            'archive': '<meta name=robots content=noarchive>',
+            'redirect': '<meta http-equiv=Refresh>',
+        }
+        self.inventory({f'reference/{name}': name for name in metadata})
+        text = 'Add corresponding elements of two arrays. Broadcasting matches compatible dimensions automatically.'
+        with ZipFile(self.root / 'numpy.zip', 'w') as archive:
+            for name, meta in metadata.items():
+                label = 'public' if name == 'compound' else name
+                archive.writestr(f'reference/{name}.html', f'{meta}<article><p>{label} {text}</p></article>')
+        self.convert()
+        titles = [json.loads(line)['title'] for line in (self.target / 'pages.jsonl').read_text().splitlines()]
+        self.assertEqual(titles, ['public'])
+        self.assertEqual((self.target / 'aliases.jsonl').read_text(), '')
+
     def test_repeated_alias_url_is_rejected(self):
         text = 'Understand how containers create processes that are isolated from the rest of the host operating system.'
         urls = ['engine/main/', 'engine/alias/']
