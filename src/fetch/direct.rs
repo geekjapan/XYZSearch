@@ -116,8 +116,6 @@ const ROBOTS_TTL: Duration = Duration::from_secs(3600);
 /// public scrape endpoint walked across many hosts cannot grow it without
 /// limit. A full cache of fresh entries simply stops remembering.
 const MAX_ROBOTS_HOSTS: usize = 512;
-/// robots.txt bytes read at most (RFC 9309 asks parsers to accept 500 KiB).
-const ROBOTS_MAX_BYTES: usize = 500 * 1024;
 
 /// Whether an address is globally routable (not loopback, private, link
 /// local, shared, multicast, documentation or otherwise reserved).
@@ -569,6 +567,15 @@ fn cache_policy(headers: &reqwest::header::HeaderMap) -> Option<CachePolicy> {
         }
     }
     Some(policy)
+}
+
+/// Shared cache limit for CLI and direct robots policies. Never cache a failure.
+pub fn robots_cache_ttl(status: u16, headers: &reqwest::header::HeaderMap) -> Duration {
+    let cache = cache_policy(headers).unwrap_or_default();
+    if cache.prohibited || !matches!(status, 200 | 204 | 404 | 410) {
+        return Duration::ZERO;
+    }
+    cache.max_age.unwrap_or(ROBOTS_TTL).min(ROBOTS_TTL)
 }
 
 fn accepts_text_media_type(media_type: &str, markup: bool) -> bool {
@@ -1637,19 +1644,16 @@ impl PageReader {
                 "robots.txt is unavailable (HTTP {status}); the site asks to retry after {seconds}"
             ));
         }
-        let cache = cache_policy(response.headers()).unwrap_or_default();
-        let expires = Instant::now() + cache.max_age.unwrap_or(ROBOTS_TTL).min(ROBOTS_TTL);
+        let expires = Instant::now() + robots_cache_ttl(status, response.headers());
         if response
             .headers()
             .contains_key(reqwest::header::CONTENT_RANGE)
         {
             return Err("robots.txt is unavailable (partial response)".into());
         }
-        let reusable = matches!(status, 200 | 204 | 404 | 410)
-            && !cache.prohibited
-            && !crate::network::url_has_credentials(response.url());
+        let reusable = !crate::network::url_has_credentials(response.url());
         let body = if response.status().is_success() {
-            read_capped_body(&mut response, ROBOTS_MAX_BYTES)
+            read_capped_body(&mut response, crate::robots::MAX_BYTES)
                 .await
                 .map_err(|_| "robots.txt is unavailable (incomplete response)")?
         } else {

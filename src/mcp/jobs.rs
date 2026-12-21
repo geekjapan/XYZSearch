@@ -191,9 +191,13 @@ static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn update_index(
     db: &LocalIndex,
+    requested: &str,
     page: &crate::web::crawl_api::CrawledPage,
     allowed: bool,
 ) -> Result<(), String> {
+    if requested != page.url {
+        db.remove(requested)?;
+    }
     if allowed {
         db.add_with_directives(
             &Page {
@@ -345,6 +349,7 @@ impl Checkpoint {
                 let _guard = WRITER.lock().await;
                 let path = index_path.clone();
                 let theme = self.theme.clone();
+                let requested = url.clone();
                 let for_vectors = page.clone();
                 let outgoing = links.clone();
                 let page = page.clone();
@@ -352,12 +357,12 @@ impl Checkpoint {
                     let db = LocalIndex::open_for_write(Path::new(&path))?;
                     let allowed = page.status == "ok" && !directives.noindex;
                     if let Some(t) = theme {
-                        t.update(&page, allowed && relevant)?;
+                        t.update(&requested, &page, allowed && relevant)?;
                     }
                     if allowed && !relevant {
                         return Ok(false);
                     }
-                    update_index(&db, &page, allowed)?;
+                    update_index(&db, &requested, &page, allowed)?;
                     crate::ranking::record(&path, &page, &outgoing)?;
                     Ok(allowed)
                 })
@@ -367,7 +372,7 @@ impl Checkpoint {
                 indexed = added;
                 self.progress.indexed += usize::from(added);
                 if (added || for_vectors.status != "ok" || directives.noindex)
-                    && let Err(error) = super::vectors::sync(&for_vectors, added).await
+                    && let Err(error) = super::vectors::sync(&url, &for_vectors, added).await
                 {
                     self.progress.message = format!("Vector update failed: {error}");
                 }

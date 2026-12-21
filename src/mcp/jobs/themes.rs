@@ -91,9 +91,14 @@ impl Theme {
         .to_lowercase();
         self.keywords.iter().any(|key| text.contains(key))
     }
-    pub(super) fn update(&self, page: &CrawledPage, allowed: bool) -> Result<(), String> {
+    pub(super) fn update(
+        &self,
+        requested: &str,
+        page: &CrawledPage,
+        allowed: bool,
+    ) -> Result<(), String> {
         let idx = LocalIndex::open_for_write(&path(&self.name)?.join("index"))?;
-        update_index(&idx, page, allowed)
+        update_index(&idx, requested, page, allowed)
     }
     fn run(self, server: &McpServer) -> Result<Json<Progress>, String> {
         let base = path(&self.name)?;

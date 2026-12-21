@@ -17,7 +17,7 @@ pub use cache::{PageCache, ServedPage, ServedPageBody};
 pub(crate) use direct::test_public_client;
 pub use direct::{
     ConditionalHeaders, HttpMetadata, MAX_BODY_BYTES, PageContent, PageReader, ServedBody,
-    classify_fetch_error, is_fetchable, is_global, public_blocking_client,
+    classify_fetch_error, is_fetchable, is_global, public_blocking_client, robots_cache_ttl,
 };
 pub(crate) use direct::{
     FetchError, FetchScope, public_client, public_resolver, validated_resolver,

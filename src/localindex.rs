@@ -313,7 +313,8 @@ impl LocalIndex {
         Ok(urls)
     }
 
-    pub(crate) fn result_for_url(&self, url: &str) -> Result<Option<Hit>, String> {
+    /// The current title and permitted search excerpt, without a ranking query.
+    pub fn result_for_url(&self, url: &str) -> Result<Option<Hit>, String> {
         Ok(self.stored_document(url)?.map(|doc| self.hit(&doc, 0.0)))
     }
 

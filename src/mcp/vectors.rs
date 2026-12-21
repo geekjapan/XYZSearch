@@ -187,10 +187,13 @@ impl Vectors {
     }
 }
 
-pub async fn sync(page: &CrawledPage, allowed: bool) -> Result<(), String> {
+pub async fn sync(requested: &str, page: &CrawledPage, allowed: bool) -> Result<(), String> {
     let Some(store) = Vectors::configured()? else {
         return Ok(());
     };
+    if requested != page.url {
+        store.update(requested, None).await?;
+    }
     let doc = allowed.then(|| Document {
         url: page.url.clone(),
         title: page

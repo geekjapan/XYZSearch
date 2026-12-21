@@ -12,6 +12,9 @@
 
 use std::time::Duration;
 
+/// RFC 9309 requires parsers to accept at least 500 KiB.
+pub const MAX_BYTES: usize = 500 * 1024;
+
 /// One allow or disallow pattern.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct Rule {
