@@ -79,9 +79,10 @@ def check_search_permissions(query):
     request("search", dict(query, sources=["web", "news"]), token="reader", status=400)
     assert reader_searches() == before, "partial search before news denial"
     for term in ("checkpoint", "unindexedtestxyz"):
-        req = dict(query, query=term, scrapeOptions={"formats": ["markdown"]})
-        request("search", req, token="reader", status=400)
-        assert reader_searches() == before, "partial search before Markdown denial"
+        for fmt in ("markdown", {"type": "markdown"}):
+            req = dict(query, query=term, scrapeOptions={"formats": [fmt]})
+            request("search", req, token="reader", status=400)
+            assert reader_searches() == before, "partial search before Markdown denial"
 
 
 def check():
@@ -109,6 +110,9 @@ def check():
         assert mixed["data"]["news"] == mixed["data"]["images"] == [], mixed
         assert mixed["fallbackUsed"] is False, mixed
     typed = dict(query, sources=[{"type": "web"}], origin="python-sdk@4.63.0", integration="test")
+    cli = dict(query, sources=[{"type": "web"}], ignoreInvalidURLs=False,
+               toolDetail="compact", domainTools=False, enrichment=False)
+    assert request("search", cli, token="reader")["data"] == result["data"]
     assert request("search", dict(typed, scrapeOptions={}), token="reader")["data"] == result["data"]
     assert request("search", dict(typed, sources=[{"type": "web"}] * 2))["data"] == result["data"]
     objects = [{"type": name} for name in ("images", "news", "web")]
@@ -124,6 +128,8 @@ def check():
     for sources in (objects, [{"type": "news"}], [{"type": "web"}] * 2):
         request("search", dict(query, sources=sources, scrapeOptions={}), status=422)
     for body in (br'{"query":"q","mode":"local","sources":[{"type":"news","type":"web"}]}',
+                 br'{"query":"q","mode":"local","scrapeOptions":{"formats":[{"type":"html","ty\u0070e":"markdown"}]}}',
+                 br'{"query":"q","mode":"local","enrichment":true,"enrichm\u0065nt":false}',
                  br'{"query":"q","mode":"local","sources":[{"type":"web","ty\u0070e":"web"}]}',
                  br'{"query":"q","mode":"local","sources":null,"sourc\u0065s":["web"]}'):
         assert request("search", body, status=422)["error"]
@@ -148,9 +154,17 @@ def check():
         assert plain["data"]["web"] == result["data"]["web"] and not plain["fallbackUsed"], plain
     request("search", dict(defaults, scrapeOptions=options), token="reader", status=400)
     request("search", dict(defaults, sources=["web", "news"], scrapeOptions={}), status=422)
-    for key in ("ignoreInvalidURLs", "asyncScraping", "highlights"):
+    for key in ("ignoreInvalidURLs", "asyncScraping", "highlights", "domainTools", "enrichment"):
         for value in (True, None, 0, "false"):
             request("search", dict(query, **{key: value}), status=422)
+    for value in ("full", "Compact", None, False, {"compact": None}):
+        request("search", dict(query, toolDetail=value), status=422)
+    request("search", dict(query, alexandria=False), status=422)
+    markdown = {"type": "markdown"}
+    for formats in ([None], [["markdown"]], [{"type": "html"}], [dict(markdown, extra=False)],
+                    ["markdown", markdown], [markdown, markdown], [{"Type": "markdown"}]):
+        request("search", dict(query, scrapeOptions={"formats": formats}), token="reader", status=422)
+    request("scrape", dict(url=public, formats=[markdown]), token="reader", status=422)
     for opts in (None, [], dict(onlyMainContent=None), dict(actions=[{"type": "click"}]),
                  dict(actions=None), dict(waitFor=1), dict(unknown=False),
                  dict(waitFor=None), dict(waitFor="0"), dict(waitFor=False),
@@ -177,6 +191,10 @@ def check():
     request("browser", dict(url=public), token="reader", status=400)
     request("browser/id/execute", dict(code="example"), status=422)
     request("map", dict(url=public), token="reader", status=400)
+    for value in (True, None, 0, "false"):
+        request("map", dict(url=public, ignoreQueryParameters=value), token="reader", status=422)
+    duplicate = br'{"url":"https://example.org","ignoreQueryParameters":true,"ignoreQuery\u0050arameters":false}'
+    assert request("map", duplicate, token="reader", status=422)["error"]
     request("crawl", dict(url=private), status=422)
     request("batch/scrape", dict(urls=[private]), status=422)
     request("crawl", dict(url=public, ignoreRobotsTxt=True), status=422)

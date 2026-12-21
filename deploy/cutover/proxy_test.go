@@ -325,6 +325,13 @@ func TestRestrictedServiceToken(t *testing.T) {
 		{"/v2/search", `{"query":"x","sources":[{"type":"news"}],"scrapeOptions":{}}`},
 		{"/v2/search", `{"query":"x","sources":[{"type":"web"},{"type":"web"}],"scrapeOptions":{}}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":{"formats":["html"]}}`},
+		{"/v2/search", `{"query":"x","scrapeOptions":{"formats":[{"type":"markdown","extra":true}]}}`},
+		{"/v2/search", `{"query":"x","scrapeOptions":{"formats":["markdown",{"type":"markdown"}]}}`},
+		{"/v2/search", `{"query":"x","scrapeOptions":{"formats":[{"type":"html"}]}}`},
+		{"/v2/search", `{"query":"x","toolDetail":"full"}`},
+		{"/v2/search", `{"query":"x","domainTools":true}`},
+		{"/v2/search", `{"query":"x","enrichment":null}`},
+		{"/v2/search", `{"query":"x","alexandria":false}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":{"actions":[{"type":"click"}]}}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":{"waitFor":1}}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":{"waitFor":null}}`},
@@ -339,6 +346,9 @@ func TestRestrictedServiceToken(t *testing.T) {
 		{"/v2/scrape?skipTlsVerification=false", `{"url":"https://example.org/"}`},
 		{"/v2/map", `{"url":"https://example.org/","scrapeOptions":[{"a":1,"a":2}]}`},
 		{"/v2/scrape", `{"url":"https://example.org/","sources":[{"type":"web","type":"images"}]}`},
+		{"/v2/scrape", `{"url":"https://example.org/","formats":[{"type":"html","type":"markdown"}]}`},
+		{"/v2/map", `{"url":"https://example.org/","scrapeOptions":{"formats":[{"type":"html","type":"markdown"}]}}`},
+		{"/v2/map", `{"url":"https://example.org/","ignoreQueryParameters":true}`},
 		{"/v2/map", `{"url":"https://example.org/","sitemap":"wrong"}`},
 		{"/v2/map", `{"url":"https://example.org/","limit":201}`},
 		{"/v2/map", `{"url":"https://example.org/","limit":"1"}`},
@@ -348,6 +358,19 @@ func TestRestrictedServiceToken(t *testing.T) {
 	}
 	for _, opt := range []string{`"keepSession":true`, `"actions":[{"type":"click"}]`, `"formats":["pdf"]`, `"formats":[]`, `"formats":["markdown"],"onlyMainContent":false`, `"blockAds":false`, `"fastMode":true`, `"maxAge":-1`, `"timeout":0`, `"storeInCache":0`, `"headers":{}`, `"origin":{}`} {
 		f.send("POST", "/v2/scrape", `{"url":"https://example.org/",`+opt+`}`, source, "Bearer fc-key", "firecrawl", 200)
+	}
+}
+
+func TestClientDefaultsWithoutLegacy(t *testing.T) {
+	for _, tc := range []struct{ name, path, body string }{
+		{"search", "/v2/search", `{"query":"q","sources":[{"type":"web"}],"ignoreInvalidURLs":false,"toolDetail":"compact","domainTools":false,"enrichment":false}`},
+		{"markdown", "/v2/search", `{"query":"q","scrapeOptions":{"formats":[{"type":"markdown"}]}}`},
+		{"map", "/v2/map", `{"url":"https://example.org/","sitemap":"include","includeSubdomains":false,"ignoreQueryParameters":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupMode(t, true)
+			f.send("POST", tc.path, tc.body, "100.64.2.9", "", "xyzsearch", 200)
+		})
 	}
 }
 
@@ -387,6 +410,9 @@ func TestNoPolicyDowngrade(t *testing.T) {
 			{"/v2/search", `{"query":"q","mode":"local","timeout":300001}`},
 			{"/v2/search", `{"query":"q","mode":"local","unknown":1}`},
 			{"/v2/search", `{"query":"q","mode":"local","asyncScraping":true}`},
+			{"/v2/search", `{"query":"q","mode":"local","enrichment":true}`},
+			{"/v2/search", `{"query":"q","mode":"local","scrapeOptions":{"formats":[{"type":"markdown","options":{}}]}}`},
+			{"/v2/map", `{"url":"https://example.org/","mode":"local","ignoreQueryParameters":null}`},
 			{"/v2/search", `{"query":"q","mode":"local","scrapeOptions":{"waitFor":1}}`},
 			{"/v2/search", `{"query":"q","mode":"local","scrapeOptions":{"actions":[{"type":"click"}]}}`},
 			{"/v2/search", `{"query":"q","m\u006fde":"local_only","sources":["other"]}`},
@@ -419,6 +445,7 @@ func TestNoPolicyDowngrade(t *testing.T) {
 		`{"query":"q","sources":{"type":"images","type":"web"}}`,
 		`{"query":"q","sources":[{"type":"web","filters":{"a":1,"a":2}}]}`,
 		`{"query":"q","sources":["news",{"type":"web","t\u0079pe":"web"}]}`,
+		`{"query":"q","scrapeOptions":{"formats":[{"type":"html","t\u0079pe":"markdown"}]}}`,
 		`{"query":"q","skipTlsVerification":true,"skipTlsVerification":false}`,
 		`{"query":"q","scrapeOptions":{"skipTlsVerification":true,"skipTlsVerification":false}}`,
 		`{"query":"q"} {"mode":"local"}`, `{"query":`,

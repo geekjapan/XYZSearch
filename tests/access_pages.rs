@@ -87,6 +87,9 @@ async fn fixture_with_agents(index: &Path, js: bool, agents: Vec<AgentAccess>) -
     let site = Router::new()
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route("/article", get(move || async move { html(ARTICLE) }))
+        .route("/catalog", get(|| async {
+            Html(r#"<a href="/item?id=1">First</a><a href="/item?id=2">Second</a>"#)
+        }))
         .route("/visibility", get(|| async { Html(VISIBILITY) }))
         .route("/visibility-updated", get(|| async { Html(
             VISIBILITY.replace("maskedexample", "maskedrevision")
@@ -550,6 +553,7 @@ async fn access_worker() {
             json!({"formats": ["markdown"], "skipTlsVerification": false, "waitFor": 0}),
             true,
         ),
+        (json!({"formats": [{"type": "markdown"}]}), true),
     ] {
         let before = hits.load(Ordering::Relaxed);
         let (status, reply) = post(
@@ -568,6 +572,18 @@ async fn access_worker() {
         );
         assert_eq!(hit["markdown"].is_string(), fetch);
     }
+    let (status, mapped) = post(
+        &app,
+        "/v2/map",
+        json!({"url":format!("{base}/catalog"),"sitemap":"include",
+               "includeSubdomains":false,"ignoreQueryParameters":false,"origin":"cli"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mapped}");
+    assert_eq!(
+        mapped["links"],
+        json!([{"url":format!("{base}/item?id=1")},{"url":format!("{base}/item?id=2")}])
+    );
     check_single_scrape_permissions().await;
 }
 
