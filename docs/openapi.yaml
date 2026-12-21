@@ -9,9 +9,9 @@ info:
     results, stats and metrics require the administrator bearer token.
     A successful `/search?format=json` is SearXNG-compatible. Error bodies follow
     the requested format (JSON is `{"error": "...", "error_kind": "validation"}` —
-    4xx are always validation; 5xx inherit the page error classes
-    robots/ssrf/timeout/upstream/redirect/body/fetch. csv/rss/image proxy are
-    text/plain, html is templated).
+    4xx use validation and 5xx inherit the page error classes, including
+    challenge, login_required, access_denied, rate_limited and indeterminate.
+    CSV, RSS and image proxy errors use text/plain, HTML uses a template).
     Even with `search.mode = local_only`, the explicit URL routes `/scrape`,
     `/crawl`, `/map` and `/extract` fetch the requested URL directly.
     This spec describes the implementation; it does not guarantee the terms of
@@ -38,9 +38,10 @@ components:
         error_kind:
           type: string
           description: |
-            Machine-readable classification. 4xx are always `validation`; 5xx inherit the
-            same `robots`/`ssrf`/`timeout`/`upstream`/`redirect`/`body`/`fetch` classes as
-            page errors.
+            4xx use `validation` and 5xx carry the same classification as page errors.
+            For `challenge`, `login_required`, `access_denied` or `indeterminate`,
+            choose an official API or an authorized source. For `rate_limited`,
+            wait before requesting the document again.
     SearchResult:
       type: object
       required: [url, title]
@@ -80,7 +81,7 @@ components:
           description: Page text, returned only with include_raw_content=1.
         raw_content_status:
           type: string
-          enum: [ok, not_requested, too_large, fetch_failed, robots_blocked, extract_failed, render_failed, unknown]
+          enum: [ok, not_requested, too_large, fetch_failed, robots_blocked, extract_failed, render_failed, challenge, login_required, access_denied, rate_limited, indeterminate, unknown]
         raw_content_error: { type: string }
         raw_content_truncated:
           type: boolean
@@ -311,7 +312,7 @@ components:
         error: { type: string }
         error_kind:
           type: string
-          enum: [robots, ssrf, timeout, upstream, redirect, body, fetch, validation]
+          enum: [robots, ssrf, timeout, upstream, redirect, body, fetch, validation, challenge, login_required, access_denied, rate_limited, indeterminate]
           description: 'Machine-readable classification of `error` (robots = not retryable, timeout = retryable candidate). The 502 envelope carries the same name'
         retry_after_secs:
           type: integer
@@ -399,7 +400,7 @@ components:
         error: { type: string }
         error_kind:
           type: string
-          enum: [robots, ssrf, timeout, upstream, redirect, body, fetch, validation]
+          enum: [robots, ssrf, timeout, upstream, redirect, body, fetch, validation, challenge, login_required, access_denied, rate_limited, indeterminate]
           description: 'Machine-readable classification of `error` (robots = not retryable, timeout = retryable candidate)'
         retry_after_secs:
           type: integer
