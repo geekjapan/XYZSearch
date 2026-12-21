@@ -887,6 +887,13 @@ struct Opened {
     probe: bool,
 }
 
+/// A caller-selected source is checked afresh, with no automatic retry or
+/// redirect back to the address for which an alternative was requested.
+#[derive(Clone)]
+struct ExplicitRead {
+    excluded: Option<String>,
+}
+
 /// Fetches pages and caches their extracted text.
 #[derive(Clone)]
 pub struct PageReader {
@@ -903,6 +910,7 @@ pub struct PageReader {
     /// robots.txt per origin (scheme, host and port), kept for at most an hour.
     robots: Arc<Mutex<RobotsCache>>,
     pacing: Arc<super::pacing::Pacing>,
+    explicit: Option<ExplicitRead>,
     /// Optional external backend, such as a provider API. `None` keeps the
     /// direct fetcher.
     source: Option<Arc<dyn crate::fetch::PageSource>>,
@@ -925,6 +933,17 @@ impl PageReader {
         Self {
             page_cache: PageCache::new(self.page_cache.max_bytes(), self.page_cache.ttl()),
             extracted: ExtractedCache::default(),
+            ..self.clone()
+        }
+    }
+
+    /// Keep the shared host pacing and robots policy. Only the caller's
+    /// explicit URL is selected, any alternative is a separate request.
+    pub(crate) fn explicit_read(&self, excluded: Option<&str>) -> Self {
+        Self {
+            explicit: Some(ExplicitRead {
+                excluded: excluded.and_then(crate::crawl::normalize_url),
+            }),
             ..self.clone()
         }
     }
@@ -964,6 +983,7 @@ impl PageReader {
             extracted: ExtractedCache::default(),
             robots: Arc::new(Mutex::new(HashMap::new())),
             pacing: Arc::default(),
+            explicit: None,
             source: None,
             renderer_fallback: crate::settings::PageRendererFallback::default(),
             max_body_bytes: MAX_BODY_BYTES,
@@ -1658,6 +1678,15 @@ impl PageReader {
     }
 
     async fn prepare_request(&self, url: &reqwest::Url) -> Result<(), String> {
+        if let Some(read) = &self.explicit {
+            if crate::network::url_has_credentials(url) || url.as_str().len() > 4096 {
+                return Err("redirect to an invalid source URL".into());
+            }
+            if read.excluded.is_some() && read.excluded == crate::crawl::normalize_url(url.as_str())
+            {
+                return Err("redirect back to the original source".into());
+            }
+        }
         let policy = self.check_robots(url).await?;
         self.pacing
             .reserve(url, policy.crawl_delay().unwrap_or_default())
@@ -1781,7 +1810,7 @@ impl PageReader {
         let probe = conditional.is_unconditional()
             && language.as_str().is_none()
             && self.render_route.direct(&url);
-        if probe || origin.is_some() || !conditional.is_unconditional() {
+        if self.explicit.is_some() || probe || origin.is_some() || !conditional.is_unconditional() {
             return self
                 .fetch(
                     url,
@@ -1999,7 +2028,8 @@ impl PageReader {
         let mut earliest_expiry: Option<Instant> = None;
         // One politeness retry when a site asks for it: a 429/503 carrying a
         // Retry-After gets one bounded wait, never an open-ended loop.
-        let mut rate_retried = false;
+        // An explicit one-shot read returns the hint without trying again.
+        let mut rate_retried = self.explicit.is_some();
         // Validators describe the requested document only: a redirect to
         // another origin must not leak the caller's ETag/Last-Modified to a
         // third-party host, nor answer its 304 for a different resource.

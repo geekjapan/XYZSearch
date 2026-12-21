@@ -240,9 +240,13 @@ impl McpServer {
     }
 
     async fn read_source(&self, result: &mut Resolution, url: Url, args: &Resolve) {
+        let excluded = args
+            .alternative_url
+            .as_ref()
+            .and(result.discovery_url.as_deref());
         match self
             .pages
-            .isolated_page_cache()
+            .explicit_read(excluded)
             .served_resolved_with_origin(
                 url.as_str(),
                 None,

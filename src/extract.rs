@@ -72,7 +72,7 @@ pub(crate) fn source_url(input: &str) -> Option<reqwest::Url> {
         return None;
     }
     let mut url = reqwest::Url::parse(input).ok()?;
-    if !crate::fetch::is_fetchable(&url) || !url.username().is_empty() || url.password().is_some() {
+    if !crate::fetch::is_fetchable(&url) || crate::network::url_has_credentials(&url) {
         return None;
     }
     url.set_fragment(None);
