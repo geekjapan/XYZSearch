@@ -52,6 +52,12 @@ class Archives(unittest.TestCase):
             self.fetch()
         self.assertEqual(len(self.calls), 1)
 
+    def test_wildcard_block_on_translation_stops_both_archives(self):
+        self.rules = b'User-agent: *\nDisallow: /ja/*/archives/*.zip$\n'
+        with self.assertRaises(ValueError):
+            self.fetch()
+        self.assertEqual(self.calls, [('/robots.txt', {})])
+
     def test_retry_is_relative_to_receipt_and_challenges_never_allow_a_download(self):
         for status in (429, 503):
             now = [100.0]
