@@ -1064,11 +1064,7 @@ impl LocalIndex {
                     .map_err(|e| format!("search: {e}"))?
                     <= RERANK_WINDOW as u64
             {
-                identifiers.insert(
-                    name.rsplit_once('.')
-                        .map_or(name.as_str(), |(_, member)| member)
-                        .to_owned(),
-                );
+                identifiers.insert(name);
             }
         }
         Ok(identifiers)
@@ -1247,6 +1243,42 @@ fn recency_boost(
     }
 }
 
+// A hit can also enter through the ordinary word query. Require the
+// qualifier again before granting the exact-reference bonus.
+fn matches_reference(
+    title: &str,
+    path: &str,
+    stem: &str,
+    names: &HashSet<String>,
+    words: &[String],
+) -> bool {
+    let contains = |text: &str, word: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+            .any(|token| token.eq_ignore_ascii_case(word))
+    };
+    if names.is_empty() || !contains(title, stem) {
+        return false;
+    }
+    if names.contains(stem) {
+        if stem.bytes().any(|c| !c.is_ascii_digit()) {
+            return true;
+        }
+        let path = url_words(path);
+        return words
+            .iter()
+            .any(|w| w.bytes().any(|c| c.is_ascii_alphabetic()) && contains(&path, w));
+    }
+    names
+        .iter()
+        .filter_map(|name| name.rsplit_once('.'))
+        .any(|(qualifier, member)| {
+            member == stem
+                && qualifier
+                    .split('.')
+                    .all(|part| contains(title, part) && contains(path, part))
+        })
+}
+
 /// A standalone heading and matching file name identify the documented item
 /// more precisely than an incidental occurrence in a short member title.
 /// Plain phrases need all their words. Explicit symbols need a whole title token.
@@ -1269,12 +1301,7 @@ fn rank_references(hits: &mut [Hit], words: &[String], identifiers: &HashSet<Str
             continue;
         };
         let stem = stem.to_ascii_lowercase();
-        if identifiers.contains(&stem)
-            && hit
-                .title
-                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-                .any(|term| term.eq_ignore_ascii_case(&stem))
-        {
+        if matches_reference(&hit.title, path, &stem, identifiers, words) {
             hit.score *= TITLE_BOOST * PHRASE_BOOST;
         } else if heading.eq_ignore_ascii_case(identifier) && stem == *identifier {
             let title = hit.title.to_ascii_lowercase();
@@ -1713,8 +1740,8 @@ mod tests {
             ),
             page(method, "DrawSurface.clear()", "Remove content from image."),
             page(
-                "https://manual.example/attributes/clear",
-                "clear()",
+                "https://manual.example/attributes/clear?owner=DrawSurface",
+                "clear() — DrawSurface",
                 "How do I call DrawSurface.clear for a drawing area?",
             ),
         ] {
