@@ -70,6 +70,19 @@
       "credit": "PostgreSQL Global Development Group and The Regents of the University of California",
       "license": "PostgreSQL",
       "license_url": "https://www.postgresql.org/about/licence/"
+    },
+    "ruby": {
+      "reader": "ruby",
+      "base": "https://docs.ruby-lang.org/ja/latest/",
+      "lang": "ja",
+      "revision": "99e54c508b9860e6e2e982e9ba6d25bcb23c69f0",
+      "root": "doctree-99e54c508b9860e6e2e982e9ba6d25bcb23c69f0/",
+      "archive": "ruby.tar.gz",
+      "catalog": "ruby-ja.xml",
+      "notice": "ruby.LICENSE",
+      "credit": "るりまプロジェクト Ruby 4.0 リファレンスマニュアル",
+      "license": "CC-BY-3.0",
+      "license_url": "https://creativecommons.org/licenses/by/3.0/"
     }
   },
   "files": {
@@ -136,6 +149,22 @@
     "www.postgresql.org.robots": {
       "url": "https://www.postgresql.org/robots.txt",
       "sha256": "44d41cd563a231327036a3b84ea0c78a05c66807b5f62c43158213448d28e308"
+    },
+    "ruby.tar.gz": {
+      "url": "https://codeload.github.com/rurema/doctree/tar.gz/99e54c508b9860e6e2e982e9ba6d25bcb23c69f0",
+      "sha256": "7ed08db8f82b05d444c2ead31c55794b55e7b5443a202e9617a244b2068e79c5"
+    },
+    "ruby-ja.xml": {
+      "url": "https://docs.ruby-lang.org/ja/latest/sitemap.xml",
+      "sha256": "b34f164e0c1c9674f72f060b6c7ceb8c950c1df960ce6a4464334c4136c2be78"
+    },
+    "ruby.LICENSE": {
+      "url": "https://raw.githubusercontent.com/rurema/doctree/99e54c508b9860e6e2e982e9ba6d25bcb23c69f0/LICENSE",
+      "sha256": "f56253158db60a78ac1ce94e46f938144b0c823a6209df271190ce84af43c9ac"
+    },
+    "docs.ruby-lang.org.robots": {
+      "url": "https://docs.ruby-lang.org/robots.txt",
+      "sha256": "571bcea35f1c16087a8942a92b53cec84848317944aec4838033fdfbe45ce640"
     }
   }
 }

@@ -15,7 +15,7 @@ from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 import zlib
 
-from manual_archives import digest, line
+from manual_archives import digest, line, prose
 
 
 PINS = Path(__file__).resolve().parents[1] / 'docs/developer-sources.json'
@@ -161,7 +161,72 @@ def postgres(root, source, counts):
         yield name, suffix, html_text(title[1]), html_text(page.partition('<body')[2].partition('>')[2])
 
 
-READERS = {'sphinx': sphinx, 'postgres': postgres}
+def ruby_40(text):
+    if text.startswith('---\n'):
+        meta, _, text = text[4:].partition('\n---\n')
+        versions = dict(re.findall(r'(?m)^(since|until): "([\d.]+)"$', meta))
+        if not versions.get('since', '') <= '4.0' < versions.get('until', '9'):
+            return ''
+    text = re.sub(r'(?ms)^ *(\x60{3,}|~{3,}).*?^ *\1 *$', '', text)
+    active, output = [], []
+    for line in text.splitlines():
+        directive, _, version = line.partition(' ')
+        if directive == '#%since':
+            active.append(version <= '4.0')
+        elif directive == '#%until':
+            active.append(version > '4.0')
+        elif directive == '#%version':
+            lower, interval, upper = version.partition('...')
+            active.append(lower <= '4.0' < (upper or '9') if interval else version == '4.0')
+        elif directive == '#%else':
+            active[-1] = not active[-1]
+        elif directive == '#%end':
+            active.pop()
+        elif all(active) and not line.startswith(('#%', '{:')):
+            output.append(line)
+    if active:
+        raise ValueError('Unclosed Ruby version directive')
+    return '\n'.join(output)
+
+
+def ruby_path(text):
+    return re.sub(r'[^a-zA-Z0-9_]', lambda m: f'={ord(m[0]):02x}', text)
+
+
+def ruby(root, source, counts):
+    published = sitemap(root, source, counts)
+    pattern = re.compile(r'manual/api/(?!test/)[\w/.-]+\.md')
+    for name, raw in documents(root / source['archive'], source, pattern.fullmatch):
+        sections = re.split(r'(?m)^(# (?:class|module|reopen) .+|## .+|### (?:module_function )?(?:def|const|gvar) .+)$',
+                            ruby_40(raw))
+        owner, entries = '', {}
+        for heading, text in zip(sections[1::2], sections[2::2]):
+            if heading.startswith('# '):
+                owner = heading.split()[2] if not heading.startswith('# reopen') else ''
+                suffix, title = 'class/' + ruby_path(owner) + '.html', owner
+            elif heading.startswith(('## ', '### gvar ')) or not owner:
+                continue
+            else:
+                match = re.match(r'### (def|module_function def|const) ([^(\s]+)', heading)
+                if not match:
+                    continue
+                keyword, method = match.groups()
+                kind = {'def': 'i', 'module_function def': 'm', 'const': 'c'}[keyword]
+                if method.startswith((owner + '.', 'self.')):
+                    method, kind = method.split('.', 1)[1], 's'
+                suffix = f'method/{ruby_path(owner)}/{kind}/{ruby_path(method)}.html'
+                title = owner + {'i': '#', 's': '.', 'm': '.', 'c': '::'}[kind] + method
+            if not owner or suffix not in published:
+                counts['unpublished_sections'] += 1
+                continue
+            body = prose(re.sub(r'\[(?:c|m|lib|ref|man|d|f):([^\]]+)\]', r'\1', text))
+            if body:
+                entries.setdefault((suffix, title), {})[body] = None
+        for (suffix, title), parts in entries.items():
+            yield name, suffix, title, ' '.join(parts)
+
+
+READERS = {'sphinx': sphinx, 'postgres': postgres, 'ruby': ruby}
 
 
 def build(root, target, pins=None):

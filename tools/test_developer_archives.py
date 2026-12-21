@@ -107,5 +107,31 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual(row['url'], 'https://numpy.org/doc/2.5/sql-select.html')
 
 
+    def test_ruby_resolves_public_version_and_joins_overloads(self):
+        one = '引数で与えられた検索対象の文字列を調べて、指定された条件を満たすかどうかを返します。'
+        two = '引数を二つ指定したときは対象の範囲を先に限定し、指定された文字をその範囲から検索します。'
+        raw = f"""# class String
+## Instance Methods
+### def include?(other)
+#%since 4.1
+開発中の機能
+#%else
+{one}
+#%end
+### def include?(other, start)
+{two}
+### def unpublished()
+{one}{two}
+"""
+        suffix = 'method/String/i/include=3f.html'
+        old = '---\nuntil: "4.0"\n---\n' + raw
+        site = self.archive({'manual/api/_builtin/String.md': raw, 'manual/api/old.md': old}, [suffix])
+        self.convert(dict(site, reader='ruby', lang='ja'))
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['url'], self.site['base'] + suffix)
+        self.assertEqual(row['title'], 'String#include?')
+        self.assertEqual(row['body'], one + ' ' + two)
+
+
 if __name__ == '__main__':
     unittest.main()
