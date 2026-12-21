@@ -7,19 +7,38 @@ use cssparser::{Delimiter, ParseError, Parser, Token, parse_important};
 use scraper::ElementRef;
 
 /// A closed disclosure still displays its first summary.
+fn collapsed(element: ElementRef<'_>) -> bool {
+    element.value().name() == "details" && element.attr("open").is_none()
+}
+
 pub(super) fn children(
     element: ElementRef<'_>,
 ) -> impl DoubleEndedIterator<Item = ego_tree::NodeRef<'_, scraper::Node>> {
-    let collapsed = element.value().name() == "details" && element.attr("open").is_none();
-    let summary = collapsed.then(|| {
-        element
-            .child_elements()
-            .find(|child| child.value().name() == "summary")
-            .map(|child| child.id())
-    });
+    let folded = collapsed(element);
+    let summary = folded
+        .then(|| {
+            element
+                .child_elements()
+                .find(|child| child.value().name() == "summary")
+        })
+        .flatten();
     element
         .children()
-        .filter(move |node| summary.is_none_or(|id| id == Some(node.id())))
+        .filter(move |node| !folded || summary.is_some_and(|el| el.id() == node.id()))
+}
+
+pub(crate) fn displayed(element: ElementRef<'_>) -> bool {
+    if hidden(element) {
+        return false;
+    }
+    let mut child = element;
+    for parent in element.ancestors().filter_map(ElementRef::wrap) {
+        if hidden(parent) || (collapsed(parent) && children(parent).next() != Some(*child)) {
+            return false;
+        }
+        child = parent;
+    }
+    true
 }
 
 pub(crate) fn hidden(element: ElementRef<'_>) -> bool {

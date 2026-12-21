@@ -1813,9 +1813,12 @@ fn collect_text(
 /// rather than the footer of the page, and the header of an article or a
 /// quotation belongs to it, so both are part of the text.
 fn excluded(element: ElementRef<'_>, around: Surroundings) -> bool {
+    visibility::hidden(element) || chrome(element, around)
+}
+
+fn chrome(element: ElementRef<'_>, around: Surroundings) -> bool {
     let value = element.value();
     if NON_CONTENT.contains(&value.name())
-        || visibility::hidden(element)
         || is_boilerplate(&element)
         || repeats_a_formula(&element)
     {
@@ -1844,15 +1847,42 @@ fn excluded(element: ElementRef<'_>, around: Surroundings) -> bool {
 
 /// Use the same ancestry rules for fields selected outside the main walk.
 pub(crate) fn readable(element: ElementRef<'_>) -> bool {
+    if !visibility::displayed(element) {
+        return false;
+    }
     let ancestors: Vec<_> = element.ancestors().filter_map(ElementRef::wrap).collect();
     let mut around = Surroundings::default();
     for node in ancestors.into_iter().rev().chain([element]) {
-        if excluded(node, around) {
+        if chrome(node, around) {
             return false;
         }
         around = around.inside(node);
     }
     true
+}
+
+/// Traverse one selected field without exposing hidden subtrees. The caller
+/// still controls its own node, character and byte budgets.
+pub(crate) fn field_nodes(
+    root: ElementRef<'_>,
+) -> impl Iterator<Item = ego_tree::NodeRef<'_, scraper::Node>> {
+    let mut stack = Vec::new();
+    if readable(root) {
+        stack.push((*root, Surroundings::of(root)));
+    }
+    std::iter::from_fn(move || {
+        while let Some((node, around)) = stack.pop() {
+            if let Some(el) = ElementRef::wrap(node) {
+                if excluded(el, around) {
+                    continue;
+                }
+                let inside = around.inside(el);
+                stack.extend(visibility::children(el).rev().map(|child| (child, inside)));
+            }
+            return Some(node);
+        }
+        None
+    })
 }
 
 /// Names that mark advertising, a consent banner or a subscription box. They
@@ -2821,7 +2851,7 @@ impl<'a> Renderer<'a> {
         let alt = element
             .value()
             .attr("alt")
-            .map(|alt| escape_text(&normalise(alt)))
+            .map(|alt| escape_text(&normalise(&visibility::prose(alt))))
             .unwrap_or_default();
         self.line
             .push_str(&format!("![{alt}]({})", link_destination(&url)));
@@ -2956,13 +2986,27 @@ fn resolve_link(base: Option<&url::Url>, value: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.to_string())
 }
 
+/// The document title for the search index, falling back to a readable heading.
+pub fn index_title(html: &Html) -> String {
+    let selector = scraper::Selector::parse("h1").expect("static selector");
+    page_title(html)
+        .or_else(|| {
+            html.select(&selector)
+                .filter(|el| readable(*el))
+                .map(readable_text)
+                .find(|title| !title.is_empty())
+        })
+        .unwrap_or_default()
+}
+
 /// The page's `<title>`, or its `og:title` when the element is empty.
 /// `head > title` scopes out SVG `<title>` elements in the body.
 pub(crate) fn page_title(html: &Html) -> Option<String> {
     let title = scraper::Selector::parse("head title").ok()?;
     html.select(&title)
+        .filter(|el| visibility::displayed(*el))
         .find_map(|element| {
-            let text = normalise(&element.text().collect::<String>());
+            let text = normalise(&visibility::prose(&element.text().collect::<String>()));
             (!text.is_empty()).then_some(text)
         })
         .or_else(|| meta_property(html, "og:title"))
@@ -2973,6 +3017,7 @@ pub(crate) fn page_title(html: &Html) -> Option<String> {
 pub(crate) fn meta_description(html: &Html) -> Option<String> {
     let selector = scraper::Selector::parse("meta[name]").ok()?;
     html.select(&selector)
+        .filter(|el| visibility::displayed(*el))
         .filter(|element| {
             element
                 .value()
@@ -2980,7 +3025,7 @@ pub(crate) fn meta_description(html: &Html) -> Option<String> {
                 .is_some_and(|name| name.eq_ignore_ascii_case("description"))
         })
         .find_map(|element| {
-            let text = normalise(element.value().attr("content")?);
+            let text = normalise(&visibility::prose(element.value().attr("content")?));
             (!text.is_empty()).then_some(text)
         })
         .or_else(|| meta_property(html, "og:description"))
@@ -2990,10 +3035,12 @@ pub(crate) fn meta_description(html: &Html) -> Option<String> {
 fn meta_property(html: &Html, name: &str) -> Option<String> {
     let selector =
         scraper::Selector::parse(&format!("meta[property='{name}'],meta[name='{name}']")).ok()?;
-    html.select(&selector).find_map(|element| {
-        let text = normalise(element.value().attr("content")?);
-        (!text.is_empty()).then_some(text)
-    })
+    html.select(&selector)
+        .filter(|el| visibility::displayed(*el))
+        .find_map(|element| {
+            let text = normalise(&visibility::prose(element.value().attr("content")?));
+            (!text.is_empty()).then_some(text)
+        })
 }
 
 /// The declared author: `meta[name=author]` first (per HTML), then the

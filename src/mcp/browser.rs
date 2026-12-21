@@ -195,6 +195,9 @@ fn control(
     origin: &url::Origin,
     follow: bool,
 ) -> Option<Control> {
+    if !crate::content::visibility::displayed(element) {
+        return None;
+    }
     let mut path = Vec::new();
     let mut node = element;
     while let Some(parent) = node.parent_element() {
@@ -211,8 +214,26 @@ fn control(
         .attr("aria-label")
         .or_else(|| element.attr("placeholder"))
         .or_else(|| element.attr("name"))
-        .map(|s| s.chars().take(120).collect())
-        .unwrap_or_else(|| element.text().flat_map(str::chars).take(120).collect());
+        .map(|s| s.chars().take(120).collect::<String>())
+        .unwrap_or_else(|| {
+            element
+                .descendants()
+                .take(1024)
+                .filter_map(|node| {
+                    let text = node.value().as_text()?;
+                    let parent = node.parent().and_then(scraper::ElementRef::wrap)?;
+                    (crate::content::visibility::displayed(parent)
+                        && !matches!(
+                            parent.value().name(),
+                            "script" | "style" | "template" | "noscript"
+                        ))
+                    .then_some(text)
+                })
+                .flat_map(|text| text.chars())
+                .take(120)
+                .collect()
+        });
+    let label = crate::content::visibility::prose(&label).into_owned();
     let same_origin_link = follow
         && element.value().name() == "a"
         && !element
@@ -263,7 +284,10 @@ impl Document {
             facts: facts::extract(&document),
             session_id: self.id,
             url: self.url,
-            title: self.title.chars().take(512).collect(),
+            title: crate::content::visibility::prose(&self.title)
+                .chars()
+                .take(512)
+                .collect(),
             markdown: crate::content::truncate_markdown(&markdown, DEFAULT_READ_CHARS),
             controls,
             truncated,

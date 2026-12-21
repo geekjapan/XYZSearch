@@ -1059,22 +1059,6 @@ fn schedule_lines(schedule: &Schedule, now: u64) -> Vec<String> {
         .collect()
 }
 
-/// The title of a page, falling back to the first heading.
-fn page_title(html: &Html) -> String {
-    for selector in ["title", "h1"] {
-        if let Ok(parsed) = Selector::parse(selector) {
-            if let Some(element) = html.select(&parsed).next() {
-                let text = element.text().collect::<Vec<_>>().join(" ");
-                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !text.is_empty() {
-                    return text;
-                }
-            }
-        }
-    }
-    String::new()
-}
-
 /// Absolute, normalized http(s) links of the page, plus the truncation flag.
 #[cfg(test)]
 fn links(html: &Html, base: &url::Url) -> (Vec<String>, bool) {
@@ -3664,7 +3648,7 @@ fn fetch(
             links: found,
         };
     }
-    let title = page_title(&html);
+    let title = rustxng::content::index_title(&html);
     let text = rustxng::content::main_text_limited(&html, 20_000);
     if title.is_empty() && text.is_empty() {
         return if refresh_excerpt {

@@ -506,6 +506,9 @@ pub struct ScrapeResult {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http: Option<crate::fetch::HttpMetadata>,
+    /// Signals used to exclude hidden text. HTML alone cannot establish layout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<&'static str>,
     /// `ok` when the page was fetched and parsed, `error` otherwise.
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -850,6 +853,7 @@ pub(crate) async fn scrape_markup(
         };
         let mut result = ScrapeResult {
             url: owned_url,
+            visibility: Some("html_only"),
             status: "ok",
             http,
             title: crate::content::page_title(&document),

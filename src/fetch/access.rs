@@ -216,8 +216,7 @@ fn in_body(element: ElementRef<'_>) -> bool {
             matches!(
                 node.value().name(),
                 "aside" | "header" | "nav" | "footer" | "template" | "noscript"
-            ) || node.attr("hidden").is_some()
-                || node.attr("aria-hidden") == Some("true")
+            ) || crate::content::visibility::hidden(node)
                 || matches!(
                     node.attr("role"),
                     Some("complementary" | "banner" | "navigation" | "contentinfo")

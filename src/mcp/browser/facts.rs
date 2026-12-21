@@ -24,34 +24,6 @@ pub(crate) struct Fact {
     pub text: String,
 }
 
-fn visible(element: ElementRef<'_>) -> bool {
-    std::iter::once(element)
-        .chain(element.ancestors().filter_map(ElementRef::wrap))
-        .enumerate()
-        .all(|(depth, el)| {
-            depth < 64
-                && !matches!(
-                    el.value().name(),
-                    "script" | "style" | "noscript" | "template" | "nav" | "footer" | "aside"
-                )
-                && el.attr("hidden").is_none()
-                && !el
-                    .attr("aria-hidden")
-                    .is_some_and(|s| s.eq_ignore_ascii_case("true"))
-                && !matches!(
-                    el.attr("role"),
-                    Some("navigation" | "banner" | "contentinfo")
-                )
-                && !el.attr("style").is_some_and(|style| {
-                    if style.len() > 4096 {
-                        return true;
-                    }
-                    let style = style.replace(char::is_whitespace, "").to_ascii_lowercase();
-                    style.contains("display:none") || style.contains("visibility:hidden")
-                })
-        })
-}
-
 fn field(kind: Kind, el: ElementRef<'_>) -> String {
     if matches!(kind, Kind::Date | Kind::Price)
         && let Some(value) = el.attr("content").or_else(|| el.attr("datetime"))
@@ -59,13 +31,8 @@ fn field(kind: Kind, el: ElementRef<'_>) -> String {
         return value.to_owned();
     }
     let mut text = String::new();
-    for node in el.descendants().take(1024) {
-        if let Some(value) = node.value().as_text()
-            && node
-                .parent()
-                .and_then(ElementRef::wrap)
-                .is_some_and(visible)
-        {
+    for node in crate::content::field_nodes(el).take(1024) {
+        if let Some(value) = node.value().as_text() {
             text.extend(value.chars().take(4096));
         } else if let Some(child) = ElementRef::wrap(node)
             && matches!(child.value().name(), "th" | "td" | "br")
@@ -87,7 +54,7 @@ fn field(kind: Kind, el: ElementRef<'_>) -> String {
                 .descendants()
                 .take(32)
                 .filter_map(ElementRef::wrap)
-                .filter(|a| a.value().name() == "a" && visible(*a))
+                .filter(|a| a.value().name() == "a" && crate::content::readable(*a))
                 .filter_map(|a| a.attr("title"))
                 .find(|title| title.starts_with(prefix))
         {
@@ -98,7 +65,7 @@ fn field(kind: Kind, el: ElementRef<'_>) -> String {
 }
 
 fn fact(kind: Kind, value: &str) -> Option<Fact> {
-    let text = crate::content::normalise(value);
+    let text = crate::content::normalise(&crate::content::visibility::prose(value));
     if text.is_empty() || (kind == Kind::Price && !text.chars().any(|c| c.is_ascii_digit())) {
         return None;
     }
@@ -143,7 +110,7 @@ pub(super) fn extract(document: &Html) -> Vec<Fact> {
         for el in document
             .select(&selector)
             .take(128)
-            .filter(|el| visible(*el))
+            .filter(|el| crate::content::readable(*el))
         {
             if let Some(value) = fact(kind, &field(kind, el))
                 && !facts.iter().any(|f| f.kind == kind && f.text == value.text)
@@ -172,7 +139,11 @@ fn schema_fallback(document: &Html, facts: &mut Vec<Fact>) {
     }
     let blocks = Selector::parse("script[type='application/ld+json']").unwrap();
     let max = facts.len() + 32;
-    for script in document.select(&blocks).take(8) {
+    for script in document
+        .select(&blocks)
+        .take(8)
+        .filter(|el| crate::content::visibility::displayed(*el))
+    {
         let raw = script.text().collect::<String>();
         if raw.len() > 128 * 1024 {
             continue;
