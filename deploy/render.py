@@ -82,7 +82,7 @@ def post_capture(endpoint, params, page):
                 created.unlink()
 
 
-def render(page, env, robots=None):
+def render(page, env, metadata=None):
     html = page["html"]
     mode = env.get("XYZ_RENDER", "auto")
     if mode == "off":
@@ -110,11 +110,14 @@ def render(page, env, robots=None):
         raise_for_access(reply)
         if reply["url"] != page["url"] or not 200 <= reply["statusCode"] < 300:
             raise ValueError("Capture did not serve the checked URL")
-        if robots is not None:
+        if metadata is not None:
             tags = reply.get("xRobotsTag", [])
             if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
                 raise ValueError("Invalid capture robots headers")
-            robots.extend(tags)
+            metadata["xRobotsTag"] = tags
+            layout = reply.get("layout")
+            if isinstance(layout, str) and len(layout) <= min(128 * 1024, page["max_bytes"] // 3):
+                metadata["layout"] = layout
         rendered = reply["html"]
     else:
         endpoint = env["FIRECRAWL_URL"].rstrip("/") + "/v2/scrape"
@@ -138,10 +141,10 @@ def render(page, env, robots=None):
 
 if __name__ == "__main__":
     try:
-        robots = []
-        body = render(json.loads(sys.stdin.readline()), os.environ, robots)
+        metadata = {"xRobotsTag": []}
+        body = render(json.loads(sys.stdin.readline()), os.environ, metadata)
         print(json.dumps({"type": "html", "body": base64.b64encode(body.encode()).decode(),
-                          "xRobotsTag": robots}))
+                          **metadata}))
     except DocumentUnavailable as error:
         print(json.dumps({"type": "blocked", "status_code": error.args[0], "challenged": error.args[1]}))
     except Exception:

@@ -17,6 +17,8 @@ pub(crate) mod visibility;
 
 pub use chunker::{ChunkKind, ContentChunk, chunk_html, chunk_markdown};
 pub use document::{RenderedDocument, render_document};
+pub(crate) use visibility::parse_snapshot;
+pub use visibility::{Layout, Visibility};
 
 /// Longest text returned per page, in characters, unless the caller asks for
 /// a different limit.

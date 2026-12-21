@@ -508,7 +508,7 @@ pub struct ScrapeResult {
     pub http: Option<crate::fetch::HttpMetadata>,
     /// Signals used to exclude hidden text. HTML alone cannot establish layout.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<&'static str>,
+    pub visibility: Option<crate::content::Visibility>,
     /// `ok` when the page was fetched and parsed, `error` otherwise.
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -816,6 +816,7 @@ pub(crate) async fn scrape_markup(
     let crate::fetch::ServedBody::Markup {
         http,
         body,
+        layout,
         x_robots_tag,
         last_modified,
         etag,
@@ -840,7 +841,7 @@ pub(crate) async fn scrape_markup(
     // extraction it runs off the async workers, which matters when a batch
     // scrapes several pages at once.
     crate::content::run_parser(move || {
-        let document = crate::content::parse_html(&body)?;
+        let (document, visibility) = crate::content::parse_snapshot(&body, layout.as_ref())?;
         // Metadata and links resolve against the URL the page was served
         // from — or the `<base href>` it declares — so a redirect cannot
         // mislabel canonicals or relative hrefs.
@@ -853,7 +854,7 @@ pub(crate) async fn scrape_markup(
         };
         let mut result = ScrapeResult {
             url: owned_url,
-            visibility: Some("html_only"),
+            visibility: Some(visibility),
             status: "ok",
             http,
             title: crate::content::page_title(&document),

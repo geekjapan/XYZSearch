@@ -94,19 +94,6 @@ pub struct MapReport {
     pub elapsed_ms: u64,
 }
 
-/// Read one body and learn the address it was finally served from.
-///
-/// Callers that resolve the page's own links or label their answer with the
-/// fetched URL need the final URL: redirects are followed hop by hop, so the
-/// requested address may name a different place than the markup came from.
-pub(crate) async fn body_resolved(
-    reader: &PageReader,
-    url: &str,
-    language: &crate::fetch::AcceptLanguage,
-) -> Result<(String, String), String> {
-    reader.raw_resolved(url, language).await
-}
-
 /// Whether `candidate` belongs to `seed`'s origin (scheme, host and port).
 ///
 /// A shared string prefix is not enough: `https://example.com` is a prefix of
@@ -913,9 +900,18 @@ pub async fn extract(
 ) -> Result<ExtractReport, String> {
     let limit = limit.clamp(1, MAX_RECORDS);
     let started = std::time::Instant::now();
-    let (text, final_url) = body_resolved(reader, url, language).await?;
+    let (served, final_url, _) = reader
+        .served_resolved(url, language, &crate::fetch::ConditionalHeaders::NONE)
+        .await?;
+    let (body, layout) = match served {
+        crate::fetch::ServedBody::Markup { body, layout, .. } => (body, layout),
+        crate::fetch::ServedBody::Pdf { .. } => return Err("the page is a PDF, not markup".into()),
+        crate::fetch::ServedBody::NotModified { .. } => {
+            return Err("the page answered 304 Not Modified".into());
+        }
+    };
     let (url, records, truncated) = run_parser(move || {
-        let document = parse_html(&text)?;
+        let (document, _) = crate::content::parse_snapshot(&body, layout.as_ref())?;
         // One record past the caller's limit is the truncation probe: it tells
         // the report whether the page held more than was asked for.
         let (mut records, clipped) = bounded_records(&final_url, &document, limit + 1);

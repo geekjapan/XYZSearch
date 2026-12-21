@@ -425,6 +425,7 @@ enum PageBody {
         url: reqwest::Url,
         content: String,
         html_media_type: Option<&'static str>,
+        layout: Option<crate::content::Layout>,
         /// Lower-cased media type without parameters, for structured documents.
         media_type: String,
         /// The response restrictions applicable to the reader's product token.
@@ -464,6 +465,7 @@ pub enum ServedBody {
     Markup {
         http: Option<HttpMetadata>,
         body: String,
+        layout: Option<crate::content::Layout>,
         x_robots_tag: Option<String>,
         last_modified: Option<String>,
         etag: Option<String>,
@@ -703,6 +705,7 @@ fn page_body_from_served(page: &ServedPage, metadata: &CacheMetadata) -> PageBod
         ServedPageBody::Text(content) => PageBody::Text {
             url: reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs"),
             content: content.clone(),
+            layout: None,
             html_media_type,
             media_type: page.media_type.clone(),
             x_robots_tag: page.x_robots_tag.clone(),
@@ -1159,10 +1162,11 @@ impl PageReader {
                 content,
                 html_media_type,
                 media_type,
+                layout,
                 ..
             } => tokio::task::spawn_blocking(move || {
                 if html_media_type.is_some() {
-                    let document = crate::content::parse_html(&content)?;
+                    let (document, _) = crate::content::parse_snapshot(&content, layout.as_ref())?;
                     let text = crate::content::main_text_limited(&document, max_chars);
                     let truncated = text.chars().count() > max_chars;
                     Ok::<_, String>((text, truncated))
@@ -1434,6 +1438,7 @@ impl PageReader {
                 content,
                 url: final_url,
                 x_robots_tag,
+                layout,
                 last_modified,
                 etag,
                 link_header,
@@ -1442,6 +1447,7 @@ impl PageReader {
                 ServedBody::Markup {
                     http,
                     body: content,
+                    layout,
                     x_robots_tag,
                     last_modified,
                     etag,
@@ -1539,6 +1545,7 @@ impl PageReader {
             url,
             content,
             html_media_type: Some(media_type),
+            layout,
             x_robots_tag,
             ..
         } = &mut fetched.body
@@ -1560,8 +1567,9 @@ impl PageReader {
             .await
             {
                 Ok(super::render::Output::Blocked(issue)) => return Err(FetchError::Access(issue)),
-                Ok(super::render::Output::Html(rendered, mut directives)) => {
+                Ok(super::render::Output::Html(rendered, mut directives, observed)) => {
                     let rendered = super::check_html(url, rendered).await?;
+                    *layout = observed;
                     if *content != rendered && !content.is_empty() {
                         // A script can remove a robots meta tag before the snapshot.
                         let source = std::mem::replace(content, rendered);
@@ -2387,6 +2395,7 @@ impl PageReader {
             let mut page = fetched(PageBody::Text {
                 url: response.url().clone(),
                 content,
+                layout: None,
                 html_media_type,
                 media_type: media_type.to_string(),
                 x_robots_tag,

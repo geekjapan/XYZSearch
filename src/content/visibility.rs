@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Visibility signals available without requesting a stylesheet or running a page.
+//! Visibility signals from HTML or an already rendered snapshot.
 
 use std::borrow::Cow;
 
@@ -32,8 +32,15 @@ pub(crate) fn displayed(element: ElementRef<'_>) -> bool {
         return false;
     }
     let mut child = element;
-    for parent in element.ancestors().filter_map(ElementRef::wrap) {
-        if hidden(parent) || (collapsed(parent) && children(parent).next() != Some(*child)) {
+    for (depth, parent) in element.ancestors().filter_map(ElementRef::wrap).enumerate() {
+        if depth >= super::MAX_HTML_DEPTH
+            || matches!(
+                parent.value().name(),
+                "template" | "noscript" | "script" | "style"
+            )
+            || hidden(parent)
+            || (collapsed(parent) && children(parent).next() != Some(*child))
+        {
             return false;
         }
         child = parent;
@@ -138,4 +145,86 @@ pub(crate) fn prose(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     Cow::Owned(text.chars().filter(|&c| !formatting(c)).collect())
+}
+
+/// Evidence available to an extractor. Neither case proves that a user
+/// could see every retained glyph.
+#[derive(Clone, Copy, Debug, serde::Serialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    HtmlOnly,
+    ComputedStyles,
+}
+
+/// A bounded list of tag names, child counts and CSS exclusions. The original
+/// HTML and its digest never include these hints.
+#[derive(Debug, serde::Deserialize)]
+pub struct Layout(String);
+
+pub(crate) fn parse_snapshot(
+    body: &str,
+    layout: Option<&Layout>,
+) -> Result<(scraper::Html, Visibility), String> {
+    let mut document = super::parse_html(body)?;
+    let visibility = apply_layout(&mut document, layout);
+    Ok((document, visibility))
+}
+
+/// A round trip through an HTML parser can change the tree. Verify the whole
+/// structure before assigning an observation to any element.
+pub(crate) fn apply_layout(document: &mut scraper::Html, layout: Option<&Layout>) -> Visibility {
+    let Some(layout) = layout.filter(|data| data.0.len() <= 128 * 1024) else {
+        return Visibility::HtmlOnly;
+    };
+    let selector = scraper::Selector::parse("html, body, body *").expect("static selector");
+    let mut rows = layout.0.split(',');
+    let mut changes = Vec::new();
+    for node in document.select(&selector) {
+        let Some((state, tag, count)) = rows.next().and_then(|row| {
+            let (state, rest) = row.split_at_checked(1)?;
+            let (tag, count) = rest.rsplit_once(':')?;
+            Some((state, tag, count.parse::<usize>().ok()?))
+        }) else {
+            return Visibility::HtmlOnly;
+        };
+        if !matches!(state, "+" | "-")
+            || node.value().name() != tag
+            || node.child_elements().count() != count
+        {
+            return Visibility::HtmlOnly;
+        }
+        if state == "-"
+            || (node.attr("style").is_some()
+                && !matches!(
+                    tag,
+                    "script" | "style" | "meta" | "link" | "template" | "annotation"
+                ))
+        {
+            changes.push((node.id(), state == "-"));
+        }
+    }
+    if rows.next().is_some() {
+        return Visibility::HtmlOnly;
+    }
+    for (id, hidden) in changes {
+        let mut node = document.tree.get_mut(id).expect("selected node");
+        let scraper::Node::Element(element) = node.value() else {
+            unreachable!()
+        };
+        // A stylesheet can override an inline declaration. Use the computed
+        // decision in this extraction tree, preserving explicit hidden/ARIA.
+        element
+            .attrs
+            .retain(|(name, _)| name.local.as_str() != "style");
+        if hidden && element.attr("hidden").is_none() {
+            let mut attribute = element.name.clone();
+            attribute.ns = Default::default();
+            attribute.prefix = None;
+            attribute.local = "hidden".into();
+            let index = element.attrs.partition_point(|(key, _)| key < &attribute);
+            element.attrs.insert(index, (attribute, "".into()));
+        }
+    }
+    Visibility::ComputedStyles
 }

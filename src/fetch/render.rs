@@ -106,6 +106,7 @@ enum Message {
     },
     Html {
         body: String,
+        layout: Option<crate::content::Layout>,
         #[serde(default, rename = "xRobotsTag")]
         x_robots_tag: Vec<String>,
     },
@@ -213,7 +214,11 @@ impl RenderInput {
 }
 
 pub(super) enum Output {
-    Html(String, crate::crawl::Directives),
+    Html(
+        String,
+        crate::crawl::Directives,
+        Option<crate::content::Layout>,
+    ),
     Blocked(super::AccessIssue),
 }
 
@@ -330,7 +335,11 @@ async fn run(
                     )
                     .await?;
                 }
-                Message::Html { body, x_robots_tag } => {
+                Message::Html {
+                    body,
+                    x_robots_tag,
+                    layout,
+                } => {
                     let bytes = STANDARD
                         .decode(body)
                         .map_err(|_| "invalid rendered HTML encoding")?;
@@ -346,7 +355,7 @@ async fn run(
                         x_robots_tag.iter().map(String::as_str),
                         crate::crawl::WEB_AGENT,
                     );
-                    break Output::Html(html, directives);
+                    break Output::Html(html, directives, layout);
                 }
                 Message::Blocked {
                     status_code,

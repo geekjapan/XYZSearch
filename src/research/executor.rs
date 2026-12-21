@@ -906,13 +906,14 @@ async fn read_page(
             .served_resolved_with_origin(&url, boundary.map(Into::into), &language, &conditional)
             .await?;
         let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched_at));
-        let (body, x_robots_tag, last_modified) = match served {
+        let (body, layout, x_robots_tag, last_modified) = match served {
             ServedBody::Markup {
                 body,
+                layout,
                 x_robots_tag,
                 last_modified,
                 ..
-            } => (body, x_robots_tag, last_modified),
+            } => (body, layout, x_robots_tag, last_modified),
             ServedBody::Pdf {
                 bytes,
                 last_modified,
@@ -933,6 +934,7 @@ async fn read_page(
         let (page, refresh) = off_thread(move || {
             dissect(
                 &body,
+                layout.as_ref(),
                 final_url,
                 x_robots_tag.as_deref(),
                 last_modified,
@@ -961,13 +963,14 @@ async fn read_page(
 /// target of a page-declared refresh.
 fn dissect(
     body: &str,
+    layout: Option<&crate::content::Layout>,
     url: String,
     x_robots_tag: Option<&str>,
     last_modified: Option<String>,
     fetched_at: Option<String>,
     max_chars: usize,
 ) -> Result<(PageRead, Option<String>), String> {
-    let document = crate::content::parse_html(body)?;
+    let (document, _) = crate::content::parse_snapshot(body, layout)?;
     let base = crate::content::document_base(&document, &url);
     let directives = crate::crawl::page_directives(&document, x_robots_tag);
     let links = match &base {
@@ -1321,7 +1324,7 @@ mod tests {
                 "<html><head>{head}</head><body><main><p>Text</p>\
                  <a href='/next'>next</a></main></body></html>"
             );
-            dissect(&body, "https://a.test/".into(), None, None, None, 100)
+            dissect(&body, None, "https://a.test/".into(), None, None, None, 100)
                 .unwrap()
                 .0
         };

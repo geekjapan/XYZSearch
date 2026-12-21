@@ -144,6 +144,7 @@ struct Document {
     url: String,
     title: String,
     html: String,
+    layout: Option<crate::content::Layout>,
     #[serde(default, rename = "xRobotsTag")]
     x_robots_tag: Vec<String>,
     http: Option<crate::fetch::HttpMetadata>,
@@ -157,6 +158,7 @@ pub(super) struct Snapshot {
     pub(super) url: String,
     pub(super) title: String,
     pub(super) markdown: String,
+    pub(super) visibility: crate::content::Visibility,
     pub(super) controls: Vec<Control>,
     pub(super) truncated: bool,
     pub(super) note: String,
@@ -264,7 +266,9 @@ impl Document {
     }
 
     fn snapshot(self) -> Snapshot {
-        let document = scraper::Html::parse_document(&self.html);
+        let mut document = scraper::Html::parse_document(&self.html);
+        let visibility =
+            crate::content::visibility::apply_layout(&mut document, self.layout.as_ref());
         let base = crate::content::document_base(&document, &self.url);
         let follow = !self.header_directives().nofollow
             && !crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT).nofollow;
@@ -282,6 +286,7 @@ impl Document {
         controls.truncate(40);
         Snapshot {
             facts: facts::extract(&document),
+            visibility,
             session_id: self.id,
             url: self.url,
             title: crate::content::visibility::prose(&self.title)
@@ -486,6 +491,7 @@ impl McpServer {
             x_robots_tag: page.header_directives().label(),
             http: page.http,
             body: page.html,
+            layout: page.layout,
             last_modified: None,
             etag: None,
             link_header: None,
@@ -640,6 +646,29 @@ mod tests {
         assert!(!page.markdown.contains("maskedexample"));
         assert_eq!(page.facts.len(), 1);
         assert_eq!(page.facts[0].text, "Here");
+    }
+
+    #[test]
+    fn visibility_discards_all_observations_if_the_snapshot_tree_changed() {
+        for rows in [
+            "+html:2,+body:1,+main:2,-p:0",
+            "+html:2,+body:1,+main:2,-p:0,+div:0",
+            "+html:2,+body:1,+main:2,-p:0,+p:1",
+            "+html:2,+body:1,+main:2,-p:0,+p:0,+p:0",
+        ] {
+            let document: Document = serde_json::from_value(json!({
+                "url":"https://example.org/", "title":"Article",
+                "html":"<main><p>Keep this paragraph</p><p style='display:none'>maskedexample</p></main>",
+                "layout":rows,
+            })).unwrap();
+            let page = document.snapshot();
+            assert!(matches!(
+                page.visibility,
+                crate::content::Visibility::HtmlOnly
+            ));
+            assert!(page.markdown.contains("Keep this paragraph"));
+            assert!(!page.markdown.contains("maskedexample"));
+        }
     }
 
     #[test]

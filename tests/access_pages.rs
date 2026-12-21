@@ -655,8 +655,9 @@ async fn visibility_uses_computed_styles_without_rewriting_a_rendered_snapshot()
     assert_eq!(page["digest"], rustxng::crawl::body_digest(html.as_bytes()));
     assert!(!page.to_string().contains("maskedexample"));
     assert_eq!(page["visibility"], "computed_styles");
-    let read = reader.read(&url, 4096).await.unwrap();
-    let (status, crawl) = get_json(&app, &format!("/crawl?url={url}&max_pages=1")).await;
+    // Use distinct cache keys to count each of the three explicit reads.
+    let read = reader.read(&format!("{url}?read"), 4096).await.unwrap();
+    let (status, crawl) = get_json(&app, &format!("/crawl?url={url}?crawl&max_pages=1")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(crawl["pages"][0]["visibility"], "computed_styles");
     for text in [
