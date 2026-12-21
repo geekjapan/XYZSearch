@@ -44,6 +44,7 @@ fn build_jobs(folder: &Path) {
             "processed":processed,"errors":errors,"indexed":0,"message":"private-message"}});
         if id == JOB {
             state["theme"] = config.clone();
+            state["progress"]["completed_at_ms"] = json!(i64::MAX);
             state["progress"]["exploration"] = json!({"remaining":3, "reason":"page_budget",
                 "failures":{"challenge":1,"robots":1,"rate_limited":1,"private-string":1}});
         }
@@ -203,6 +204,7 @@ async fn fixture_worker() {
     assert_eq!(theme["index"]["languages"]["ja"], 1);
     assert_eq!(theme["due"], 1);
     let latest = &theme["latest"];
+    assert!(latest["completed_at"].is_null());
     assert_eq!(latest["successes"], 2);
     assert_eq!(latest["remaining"], 3);
     assert_eq!(latest["errors"], 4);
