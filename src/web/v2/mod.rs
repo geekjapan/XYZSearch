@@ -236,11 +236,17 @@ struct Search {
     _async_scraping: pages::SdkDefault<false>,
     #[serde(default, rename = "highlights")]
     _highlights: pages::SdkDefault<false>,
+    #[serde(default, rename = "domainTools")]
+    _domain_tools: pages::SdkDefault<false>,
+    #[serde(default, rename = "enrichment")]
+    _enrichment: pages::SdkDefault<false>,
+    #[serde(default, rename = "toolDetail", deserialize_with = "compact_detail")]
+    _tool_detail: (),
     #[serde(default, deserialize_with = "search_scrape")]
     scrape_options: SearchScrape,
     include_domains: Option<Vec<String>>,
     exclude_domains: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "search_sources")]
+    #[serde(default, deserialize_with = "search_names")]
     sources: Option<Vec<String>>,
     #[serde(rename = "origin")]
     _origin: Option<serde::de::IgnoredAny>,
@@ -248,25 +254,35 @@ struct Search {
     _integration: Option<serde::de::IgnoredAny>,
 }
 
-fn search_sources<'de, D: serde::Deserializer<'de>>(
+fn compact_detail<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    if String::deserialize(input)? == "compact" {
+        Ok(())
+    } else {
+        Err(serde::de::Error::custom(
+            "Only compact toolDetail is supported",
+        ))
+    }
+}
+
+fn search_names<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> Result<Option<Vec<String>>, D::Error> {
     #[derive(Deserialize)]
-    enum Source {
+    enum Named {
         #[serde(rename = "type")]
         Type(String),
     }
 
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum Sources {
+    enum List {
         Names(Vec<String>),
-        Objects(Vec<Source>),
+        Objects(Vec<Named>),
     }
 
-    Ok(Some(match Sources::deserialize(input)? {
-        Sources::Names(names) => names,
-        Sources::Objects(objects) => objects.into_iter().map(|Source::Type(name)| name).collect(),
+    Ok(Some(match List::deserialize(input)? {
+        List::Names(names) => names,
+        List::Objects(objects) => objects.into_iter().map(|Named::Type(name)| name).collect(),
     }))
 }
 
@@ -284,7 +300,8 @@ fn search_scrape<'de, D: serde::Deserializer<'de>>(input: D) -> Result<SearchScr
     #[derive(Deserialize, Default)]
     #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
     struct Options {
-        formats: Vec<String>,
+        #[serde(deserialize_with = "search_names")]
+        formats: Option<Vec<String>>,
         wait_for: u32,
         #[serde(rename = "skipTlsVerification")]
         _skip_tls_verification: pages::SdkDefault<false>,
@@ -300,7 +317,7 @@ fn search_scrape<'de, D: serde::Deserializer<'de>>(input: D) -> Result<SearchScr
     match (
         opts.wait_for,
         opts.page.markdown_only(),
-        opts.formats.as_slice(),
+        opts.formats.as_deref().unwrap_or_default(),
     ) {
         (0, true, []) => Ok(SearchScrape::NoFormats),
         (0, true, [format]) if format == "markdown" => Ok(SearchScrape::Markdown),
@@ -322,32 +339,31 @@ fn search_timeout<'de, D: serde::Deserializer<'de>>(
 
 // A derived struct also accepts positional arrays. Require a named object
 // and keep the original entries so serde can still reject duplicate keys.
-struct SearchBody(Search);
+struct Object<T>(T);
 
-impl<'de> Deserialize<'de> for SearchBody {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = SearchBody;
+        struct Visitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+            type Value = Object<T>;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a search request object")
+                f.write_str("a request object")
             }
 
             fn visit_map<M: serde::de::MapAccess<'de>>(
                 self,
                 map: M,
             ) -> Result<Self::Value, M::Error> {
-                Search::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-                    .map(SearchBody)
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
             }
         }
-        input.deserialize_map(Visitor)
+        input.deserialize_map(Visitor(std::marker::PhantomData))
     }
 }
 
-async fn search(session: Session, body: Result<Json<SearchBody>, JsonRejection>) -> Answer {
-    let Json(SearchBody(input)) = body.map_err(|err| Error(err.status(), err.body_text()))?;
+async fn search(session: Session, body: Result<Json<Object<Search>>, JsonRejection>) -> Answer {
+    let Json(Object(input)) = body.map_err(|err| Error(err.status(), err.body_text()))?;
     with_timeout(
         session.started,
         input.timeout,

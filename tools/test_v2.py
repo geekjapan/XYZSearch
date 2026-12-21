@@ -191,6 +191,10 @@ def check():
     request("browser", dict(url=public), token="reader", status=400)
     request("browser/id/execute", dict(code="example"), status=422)
     request("map", dict(url=public), token="reader", status=400)
+    request("map", dict(url=public, ignoreQueryParameters=False, origin="cli", integration="test"),
+            token="reader", status=400)
+    request("map", [public, 5, "", "include", False, False, "local", False, True, None, None],
+            token="reader", status=422)
     for value in (True, None, 0, "false"):
         request("map", dict(url=public, ignoreQueryParameters=value), token="reader", status=422)
     duplicate = br'{"url":"https://example.org","ignoreQueryParameters":true,"ignoreQuery\u0050arameters":false}'

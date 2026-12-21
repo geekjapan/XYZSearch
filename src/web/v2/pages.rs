@@ -208,12 +208,22 @@ pub(super) struct Map {
     search: Option<String>,
     sitemap: Option<String>,
     include_subdomains: Option<bool>,
+    #[serde(default, rename = "ignoreQueryParameters")]
+    _ignore_query_parameters: SdkDefault<false>,
     mode: Option<String>,
     search_results: Option<bool>,
     links: Option<bool>,
+    #[serde(rename = "origin")]
+    _origin: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "integration")]
+    _integration: Option<serde::de::IgnoredAny>,
 }
 
-pub(super) async fn map(session: Session, Input { data: input, .. }: Input<Map>) -> Answer {
+pub(super) async fn map(
+    session: Session,
+    body: Result<Json<Object<Map>>, JsonRejection>,
+) -> Answer {
+    let Json(Object(input)) = body.map_err(|err| Error(err.status(), err.body_text()))?;
     let mut args = json!({"url":input.url,"limit":input.limit.unwrap_or(200),"search":input.search,
         "sitemap":input.sitemap,"include_subdomains":input.include_subdomains,
         "mode":input.mode,"links":input.links,"search_results":input.search_results});

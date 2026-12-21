@@ -54,7 +54,7 @@ var (
 	}
 	searchScrape = schema{
 		"onlyMainContent": oneOf(true), "skipTlsVerification": oneOf(false),
-		"formats": list(0, 1, oneOf("markdown")), "waitFor": unsigned(0, 0),
+		"formats": nameList(0, 1, oneOf("markdown")), "waitFor": unsigned(0, 0),
 		"actions": list(0, 0, nil),
 	}
 	scrape = schema{
@@ -66,20 +66,22 @@ var (
 		"url": text, "search": func(v any) bool { s, ok := v.(string); return ok && len(s) <= 512 },
 		"sitemap": oneOf("include", "only", "skip"), "mode": mode, "limit": unsigned(1, 200),
 		"includeSubdomains": boolean, "searchResults": boolean, "links": boolean,
+		"ignoreQueryParameters": oneOf(false),
 	}
 	search = schema{
 		"query": text, "limit": unsigned(1, 10), "lang": text, "mode": mode,
 		"country": text, "timeout": unsigned(1, 300000),
 		"ignoreInvalidURLs": oneOf(false), "asyncScraping": oneOf(false), "highlights": oneOf(false),
+		"toolDetail": oneOf("compact"), "domainTools": oneOf(false), "enrichment": oneOf(false),
 		"includeDomains": list(0, math.MaxInt, text), "excludeDomains": list(0, math.MaxInt, text),
-		"sources":       sourceList(3, oneOf("web", "images", "news")),
+		"sources":       nameList(1, 3, oneOf("web", "images", "news")),
 		"scrapeOptions": func(v any) bool { _, ok := v.(fields); return ok },
 	}
 )
 
-func sourceList(max int, name check) check {
-	names := list(1, max, name)
-	objects := list(1, max, func(v any) bool {
+func nameList(min, max int, name check) check {
+	names := list(min, max, name)
+	objects := list(min, max, func(v any) bool {
 		object, _ := v.(fields)
 		return len(object) == 1 && name(object["type"])
 	})
@@ -88,7 +90,7 @@ func sourceList(max int, name check) check {
 
 func (f fields) webOnly() bool {
 	sources, set := f["sources"]
-	return !set || sourceList(1, oneOf("web"))(sources)
+	return !set || nameList(1, 1, oneOf("web"))(sources)
 }
 
 func (f fields) localeSupported() bool {
@@ -184,9 +186,33 @@ func readFields(raw []byte, route string) fields {
 	return f
 }
 
-// Reject duplicate keys in the request, its scrapeOptions object and the
-// entire search sources tree, including escaped copies. Other values stay
-// opaque so unsupported legacy options keep their original routing.
+// Check only the immediate format objects. Unsupported values, including
+// non-lists and nested legacy options, retain their normal fallback policy.
+func readSearchFormats(d *json.Decoder) (any, bool) {
+	var items []json.RawMessage
+	if d.Decode(&items) != nil || items == nil {
+		return nil, true
+	}
+	formats := make([]any, len(items))
+	for i, raw := range items {
+		switch raw[0] {
+		case '{':
+			object := readFields(raw, "flat")
+			if object == nil {
+				return nil, false
+			}
+			formats[i] = object
+		case '"':
+			if json.Unmarshal(raw, &formats[i]) != nil {
+				return nil, false
+			}
+		}
+	}
+	return formats, true
+}
+
+// Reject duplicate keys in the request, its scrapeOptions object, search
+// format objects and the entire search sources tree, including escaped copies.
 func readValue(d *json.Decoder, scope string) (any, bool) {
 	token, err := d.Token()
 	if err != nil {
@@ -205,13 +231,19 @@ func readValue(d *json.Decoder, scope string) (any, bool) {
 			switch {
 			case scope == "sources" || scope == "search" && strings.EqualFold(key, "sources"):
 				value, ok = readValue(d, "sources")
-			case scope != "scrapeOptions" && strings.EqualFold(key, "scrapeOptions"):
+			case scope == "searchScrape" && key == "formats":
+				value, ok = readSearchFormats(d)
+			case scope != "flat" && scope != "searchScrape" && strings.EqualFold(key, "scrapeOptions"):
 				// Rollout eligibility has always distinguished an options
 				// object from an unsupported scalar or list.
 				var raw json.RawMessage
 				ok = d.Decode(&raw) == nil
 				if ok && raw[0] == '{' {
-					options := readFields(raw, "scrapeOptions")
+					nested := "flat"
+					if scope == "search" && key == "scrapeOptions" {
+						nested = "searchScrape"
+					}
+					options := readFields(raw, nested)
 					value, ok = options, options != nil
 				}
 			default:
