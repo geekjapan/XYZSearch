@@ -2202,6 +2202,26 @@ mod tests {
     }
 
     #[test]
+    fn a_version_must_match_all_components_in_the_heading_or_lead() {
+        let reference = page(
+            "https://guide.example/reference",
+            "Nova file formats",
+            "Added the binary archive format in Nova 1.6.",
+        );
+        for (title, body) in [
+            (
+                "Nova archive formats",
+                "Nova 2.1.6 added the binary archive format.",
+            ),
+            ("Nova binary archive 1.6.3", "A general guide."),
+        ] {
+            let pages = [page("https://guide.example/other", title, body), reference];
+            let hits = LocalIndex::rank_snapshot("Nova 1.6 binary archive", &pages).unwrap();
+            assert_eq!(hits[0].url, reference.url, "{hits:?}");
+        }
+    }
+
+    #[test]
     fn a_version_number_without_the_requested_name_cannot_outweigh_the_topic() {
         let pages = [
             page(
@@ -2467,6 +2487,23 @@ mod tests {
         assert!(
             hits.iter()
                 .all(|hit| hit.url.ends_with("network/device/scan"))
+        );
+    }
+
+    #[test]
+    fn two_general_words_cannot_replace_the_topic_of_a_mixed_question() {
+        let pages = [page(
+            "https://manual.example/cargo/overview",
+            "Cargo build",
+            "A guide to dependency downloads.",
+        )];
+        let hits = LocalIndex::rank_snapshot("cargo build 木星 地質 探査", &pages).unwrap();
+        assert!(hits.is_empty(), "{hits:?}");
+        assert_eq!(
+            LocalIndex::rank_snapshot("cargo build", &pages)
+                .unwrap()
+                .len(),
+            1
         );
     }
 
