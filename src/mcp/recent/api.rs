@@ -88,7 +88,11 @@ impl Api<'_> {
             })?;
         let data = serde_json::from_slice(&body);
         if status != 200 {
-            return Err(failure(status, &data.unwrap_or(Value::Null)));
+            let data = data.unwrap_or(Value::Null);
+            if self.provider == Provider::Reddit && status == 403 && data["reason"] == "private" {
+                return Err(Reason::Private);
+            }
+            return Err(failure(status, &data));
         }
         data.map_err(|_| Reason::InvalidResponse)
     }

@@ -19,6 +19,8 @@ pub enum Kind {
     Site,
     Account,
     Post,
+    Comment,
+    Community,
     Other,
 }
 
@@ -35,6 +37,8 @@ pub(super) fn provider(host: &str) -> Option<Provider> {
     match host {
         "x.com" | "www.x.com" | "mobile.x.com" | "twitter.com" | "www.twitter.com"
         | "mobile.twitter.com" | "m.twitter.com" => Some(Provider::X),
+        "www.reddit.com" | "reddit.com" | "old.reddit.com" | "new.reddit.com" | "np.reddit.com"
+        | "m.reddit.com" | "redd.it" => Some(Provider::Reddit),
         _ => None,
     }
 }
@@ -56,7 +60,8 @@ pub(super) fn from_url(url: &Url) -> Option<Link> {
     let parts: Vec<_> = path.split('/').skip(1).collect();
     let (kind, id) = match provider {
         Provider::X => x_target(&parts),
-        Provider::Reddit | Provider::Youtube => return None,
+        Provider::Reddit => reddit_target(url.host_str()? == "redd.it", &parts),
+        Provider::Youtube => return None,
     };
     Some(Link {
         provider,
@@ -71,7 +76,11 @@ impl Link {
         let id = self.id?;
         match self.provider {
             Provider::X => Some(format!("social:x:{id}")),
-            Provider::Reddit | Provider::Youtube => None,
+            Provider::Reddit if self.kind == Kind::Comment => {
+                Some(format!("social:reddit:t1_{id}"))
+            }
+            Provider::Reddit => Some(format!("social:reddit:t3_{id}")),
+            Provider::Youtube => None,
         }
     }
 }
@@ -121,5 +130,43 @@ fn x_target(parts: &[&str]) -> (Kind, Option<String>) {
         (Kind::Post, id)
     } else {
         (Kind::Other, None)
+    }
+}
+
+pub(crate) fn reddit_id(raw: &str) -> Option<String> {
+    let id = raw.strip_prefix("t3_").unwrap_or(raw);
+    (!id.is_empty() && id.len() <= 13 && id.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| id.to_ascii_lowercase())
+}
+
+fn reddit_target(short: bool, parts: &[&str]) -> (Kind, Option<String>) {
+    if parts.is_empty() {
+        return (Kind::Site, None);
+    }
+    let (kind, id) = if short {
+        match parts {
+            [id] => (Kind::Post, reddit_id(id)),
+            _ => (Kind::Other, None),
+        }
+    } else {
+        match parts {
+            ["r", sub] if !sub.is_empty() => (Kind::Community, None),
+            ["u" | "user", name] if !name.is_empty() => (Kind::Account, None),
+            ["r", _, "comments", id]
+            | ["r", _, "comments", id, _]
+            | ["comments", id]
+            | ["comments", id, _] => (Kind::Post, reddit_id(id)),
+            ["r", _, "comments", post, _, id] | ["comments", post, _, id]
+                if reddit_id(post).is_some() =>
+            {
+                (Kind::Comment, reddit_id(id))
+            }
+            _ => (Kind::Other, None),
+        }
+    };
+    if matches!(kind, Kind::Post | Kind::Comment) && id.is_none() {
+        (Kind::Other, None)
+    } else {
+        (kind, id)
     }
 }

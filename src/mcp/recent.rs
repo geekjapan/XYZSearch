@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod api;
 mod policy;
+mod reddit;
 mod x;
 
 #[derive(
@@ -52,6 +53,13 @@ struct Recent {
     #[serde(default)]
     #[schemars(length(max = 10))]
     lookup: Vec<String>,
+    /// Request a bounded comment tree for one known Reddit post.
+    #[serde(default)]
+    comments: bool,
+    /// One Reddit keyword search page by default. Allow a second only when needed.
+    #[serde(default = "one_page")]
+    #[schemars(range(min = 1, max = 2))]
+    reddit_pages: usize,
     /// UTC calendar days including today, default 30. Does not filter known IDs.
     #[serde(default = "month")]
     #[schemars(range(min = 1, max = 365))]
@@ -65,6 +73,9 @@ struct Recent {
     #[serde(default)]
     language: String,
 }
+fn one_page() -> usize {
+    1
+}
 fn month() -> u32 {
     30
 }
@@ -76,12 +87,14 @@ fn local() -> String {
 enum Plan {
     Search(Box<SearchRequest>),
     X(String),
+    Reddit { id: String, comments: bool },
 }
 
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 enum Details {
     X(x::Post),
+    Reddit(reddit::Post),
 }
 
 struct Item {
@@ -238,6 +251,15 @@ impl McpServer {
 
 impl McpServer {
     fn plan_recent(&self, args: &Recent, verify: bool) -> Result<Plan, String> {
+        if !(1..=reddit::MAX_PAGES).contains(&args.reddit_pages)
+            || args.reddit_pages > 1
+                && (!args.sources.contains(&Source::Reddit) || !args.lookup.is_empty())
+        {
+            return Err("reddit_pages must be 1 or 2 for Reddit keyword search".into());
+        }
+        if args.comments && (args.lookup.is_empty() || !args.sources.contains(&Source::Reddit)) {
+            return Err("comments requires lookup of a Reddit post".into());
+        }
         if !args.lookup.is_empty() {
             if args.sources.len() != 1
                 || args.lookup.len() > SEARCH_LIMIT
@@ -266,11 +288,14 @@ impl McpServer {
                     }
                     let id = match provider {
                         Provider::X => social::x_id(raw),
+                        Provider::Reddit => social::reddit_id(raw),
                         _ => None,
                     };
                     id.or_else(|| {
                         social::classify(raw)
-                            .filter(|link| link.provider == provider)
+                            .filter(|link| {
+                                link.provider == provider && link.kind == social::Kind::Post
+                            })
                             .and_then(|link| link.id)
                     })
                     .ok_or("invalid provider ID or URL")
@@ -278,6 +303,10 @@ impl McpServer {
                 .collect::<Result<BTreeSet<_>, _>>()?;
             return match provider {
                 Provider::X if ids.len() == 1 => Ok(Plan::X(ids.into_iter().next().unwrap())),
+                Provider::Reddit if ids.len() == 1 => Ok(Plan::Reddit {
+                    id: ids.into_iter().next().unwrap(),
+                    comments: args.comments,
+                }),
                 _ => Err("unsupported provider lookup or too many distinct IDs".into()),
             };
         }
@@ -339,10 +368,17 @@ impl McpServer {
         let mut articles = BTreeMap::<String, Article>::new();
         let batches = futures::future::join_all(args.sources.iter().map(|&source| {
             let plan = plan.clone();
+            let page_limit = if source == Reddit {
+                args.reddit_pages
+            } else {
+                1
+            };
             async move {
                 let timer = std::time::Instant::now();
                 let window = requested.for_source(source);
-                let (results, mut stats) = self.recent_batch(source, plan, window.start).await;
+                let (results, mut stats) = self
+                    .recent_batch(source, plan, window.start, page_limit)
+                    .await;
                 stats.elapsed_ms = timer.elapsed().as_millis() as u64;
                 (results, stats, window)
             }
@@ -508,6 +544,7 @@ impl McpServer {
         source: Source,
         plan: Plan,
         start: NaiveDate,
+        page_limit: usize,
     ) -> (Vec<Item>, Comparison) {
         use Source::*;
         let mut stats = Comparison {
@@ -518,7 +555,7 @@ impl McpServer {
             },
             usage: source.provider().map(Provider::usage),
             requests: Some(0),
-            page_limit: 1,
+            page_limit,
             ..Comparison::default()
         };
         if source != Local && self.searcher.is_local_only() {
@@ -531,11 +568,12 @@ impl McpServer {
                 Ok(mut api) => match &plan {
                     Plan::Search(request) => api.search(&request.query.raw, start).await,
                     Plan::X(id) => api.x_posts(x::Request::Lookup(id)).await,
+                    Plan::Reddit { id, comments } => api.reddit_lookup(id, *comments).await,
                 },
             };
             return match results {
                 Ok(items) => {
-                    stats.pages = 1;
+                    stats.pages = stats.pages.max(1);
                     (items, stats)
                 }
                 Err(reason) => {
@@ -600,13 +638,7 @@ impl api::Api<'_> {
         use Provider::*;
         let limit = SEARCH_LIMIT.to_string();
         let data = match self.provider {
-            Reddit => {
-                self.get(
-                    "/search",
-                    &[("q", query), ("sort", "new"), ("limit", &limit)],
-                )
-                .await?
-            }
+            Reddit => return self.reddit_search(query).await,
             Youtube => {
                 self.get(
                     "/youtube/v3/search",
@@ -623,54 +655,31 @@ impl api::Api<'_> {
             }
             X => return self.x_posts(x::Request::Search { query, start }).await,
         };
-        let (items, next) = if self.provider == Reddit {
-            (&data["data"]["children"], &data["data"]["after"])
-        } else {
-            (&data["items"], &data["nextPageToken"])
-        };
+        let (items, next) = (&data["items"], &data["nextPageToken"]);
         self.stats.has_more = next.as_str().is_some_and(|token| !token.is_empty());
         Ok(items
             .as_array()
             .ok_or(Reason::InvalidResponse)?
             .iter()
             .take(SEARCH_LIMIT)
-            .filter_map(|row| social_item(self.provider, row).map(Item::from))
+            .filter_map(|row| youtube_item(row).map(Item::from))
             .collect())
     }
 }
-fn social_item(source: Provider, row: &Value) -> Option<SearchResult> {
-    let mut hit = SearchResult::default();
-    match source {
-        Provider::Reddit => {
-            let p = &row["data"];
-            hit.url = format!(
-                "https://www.reddit.com/{}",
-                p["permalink"].as_str()?.strip_prefix('/')?
-            );
-            hit.title = p["title"].as_str()?.into();
-            hit.content = p["selftext"].as_str().unwrap_or_default().into();
-            hit.published_date =
-                chrono::DateTime::from_timestamp(p["created_utc"].as_f64()? as i64, 0)
-                    .map(|d| d.to_rfc3339());
-            hit.metadata.insert("score".into(), p["score"].to_string());
-            hit.metadata
-                .insert("comments".into(), p["num_comments"].to_string());
-        }
-        Provider::Youtube => {
-            hit.url = format!(
-                "https://www.youtube.com/watch?v={}",
-                row["id"]["videoId"].as_str()?
-            );
-            hit.title = row["snippet"]["title"].as_str()?.into();
-            hit.content = row["snippet"]["description"]
-                .as_str()
-                .unwrap_or_default()
-                .into();
-            hit.published_date = Some(row["snippet"]["publishedAt"].as_str()?.into());
-        }
-        Provider::X => return None,
-    }
-    Some(hit)
+fn youtube_item(row: &Value) -> Option<SearchResult> {
+    Some(SearchResult {
+        url: format!(
+            "https://www.youtube.com/watch?v={}",
+            row["id"]["videoId"].as_str()?
+        ),
+        title: row["snippet"]["title"].as_str()?.into(),
+        content: row["snippet"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .into(),
+        published_date: Some(row["snippet"]["publishedAt"].as_str()?.into()),
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -680,15 +689,8 @@ mod tests {
     use rmcp::model::CallToolRequestParams;
 
     #[test]
-    fn social_links_dates_and_distinct_metrics() {
-        let reddit=social_item(Provider::Reddit,&json!({"data":{"title":"News","permalink":"/r/news/a","created_utc":1704067200,"score":12,"num_comments":3}})).unwrap();
-        assert_eq!(reddit.url, "https://www.reddit.com/r/news/a");
-        assert_eq!(reddit.metadata["comments"], "3");
-        assert_eq!(
-            reddit.published_date.as_deref(),
-            Some("2024-01-01T00:00:00+00:00")
-        );
-        let youtube=social_item(Provider::Youtube,&json!({"id":{"videoId":"abc"},"snippet":{"title":"News","publishedAt":"2024-01-02T00:00:00Z"}})).unwrap();
+    fn youtube_link_from_search_result() {
+        let youtube=youtube_item(&json!({"id":{"videoId":"abc"},"snippet":{"title":"News","publishedAt":"2024-01-02T00:00:00Z"}})).unwrap();
         assert_eq!(youtube.url, "https://www.youtube.com/watch?v=abc");
     }
 

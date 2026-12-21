@@ -27,7 +27,12 @@ pub(in crate::mcp) struct Capability {
     reason: Option<Reason>,
     max_search_days: u32,
     lookup_limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_depth: Option<usize>,
     page_limit: usize,
+    max_pages: usize,
     result_limit: usize,
     timeout_seconds: u64,
     usage: &'static str,
@@ -202,8 +207,17 @@ impl McpServer {
                         available: reason.is_none(),
                         reason,
                         max_search_days: provider.max_search_days(),
-                        lookup_limit: usize::from(provider == Provider::X),
+                        lookup_limit: usize::from(provider != Provider::Youtube),
+                        comment_limit: (provider == Provider::Reddit)
+                            .then_some(reddit::COMMENT_LIMIT),
+                        comment_depth: (provider == Provider::Reddit)
+                            .then_some(reddit::COMMENT_DEPTH),
                         page_limit: 1,
+                        max_pages: if provider == Provider::Reddit {
+                            reddit::MAX_PAGES
+                        } else {
+                            1
+                        },
                         result_limit: SEARCH_LIMIT,
                         timeout_seconds: TIMEOUT_SECONDS,
                         usage: provider.usage(),

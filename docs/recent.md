@@ -66,6 +66,23 @@ An X search result's `social.kind` distinguishes a site, account, post or other 
 
 For API posts, `timeline[].title` holds the supplied text without rewriting. `details` carries the post ID, timestamp and available author attribution. Follow [X's display requirements](https://docs.x.com/developer-terms/display-requirements) for branding, unmodified text, linked author, timestamp and interactions. Where those requirements cannot be met, present the source link alone. `private`, `deleted`, and `access_denied` require distinct provider signals. `not_found` alone cannot establish why the post disappeared.
 
+## Reddit posts and comments
+
+[Post search](https://www.reddit.com/dev/api/#GET_search) requires explicit Reddit approval. Search never requests the linked page or comments. Set `reddit_pages: 2` to allow one continuation when Reddit supplies a cursor and the rate limit allows it. Each page contains up to ten hits. A second-page failure keeps the first sample and reports the reason. Use `lookup` with one distinct ID, a `t3_` fullname, or a public post URL for [post metadata and text](https://www.reddit.com/dev/api/#GET_api_info). An external link stays in `details.outbound_url`. Only Reddit's own post text can supply the post snippet.
+
+```json
+{
+  "mode": "external",
+  "sources": ["reddit"],
+  "lookup": ["ab123"],
+  "comments": true
+}
+```
+
+`comments: true` selects the [thread endpoint](https://www.reddit.com/dev/api/#GET_comments_{article}) in place of post lookup. The server reads up to 20 comments across three levels in one request. `details.comment_count` is Reddit's reported count. Read `details.comments.retrieved`, `items`, `deleted`, and `has_more` for the actual sample. Each item includes a parent fullname, a direct citation, and a bounded body. The server never follows a `more` link automatically.
+
+Reddit data stays in this tool response. XYZSearch neither indexes the response nor forwards it to its configured research LLM. It skips material marked deleted or removed. Enable this provider only for clients and data uses covered by [Reddit's terms](https://redditinc.com/policies/data-api-terms). Clients are responsible for their own storage, deletion, display, and any further transfer to a model. [Remove deleted content and related identifiers](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
+
 ## Coverage and outcomes
 
 `comparison.<source>.articles` counts the distinct dated sample, never the total number of posts. A shared URL counts once per source and once in the timeline on its earliest observed date. Metrics retain their native units. Missing metrics are unknown. Fewer than two observed dates sets `insufficient_period` to true.
