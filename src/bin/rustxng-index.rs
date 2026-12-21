@@ -69,8 +69,9 @@ const SITEMAP_MAX_BYTES: usize = 10 * 1024 * 1024;
 const SITEMAP_MAX_LOCATIONS: usize = 50_000;
 /// Longest pause after a 429/503 without a usable `Retry-After`.
 const DEFAULT_BACKOFF: Duration = Duration::from_secs(30);
-/// Longest `Retry-After` we are willing to honour.
+/// Longer server delays defer this host to a future run.
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+const MAX_CRAWL_DELAY: Duration = Duration::from_secs(30);
 
 fn usage() {
     println!(
@@ -1224,6 +1225,7 @@ enum Resource {
 
 #[derive(Debug)]
 enum FetchError {
+    Deferred,
     RobotsBlocked,
     Backoff,
     Failed,
@@ -1377,6 +1379,7 @@ struct Crawl {
     robots: Mutex<HashMap<String, Arc<OnceLock<Arc<Robots>>>>>,
     /// Earliest time the next request to a host may start.
     next_slot: Mutex<HashMap<String, Instant>>,
+    deferred: Mutex<HashSet<String>>,
     wake: Condvar,
     stopped: AtomicBool,
     /// Pages claimed per host, against `max_per_host`.
@@ -1429,6 +1432,7 @@ impl Crawl {
             sitemap_hints: Mutex::new(HashMap::new()),
             robots: Mutex::new(HashMap::new()),
             next_slot: Mutex::new(HashMap::new()),
+            deferred: Mutex::default(),
             wake: Condvar::new(),
             stopped: AtomicBool::new(false),
             per_host: Mutex::new(HashMap::new()),
@@ -1772,6 +1776,14 @@ impl Crawl {
                 return Err(FetchError::Failed);
             }
             let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+            if self
+                .deferred
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(host)
+            {
+                return Err(FetchError::Deferred);
+            }
             let spacing = if resource == Resource::Robots {
                 delay
             } else {
@@ -1781,6 +1793,9 @@ impl Crawl {
                     return Err(FetchError::RobotsBlocked);
                 }
                 if let Some(own) = robots.crawl_delay() {
+                    if own > MAX_CRAWL_DELAY {
+                        return Err(FetchError::Deferred);
+                    }
                     own.max(delay)
                 } else {
                     delay
@@ -1806,7 +1821,17 @@ impl Crawl {
             }
             let response = request.send().map_err(|_| FetchError::Failed)?;
             if matches!(response.status().as_u16(), 429 | 503) {
-                let pause = retry_after(&response);
+                let pause =
+                    rustxng::robots::retry_after(response.headers()).unwrap_or(DEFAULT_BACKOFF);
+                if pause > MAX_BACKOFF {
+                    self.deferred
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(host.to_string());
+                    self.note_discovery_incomplete();
+                    self.counters.backoffs.fetch_add(1, Ordering::Relaxed);
+                    return Err(FetchError::Deferred);
+                }
                 self.back_off(host, pause);
                 if resource == Resource::Sitemap {
                     self.counters.failed.fetch_add(1, Ordering::Relaxed);
@@ -3371,19 +3396,6 @@ fn queue_links(crawl: &Crawl, links: Vec<String>, depth: usize) {
     }
 }
 
-/// How long to stay away after a 429/503, from `Retry-After` when it is given
-/// in seconds.
-fn retry_after(response: &reqwest::blocking::Response) -> Duration {
-    response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_BACKOFF)
-        .min(MAX_BACKOFF)
-}
-
 /// The language of a page: its `lang` attribute, else a script heuristic.
 fn page_language(html: &Html, title: &str, body: &str) -> String {
     if let Ok(selector) = Selector::parse("html[lang]") {
@@ -3447,6 +3459,11 @@ fn fetch(
         if_modified_since,
     ) {
         Ok(response) => response,
+        Err(FetchError::Deferred) => {
+            counters.failed.fetch_add(1, Ordering::Relaxed);
+            crawl.note_discovery_incomplete();
+            return Fetch::Skipped;
+        }
         Err(FetchError::RobotsBlocked) => {
             counters.robots_blocked.fetch_add(1, Ordering::Relaxed);
             crawl.note_discovery_incomplete();

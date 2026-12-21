@@ -110,10 +110,6 @@ const MAX_CONCURRENT: usize = 4;
 /// Time for connecting, redirects and the whole body.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_REDIRECTS: usize = 5;
-/// The longest a `Retry-After` is allowed to hold one fetch, whatever the
-/// server asked for — bounded below `FETCH_TIMEOUT` so the retry still
-/// leaves room for its own answer.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(6);
 /// How long a site's robots.txt is remembered.
 const ROBOTS_TTL: Duration = Duration::from_secs(3600);
 /// Robots policies are remembered per origin; the cache is capped so a
@@ -816,6 +812,7 @@ pub struct PageReader {
     verify_tls: bool,
     /// robots.txt per origin (scheme, host and port), kept for at most an hour.
     robots: Arc<Mutex<RobotsCache>>,
+    pacing: Arc<super::pacing::Pacing>,
     /// Optional external backend, such as a provider API. `None` keeps the
     /// direct fetcher.
     source: Option<Arc<dyn crate::fetch::PageSource>>,
@@ -876,6 +873,7 @@ impl PageReader {
             page_cache: PageCache::default(),
             extracted: ExtractedCache::default(),
             robots: Arc::new(Mutex::new(HashMap::new())),
+            pacing: Arc::default(),
             source: None,
             renderer_fallback: crate::settings::PageRendererFallback::default(),
             max_body_bytes: MAX_BODY_BYTES,
@@ -1498,16 +1496,21 @@ impl PageReader {
         {
             return Err("browser requires a public HTTP(S) URL without credentials".into());
         }
-        self.check_robots(&url).await
+        self.check_robots(&url).await.map(|_| ())
     }
 
-    async fn check_robots(&self, url: &reqwest::Url) -> Result<(), String> {
+    async fn check_robots(&self, url: &reqwest::Url) -> Result<Duration, String> {
         let policy = self.fetch_robots(url).await?;
         let target = &url[url::Position::BeforePath..url::Position::AfterQuery];
         if !policy.allowed(target) {
             return Err("the site's robots.txt asks automated tools not to read this page".into());
         }
-        Ok(())
+        Ok(policy.crawl_delay().unwrap_or_default())
+    }
+
+    pub(super) async fn prepare_request(&self, url: &reqwest::Url) -> Result<(), String> {
+        let delay = self.check_robots(url).await?;
+        self.pacing.reserve(url, delay).await
     }
 
     pub(crate) async fn fetch_robots(
@@ -1518,12 +1521,14 @@ impl PageReader {
             return Err("only public http(s) pages can be read".into());
         }
         let site = url.origin().ascii_serialization();
+        let _guard = self.page_cache.inflight(&format!("robots:{site}")).await;
         if let Ok(robots) = self.robots.lock()
             && let Some((expires, policy)) = robots.get(&site)
             && *expires > Instant::now()
         {
             return Ok(Arc::clone(policy));
         }
+        self.pacing.reserve(url, Duration::ZERO).await?;
         let mut response = self
             .client
             .get(format!("{site}/robots.txt"))
@@ -1532,6 +1537,14 @@ impl PageReader {
             .await
             .map_err(|_| "robots.txt is unavailable")?;
         let status = response.status().as_u16();
+        if let Some(delay) = self.pacing.retry_after(&response)? {
+            let seconds = delay
+                .as_secs()
+                .saturating_add(u64::from(delay.subsec_nanos() != 0));
+            return Err(format!(
+                "robots.txt is unavailable (HTTP {status}); the site asks to retry after {seconds}"
+            ));
+        }
         let cache = cache_policy(response.headers()).unwrap_or_default();
         let expires = Instant::now() + cache.max_age.unwrap_or(ROBOTS_TTL).min(ROBOTS_TTL);
         if response
@@ -1816,7 +1829,7 @@ impl PageReader {
                     return Err("the redirect left the permitted paths".into());
                 }
             }
-            self.check_robots(&url).await?;
+            self.prepare_request(&url).await?;
             if chain.last() != Some(&url) {
                 chain.push(url.clone());
             }
@@ -1905,18 +1918,14 @@ impl PageReader {
                 probe = false;
                 continue;
             }
-            if !rate_retried
-                && matches!(received.status().as_u16(), 429 | 503)
-                && let Some(seconds) = received
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.trim().parse::<u64>().ok())
+            if let Some(delay) = self.pacing.retry_after(&received)?
+                && !rate_retried
+                && delay <= super::MAX_RETRY_AFTER
             {
                 rate_retried = true;
                 drop(received);
                 drop(permit.take());
-                tokio::time::sleep(Duration::from_secs(seconds).min(MAX_RETRY_AFTER)).await;
+                tokio::time::sleep(delay).await;
                 *permit = Some(self.acquire_fetch_permit().await?);
                 continue;
             }

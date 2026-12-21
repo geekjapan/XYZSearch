@@ -8,6 +8,7 @@ pub mod cache;
 pub mod deepseek;
 mod direct;
 mod language;
+mod pacing;
 pub mod pdf;
 mod render;
 
@@ -22,6 +23,7 @@ pub(crate) use direct::{
     FetchError, FetchScope, public_client, public_resolver, validated_resolver,
 };
 pub use language::AcceptLanguage;
+pub(crate) use pacing::MAX_RETRY_AFTER;
 
 use std::sync::Arc;
 

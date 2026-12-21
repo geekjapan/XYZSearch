@@ -29,8 +29,23 @@ pub struct Robots {
     deny_all: bool,
 }
 
-/// Longest crawl delay we are willing to wait out between two requests.
-const MAX_CRAWL_DELAY: f64 = 30.0;
+/// Parse delay-seconds or an HTTP date without shortening a host's requested wait.
+pub fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    Some(
+        date.signed_duration_since(chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default(),
+    )
+}
 
 impl Robots {
     /// Nothing is restricted (no robots.txt on the host).
@@ -101,7 +116,7 @@ impl Robots {
                     reading_agents = false;
                     if let (Some(group), Ok(seconds)) = (groups.last_mut(), value.parse::<f64>()) {
                         if seconds.is_finite() && seconds >= 0.0 {
-                            group.2 = Some(seconds);
+                            group.2 = Some(seconds.max(group.2.unwrap_or(0.0)));
                         }
                     }
                 }
@@ -151,7 +166,9 @@ impl Robots {
         let mut delay = None;
         for group in chosen {
             rules.extend(group.1.iter().cloned());
-            delay = delay.or(group.2);
+            if let Some(seconds) = group.2 {
+                delay = Some(seconds.max(delay.unwrap_or(0.0)));
+            }
         }
         Self {
             rules,
@@ -195,10 +212,10 @@ impl Robots {
         best.is_none_or(|(_, allow)| allow)
     }
 
-    /// The host's requested pause between two requests, capped.
+    /// The host's full request interval. Callers may defer a long wait.
     pub fn crawl_delay(&self) -> Option<Duration> {
         self.delay
-            .map(|seconds| Duration::from_secs_f64(seconds.min(MAX_CRAWL_DELAY)))
+            .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
     }
 
     /// `Sitemap:` lines found in the file.
@@ -361,6 +378,25 @@ mod tests {
         assert!(Robots::from_response(403, "", PRODUCT).allowed("/x"));
         assert!(!Robots::from_response(503, "", PRODUCT).allowed("/x"));
         assert!(!Robots::from_response(429, "", PRODUCT).allowed("/x"));
+    }
+
+    #[test]
+    fn retry_after_parses_http_dates_and_does_not_wrap_long_delays() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"),
+        );
+        assert_eq!(super::retry_after(&headers), Some(Duration::ZERO));
+        headers.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("18446744073709551616"),
+        );
+        assert_eq!(
+            super::retry_after(&headers),
+            Some(Duration::from_secs(u64::MAX))
+        );
     }
 
     #[test]

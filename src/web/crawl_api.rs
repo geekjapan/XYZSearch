@@ -745,13 +745,12 @@ async fn fetch_page(
 
 /// How long to pause after a page answered `429` or `503` — the statuses
 /// the fetch itself retries once on `Retry-After`. The hint echoed in the
-/// error is used when it parses as seconds (capped like the fetch's own
-/// wait), otherwise a polite one-second default.
+/// error is used when it parses as seconds, otherwise a one-second default.
 fn throttle_delay(error: &str) -> Option<Duration> {
     if !error.contains("the page answered 429") && !error.contains("the page answered 503") {
         return None;
     }
-    let hinted = crate::crawl::retry_after_secs(error).unwrap_or(1).min(6);
+    let hinted = crate::crawl::retry_after_secs(error).unwrap_or(1);
     Some(Duration::from_secs(hinted))
 }
 
@@ -847,6 +846,11 @@ async fn crawl_site(
         }
         let mut outcomes: Vec<(usize, PageOutcome)> = Vec::new();
         if let Some(delay) = pacing {
+            if delay > crate::fetch::MAX_RETRY_AFTER && fetches_done > 0 {
+                truncated = true;
+                errors.push("crawl deferred until the site's requested pause has elapsed".into());
+                break;
+            }
             for (order, url) in level_urls.iter().enumerate() {
                 if fetches_done > 0 {
                     if deadline.saturating_duration_since(Instant::now()) <= delay {
