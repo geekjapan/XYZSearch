@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import fcntl
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -42,23 +43,43 @@ def scope_ids(source, theme, languages):
     return {name(lang): f'{name(source)}/{name(theme)}/{lang}' for lang in languages}
 
 
-def python_input(args, work):
+def python_input(args, work, keys, scopes, current):
     network = 0
     if args.archives:
         paths = {lang: args.archives / f'{lang}.zip' for lang in ('en', 'ja')}
     else:
         from python_archives import fetch_pair
         paths, network = fetch_pair(args.cache, args.python)
+    archives, checksums = {}, {}
+    reusable = bool(args.expected_pairs)
+    versions = set()
+    for lang, path in paths.items():
+        if path.stat().st_size > 80 * 1024 * 1024:
+            raise ValueError('oversized archive')
+        data = path.read_bytes()
+        archives[lang] = BytesIO(data)
+        checksums[lang] = hashlib.sha256(data).hexdigest()
+        prev = scopes.get(keys[lang], {})
+        urls = prev.get('urls', {})
+        versions.add(prev.get('version'))
+        if (not prev.get('complete') or prev.get('archive_sha256') != checksums[lang]
+                or len(urls) != args.expected_pairs
+                or any(current.get(u) != dict(lang=lang, hash=h) for u, h in urls.items())):
+            reusable = False
+    if reusable and len(versions) == 1:
+        version = versions.pop()
+        if version.startswith(args.python + '.'):
+            return None, version, network, checksums
     records = work / 'python.jsonl'
     with records.open('w', encoding='utf-8') as out:
-        en, version = python_docs.write_archive(paths['en'], 'en', out)
-        ja, _ = python_docs.write_archive(paths['ja'], 'ja', out, version)
+        en, version = python_docs.write_archive(archives['en'], 'en', out)
+        ja, _ = python_docs.write_archive(archives['ja'], 'ja', out, version)
     if not version.startswith(args.python + '.') or en != ja:
         raise ValueError('inconsistent Python distribution')
     # A smaller, otherwise valid ZIP must not silently authorize deletions.
     if args.expected_pairs is not None and en != args.expected_pairs:
         raise ValueError('unexpected Python distribution size')
-    return records, version, network
+    return records, version, network, checksums
 
 
 def compare(records, incoming, inventory, delta, proof=None):
@@ -138,9 +159,6 @@ def update(args, work):
         version, network = name(plan['version']), 0
         proof = plan.get('complete')
         complete = proof is not None
-    else:
-        records, version, network = python_input(args, work)
-        complete = args.expected_pairs is not None
     staged = work / 'generation'
     staged.mkdir()
     index = staged / 'index'
@@ -153,18 +171,26 @@ def update(args, work):
     current = run('inventory')
     if snapshot['schema_version'] != 4 or len(current) != snapshot['num_docs']:
         raise ValueError('invalid v4 snapshot')
-    incoming = {lang: {} for lang in keys}
-    delta = work / 'delta.jsonl'
-    writes = compare(records, incoming, current, delta, proof)
     if args.python:
-        for lang in keys:
-            names = {url.removeprefix(python_docs.BASE[lang]) for url in incoming[lang]}
-            if lang == 'en':
-                english = names
-            elif names != english:
-                raise ValueError('unpaired Python manuals')
+        records, version, network, checksums = python_input(args, work, keys, scopes, current)
+        complete = args.expected_pairs is not None
+    delta = work / 'delta.jsonl'
+    if records is None:
+        incoming = {lang: scopes[key]['urls'] for lang, key in keys.items()}
+        writes = set()
+    else:
+        incoming = {lang: {} for lang in keys}
+        writes = compare(records, incoming, current, delta, proof)
+    if args.python:
+        en, ja = [{url.removeprefix(python_docs.BASE[lang]) for url in incoming[lang]}
+                  for lang in ('en', 'ja')]
+        if ja != en:
+            raise ValueError('unpaired Python manuals')
     state, remove, shared = reconcile(scopes, keys, incoming, version, complete,
                                       current, now, args.min_interval)
+    if args.python:
+        for lang, key in keys.items():
+            state[key]['archive_sha256'] = checksums[lang]
     additions = writes - current.keys()
     before = Counter((current[u]['lang'], current[u]['hash']) for u in remove)
     after = Counter((lang, h) for lang, rows in incoming.items() for u, h in rows.items() if u in additions)
@@ -190,7 +216,7 @@ def update(args, work):
         dest.flush()
         os.fsync(dest.fileno())
     staged.rename(args.output)
-    return dict(added=len(additions), changed=len(writes)-len(additions), removed=len(remove),
+    return dict(reused_manifest=records is None, added=len(additions), changed=len(writes)-len(additions), removed=len(remove),
                 moved=moved, retained_shared=shared, downloaded_bytes=network, version=version,
                 documents=report['num_docs'], index_bytes=report['total_bytes'], complete=complete)
 

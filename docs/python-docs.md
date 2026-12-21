@@ -1,5 +1,7 @@
 # Python 公式ドキュメントの日英版を v4 索引に追加する
 
+[差分更新手順](index-update.md)で次の候補を作成できる。以下は初期データを手動で準備する方法。
+
 [英語版](https://docs.python.org/3/download.html)と[日本語版](https://docs.python.org/ja/3/download.html)が配布する HTML ZIP を使う。既存のチュートリアルと同じ公開 URL に揃え、日英の別ページを両方残す。配布サイトへのアクセスは ZIP の取得時だけで、変換と登録はオフラインで行う。
 
 ## 1. 公開アーカイブを変換する
