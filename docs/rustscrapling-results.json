@@ -1,0 +1,518 @@
+{
+  "date": "2026-12-21",
+  "baseline": "ea670ffbe0e845f1050203c6c8e2aebbe4d191ea1314e19fbade2d6585021a69",
+  "candidate": "66ca928a733133fc7bc57f70c237e0a385e20109bcc9841db66af6223d9418e2",
+  "driver_sha256": "9c7f5971969ee19e0d2175b79665a52c4e198296a877da6e0660bf34ae43d55f",
+  "runs_per_group": 3,
+  "samples_per_run_and_route": 30,
+  "artifacts": {
+    "baseline": {
+      "matrix": {
+        "sha256": "f66fd11537f7fd6a112e100a6ee19e6f2e90a47ceb9217622930ab98809e99bd",
+        "size": 38505176
+      },
+      "rustxng-index": {
+        "sha256": "f69f33e89f7e50b08ce05ec50bc970d20af9277b9d40c12990380b12338a0ab6",
+        "size": 17270080
+      },
+      "xyzsearch": {
+        "sha256": "dfccd64c59f2396de6f32dfe42f92e6a252b4b042971f0257a9ab1f5da177822",
+        "size": 38298624
+      }
+    },
+    "candidate": {
+      "matrix": {
+        "sha256": "ac6edf00aa68f5e90d2503d402586b33a5566a33b83138e4432d5753d5c301fb",
+        "size": 41650088
+      },
+      "rustxng-index": {
+        "sha256": "6798503b8491e3a5cc78546bae2b5eae2f947b6b41c3525498a20ac1ba47cf28",
+        "size": 18021456
+      },
+      "xyzsearch": {
+        "sha256": "e85312736e8688cfc9fbcc0682e4e53e1bbaae27f1df50f4e0eafbdeab18036c",
+        "size": 41473088
+      }
+    }
+  },
+  "profiles": {
+    "rust": {
+      "before": {
+        "routes": {
+          "mcp": {
+            "p50_us": [
+              560,
+              563,
+              567
+            ],
+            "p95_us": [
+              754,
+              596,
+              602
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "rest": {
+            "p50_us": [
+              1003,
+              1016,
+              1020
+            ],
+            "p95_us": [
+              1220,
+              1041,
+              1050
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "v2": {
+            "p50_us": [
+              1428,
+              1446,
+              1442
+            ],
+            "p95_us": [
+              1608,
+              1521,
+              1506
+            ],
+            "document_gets": 60,
+            "policy_gets": 60
+          }
+        },
+        "peak_rss_kib": [
+          30816,
+          30820,
+          30520
+        ]
+      },
+      "after": {
+        "routes": {
+          "mcp": {
+            "p50_us": [
+              678,
+              650,
+              650
+            ],
+            "p95_us": [
+              815,
+              695,
+              680
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "rest": {
+            "p50_us": [
+              1167,
+              1140,
+              1129
+            ],
+            "p95_us": [
+              1273,
+              1164,
+              1172
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "v2": {
+            "p50_us": [
+              1633,
+              1591,
+              1598
+            ],
+            "p95_us": [
+              1694,
+              1647,
+              1658
+            ],
+            "document_gets": 60,
+            "policy_gets": 60
+          }
+        },
+        "peak_rss_kib": [
+          34696,
+          34176,
+          34980
+        ]
+      },
+      "expanded": {
+        "routes": {
+          "mcp": {
+            "p50_us": [
+              690,
+              672,
+              755
+            ],
+            "p95_us": [
+              716,
+              712,
+              810
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "mcp_compare": {
+            "p50_us": [
+              1017,
+              993,
+              1156
+            ],
+            "p95_us": [
+              1041,
+              1014,
+              1209
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "mcp_evidence": {
+            "p50_us": [
+              727,
+              714,
+              839
+            ],
+            "p95_us": [
+              757,
+              736,
+              889
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "mcp_verify": {
+            "p50_us": [
+              993,
+              975,
+              1123
+            ],
+            "p95_us": [
+              1027,
+              1032,
+              1196
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "rest": {
+            "p50_us": [
+              1156,
+              1129,
+              1257
+            ],
+            "p95_us": [
+              1203,
+              1160,
+              1299
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "rest_compare": {
+            "p50_us": [
+              1516,
+              1501,
+              1669
+            ],
+            "p95_us": [
+              1534,
+              1521,
+              1708
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "rest_evidence": {
+            "p50_us": [
+              1199,
+              1175,
+              1329
+            ],
+            "p95_us": [
+              1233,
+              1221,
+              1376
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "rest_verify": {
+            "p50_us": [
+              1516,
+              1507,
+              1675
+            ],
+            "p95_us": [
+              1553,
+              1525,
+              1716
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "v2": {
+            "p50_us": [
+              1612,
+              1588,
+              1683
+            ],
+            "p95_us": [
+              1645,
+              1621,
+              1733
+            ],
+            "document_gets": 60,
+            "policy_gets": 60
+          }
+        },
+        "peak_rss_kib": [
+          49716,
+          48824,
+          50352
+        ]
+      }
+    },
+    "compose": {
+      "before": {
+        "routes": {
+          "mcp": {
+            "p50_us": [
+              592,
+              564,
+              549
+            ],
+            "p95_us": [
+              703,
+              588,
+              601
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "rest": {
+            "p50_us": [
+              1017,
+              1005,
+              1009
+            ],
+            "p95_us": [
+              1153,
+              1031,
+              1044
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "v2": {
+            "p50_us": [
+              1464,
+              1428,
+              1428
+            ],
+            "p95_us": [
+              1565,
+              1471,
+              1482
+            ],
+            "document_gets": 60,
+            "policy_gets": 60
+          }
+        },
+        "peak_rss_kib": [
+          30984,
+          30912,
+          30828
+        ]
+      },
+      "after": {
+        "routes": {
+          "mcp": {
+            "p50_us": [
+              763,
+              657,
+              664
+            ],
+            "p95_us": [
+              858,
+              693,
+              714
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "rest": {
+            "p50_us": [
+              1289,
+              1142,
+              1149
+            ],
+            "p95_us": [
+              1372,
+              1177,
+              1196
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "v2": {
+            "p50_us": [
+              1732,
+              1607,
+              1595
+            ],
+            "p95_us": [
+              1762,
+              1656,
+              1785
+            ],
+            "document_gets": 60,
+            "policy_gets": 60
+          }
+        },
+        "peak_rss_kib": [
+          34772,
+          34428,
+          34360
+        ]
+      },
+      "expanded": {
+        "routes": {
+          "mcp": {
+            "p50_us": [
+              682,
+              669,
+              672
+            ],
+            "p95_us": [
+              724,
+              690,
+              702
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "mcp_compare": {
+            "p50_us": [
+              1010,
+              1006,
+              994
+            ],
+            "p95_us": [
+              1027,
+              1029,
+              1036
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "mcp_evidence": {
+            "p50_us": [
+              725,
+              708,
+              711
+            ],
+            "p95_us": [
+              756,
+              734,
+              742
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "mcp_verify": {
+            "p50_us": [
+              994,
+              978,
+              980
+            ],
+            "p95_us": [
+              1019,
+              1011,
+              1050
+            ],
+            "document_gets": 60,
+            "policy_gets": 0
+          },
+          "rest": {
+            "p50_us": [
+              1145,
+              1137,
+              1133
+            ],
+            "p95_us": [
+              1167,
+              1175,
+              1165
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "rest_compare": {
+            "p50_us": [
+              1505,
+              1494,
+              1502
+            ],
+            "p95_us": [
+              1540,
+              1530,
+              1524
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "rest_evidence": {
+            "p50_us": [
+              1190,
+              1190,
+              1177
+            ],
+            "p95_us": [
+              1217,
+              1217,
+              1200
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "rest_verify": {
+            "p50_us": [
+              1505,
+              1506,
+              1506
+            ],
+            "p95_us": [
+              1545,
+              1533,
+              1529
+            ],
+            "document_gets": 60,
+            "policy_gets": 30
+          },
+          "v2": {
+            "p50_us": [
+              1610,
+              1590,
+              1587
+            ],
+            "p95_us": [
+              1665,
+              1639,
+              1630
+            ],
+            "document_gets": 60,
+            "policy_gets": 60
+          }
+        },
+        "peak_rss_kib": [
+          50072,
+          50592,
+          50100
+        ]
+      }
+    }
+  }
+}
