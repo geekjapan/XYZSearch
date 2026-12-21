@@ -9,6 +9,20 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+pub(super) async fn style() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../../static/dashboard.css"),
+    )
+}
+
+pub(super) async fn script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../../static/dashboard.js"),
+    )
+}
+
 pub(super) async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let status = if tools::admin(&state, &headers) {
         StatusCode::OK
@@ -17,7 +31,11 @@ pub(super) async fn page(State(state): State<AppState>, headers: HeaderMap) -> R
     };
     (
         status,
-        [(header::CACHE_CONTROL, "no-store")],
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
+        ],
         Html(include_str!("../../templates/dashboard.html")),
     )
         .into_response()
@@ -27,7 +45,14 @@ pub(super) async fn report(State(state): State<AppState>, headers: HeaderMap) ->
     if !tools::admin(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let data = tokio::task::spawn_blocking(move || snapshot(&state)).await;
+    let Ok(permit) = state.dashboard_reads.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let data = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        snapshot(&state)
+    })
+    .await;
     match data {
         Ok(data) => ([(header::CACHE_CONTROL, "no-store")], Json(data)).into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),

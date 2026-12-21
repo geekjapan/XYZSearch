@@ -235,7 +235,10 @@ pub(crate) fn summary(now: u64) -> Value {
     let mut themes = BTreeMap::new();
     let mut truncated = false;
     let mut unreadable = false;
-    for (path, limit) in [(super::super::root(), MAX_JOBS), (root(), MAX_THEMES)] {
+    for (path, limit, theme_dir) in [
+        (super::super::root(), MAX_JOBS, false),
+        (root(), MAX_THEMES, true),
+    ] {
         let entries = match fs::read_dir(&path) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -253,7 +256,7 @@ pub(crate) fn summary(now: u64) -> Value {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if path != root() && dir(&name).is_err() {
+            if !theme_dir && dir(&name).is_err() {
                 continue;
             }
             if visited == limit {
@@ -261,7 +264,7 @@ pub(crate) fn summary(now: u64) -> Value {
                 break;
             }
             visited += 1;
-            if path == root() {
+            if theme_dir {
                 if let Some(data) = theme(&name, now) {
                     themes.insert(name, data);
                 } else {
