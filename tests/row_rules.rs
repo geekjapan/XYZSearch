@@ -121,6 +121,18 @@ async fn row_rules() {
         call(&app, owner, &args, denied).await;
     }
     assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let legacy = json!({
+        "url":final_url,"syntax":"xpath","selector":"//li","fields":{"price":".//b"},
+        "schema":{"properties":{"price":{"type":"string"}}}
+    });
+    let plain = call(&app, "reader", &legacy, ok).await;
+    assert_eq!(
+        plain["rows"][0],
+        json!({"values":{"price":"¥190"},"position":1,"valid":true})
+    );
+    assert!(plain.get("rule").is_none());
+    assert!(!std::path::Path::new(&directory).join("row-rules").exists());
+    let baseline = hits.load(Ordering::SeqCst);
     let answer = call(&app, "first", &args, ok).await;
     assert_eq!(answer["source_url"], final_url);
     assert_eq!(
@@ -129,7 +141,7 @@ async fn row_rules() {
     );
     assert!(answer["rows"][0]["selectors"]["row"]["css"].is_string());
     assert!(answer["rule"]["expires_at_ms"].is_number());
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(hits.load(Ordering::SeqCst), baseline + 2);
     let folder = std::path::PathBuf::from(directory).join("row-rules");
     let files: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()

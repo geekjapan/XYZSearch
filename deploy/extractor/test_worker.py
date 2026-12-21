@@ -197,6 +197,24 @@ class Extraction(unittest.TestCase):
                              fields={"city": "b"}, schema=schema)
             self.assertEqual(error.exception.code, 400)
 
+    def test_optional_features_observe_worker_limits(self):
+        args = dict(html="<ul>"+"<li><b>Tea</b></li>"*51+"</ul>",
+                    syntax="css", selector="li", fields={"name":"b"}, schema={})
+        response = self.extract(**args, capture=True)
+        self.assertTrue(response["truncated"])
+        self.assertEqual(len(response["model"]), 50)
+        self.assertEqual(len(self.extract(**args, model=response["model"])["rows"]), 50)
+        for override, code in [
+            (dict(fields={str(i): "b" for i in range(21)}), 400),
+            (dict(selector="a"*513), 400),
+            (dict(fields={"name":"a"*513}), 400),
+            (dict(html="x"*2_000_001), 400),
+            (dict(html="<li><b>"+"x"*121000+"</b></li>"), 413),
+        ]:
+            with self.assertRaises(HTTPError) as error:
+                self.extract(**(args|override), generate=True)
+            self.assertEqual(error.exception.code,code)
+
     def test_output_limit(self):
         with self.assertRaises(HTTPError) as error:
             self.extract(html="<li><b>" + "x" * 121000 + "</b></li>", syntax="css",
