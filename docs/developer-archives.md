@@ -32,6 +32,8 @@ python3 tools/developer_archives.py --supplement "$work/developer-extra-input" "
 
 両組とも掲載一覧にあるパスを照合してから robots の規則を適用する。空の表題、80 文字未満の本文、日本語を含まない日本語版を除く。装飾やコードブロックを省いて空白を整えた本文の SHA-256 が各組内で同じ場合は最初の URL を採用する。同じ URL が別名を含めて繰り返された場合は変換を停止する。類似度による重複排除、翻訳の同期、原本の完全な再現は保証しない。`published` は公開一覧の規模で、除外数の集計単位は文書、節、シンボルなど資料ごとに異なる。
 
+取り込み用の JSONL には抜粋上限を保存できない。HTML で `robots` または `XYZSearch` 向けに `noindex`、`none`、`nosnippet`、`max-snippet`、`noarchive`、`no-store` のいずれかが指定されたページは、別名も含めて除外する。本文を切り出す前にページ全体を調べ、`data-nosnippet` の付いた要素がある場合もそのページを除く。Go と TypeScript の公開目次に `nofollow` があれば変換を中止する。
+
 ## 通常分の出典と範囲
 
 | 公開資料と版 | 採用 | 権利表示 |

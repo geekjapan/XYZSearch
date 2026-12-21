@@ -232,6 +232,14 @@ class RustdocArchives(unittest.TestCase):
                 self.build()
                 self.assertEqual(json.loads((self.out / 'pages.jsonl').read_text())['body'], TEXT)
 
+    def test_snippet_restrictions_on_ancestors_apply_to_the_main_description(self):
+        for tag in ('html', 'body', 'main'):
+            with self.subTest(tag=tag):
+                self.out = self.root / tag
+                self.pages[MEMBER] = document(TEXT).replace(f'<{tag}', f'<{tag} DATA-NOSNIPPET')
+                self.prepare()
+                self.assertEqual(self.build()['urls'], 0)
+
     def test_omit_scraped_examples_hidden_text_and_external_implementations(self):
         private = ('<span data-nosnippet>do not show</span>'
                    '<div aria-hidden="true">hidden</div><span style="display: none">hidden</span>')

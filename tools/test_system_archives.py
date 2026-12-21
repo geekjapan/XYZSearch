@@ -71,6 +71,19 @@ class SystemArchives(unittest.TestCase):
         self.assertEqual(counts['not_published'], 1)
         self.assertEqual(summary['urls'], 2)
 
+    def test_markdown_skips_restricted_html_but_keeps_documentation_examples(self):
+        base = 'https://kubernetes.io/docs/'
+        text = '---\ntitle: Pods\n---\n' + 'A pod shares storage and networking resources. ' * 3
+        tag = '<meta name=robots content="nosnippet">'
+        files = {'content/en/docs/example.md': text + f'Example: `{tag}`',
+                 'content/en/docs/marked.md': text + '<span data-nosnippet>Private content</span>',
+                 'content/en/docs/limited.md': text + '<meta name=XYZSearch content="max-snippet: 10">Secret'}
+        self.prepare('kubernetes', files, {
+            'en.sitemap.xml': sitemap(base, 'example', 'marked', 'limited'),
+            'ja.sitemap.xml': sitemap('https://kubernetes.io/ja/docs/', 'pods')})
+        system.build(self.root, self.out)
+        self.assertEqual([row['url'] for row in records(self.out / 'pages.jsonl')], [base + 'example/'])
+
     def test_kubeadm_commands_and_api_fields_survive_but_not_the_smoke_test(self):
         command = 'reference/setup-tools/kubeadm/generated/kubeadm_certs/kubeadm_certs_check-expiration'
         setup = '<!--\nThe file is auto-generated from the Go source code -->\n'
@@ -146,6 +159,15 @@ class SystemArchives(unittest.TestCase):
         (self.root / 'objects.inv').write_bytes(inventory.replace(b'7.4.0', b'7.3.0'))
         with self.assertRaises(ValueError):
             system.build(self.root, self.root / 'stale')
+
+    def test_manual_index_must_allow_following_its_links(self):
+        index = '<a id="systemd"></a><pre><a href="man1/systemctl.1.html">systemctl(1)</a></pre>'
+        self.prepare('systemd', {}, {'man-index.html': index})
+        for rule in ('none,foo', 'nofollow', 'noindex'):
+            with self.subTest(rule=rule):
+                (self.root / 'man-index.html').write_text(f'<head><meta name="robots" content="{rule}"></head>{index}')
+                with self.assertRaisesRegex(ValueError, 'unconfirmed manual index'):
+                    system.build(self.root, self.root / rule)
 
     def test_roff_uses_real_man_pages_and_never_follows_includes(self):
         doc = r'''.\" Copyright 2000, Manual Authors
