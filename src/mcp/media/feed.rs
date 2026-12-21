@@ -295,4 +295,23 @@ mod tests {
                 .is_none()
         );
     }
+    #[test]
+    fn nested_summaries_leave_metadata_readable_and_resolve_the_advertised_base() {
+        let base = Url::parse("https://example.org/catalog.xml").unwrap();
+        let xml = r#"<feed xml:base="/docs/">
+        <entry xml:base="releases/"><title>Rust guide</title>
+        <link href="rust" xml:base="2026/"/>
+        <summary type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>hidden-canary</p></div></summary>
+        </entry>
+        <entry xml:base="http://127.0.0.1/"><link href="blocked"/></entry>
+        </feed>"#;
+        let page = feed_rows(SourceKind::Atom, xml, &base, 0, 10).unwrap();
+        assert_eq!(
+            page.data[0]["url"],
+            "https://example.org/docs/releases/2026/rust"
+        );
+        assert_eq!(page.data[0]["title"], "Rust guide");
+        assert!(!format!("{:?}", page.data).contains("hidden-canary"));
+        assert!(page.data[1]["url"].is_null());
+    }
 }
