@@ -72,13 +72,23 @@ var (
 		"country": text, "timeout": unsigned(1, 300000),
 		"ignoreInvalidURLs": oneOf(false), "asyncScraping": oneOf(false), "highlights": oneOf(false),
 		"includeDomains": list(0, math.MaxInt, text), "excludeDomains": list(0, math.MaxInt, text),
-		"sources":       list(1, 3, oneOf("web", "images", "news")),
+		"sources":       sourceList(3, oneOf("web", "images", "news")),
 		"scrapeOptions": func(v any) bool { _, ok := v.(fields); return ok },
 	}
 )
 
+func sourceList(max int, name check) check {
+	names := list(1, max, name)
+	objects := list(1, max, func(v any) bool {
+		object, _ := v.(fields)
+		return len(object) == 1 && name(object["type"])
+	})
+	return func(v any) bool { return names(v) || objects(v) }
+}
+
 func (f fields) webOnly() bool {
-	return f["sources"] == nil || list(1, 1, oneOf("web"))(f["sources"])
+	sources, set := f["sources"]
+	return !set || sourceList(1, oneOf("web"))(sources)
 }
 
 func (f fields) localeSupported() bool {
@@ -160,46 +170,61 @@ func (f fields) validate(route string) (reason routeReason, scope string) {
 	return f.mismatch(scrape, sdk), route
 }
 
-// Decode the two option objects key by key. A second occurrence must never
-// override an earlier privacy or TLS restriction, even when a key was escaped.
-func readFields(raw []byte, root bool) fields {
+func readFields(raw []byte, search bool) fields {
+	if !json.Valid(raw) {
+		return nil
+	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
-	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+	value, ok := readValue(d, search, true)
+	if !ok {
 		return nil
 	}
-	f := make(fields)
-	for d.More() {
-		t, err := d.Token()
-		key, ok := t.(string)
-		if _, seen := f[key]; err != nil || !ok || seen {
-			return nil
-		}
-		var value any
-		if root && strings.EqualFold(key, "scrapeOptions") {
-			var raw json.RawMessage
-			if d.Decode(&raw) != nil {
-				return nil
-			}
-			if raw[0] == '{' {
-				opt := readFields(raw, false)
-				if opt == nil {
-					return nil
-				}
-				value = opt
-			}
-		} else if d.Decode(&value) != nil {
-			return nil
-		}
-		f[key] = value
-	}
-	if token, err := d.Token(); err != nil || token != json.Delim('}') {
-		return nil
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil
-	}
+	f, _ := value.(fields)
 	return f
+}
+
+func readValue(d *json.Decoder, search, root bool) (any, bool) {
+	token, err := d.Token()
+	if err != nil {
+		return nil, false
+	}
+	switch token {
+	case json.Delim('{'):
+		f := make(fields)
+		for d.More() {
+			t, err := d.Token()
+			key, ok := t.(string)
+			if _, seen := f[key]; err != nil || !ok || seen {
+				return nil, false
+			}
+			var value any
+			sources := search && (!root || strings.EqualFold(key, "sources"))
+			if sources || root && strings.EqualFold(key, "scrapeOptions") {
+				value, ok = readValue(d, sources, false)
+				if !ok {
+					return nil, false
+				}
+			} else if d.Decode(&value) != nil {
+				return nil, false
+			}
+			f[key] = value
+		}
+		token, err = d.Token()
+		return f, err == nil && token == json.Delim('}')
+	case json.Delim('['):
+		var items []any
+		for d.More() {
+			value, ok := readValue(d, search, false)
+			if !ok {
+				return nil, false
+			}
+			items = append(items, value)
+		}
+		token, err = d.Token()
+		return items, err == nil && token == json.Delim(']')
+	}
+	return token, true
 }
 
 type bodyPolicy uint8
@@ -222,7 +247,7 @@ func (f fields) policy() bodyPolicy {
 		if strings.EqualFold(key, "skipTlsVerification") && value != false {
 			return rejectBody
 		}
-		if opt, ok := value.(fields); ok {
+		if opt, ok := value.(fields); ok && strings.EqualFold(key, "scrapeOptions") {
 			for k, v := range opt {
 				if strings.EqualFold(k, "mode") || strings.EqualFold(k, "skipTlsVerification") && v != false {
 					return rejectBody
@@ -264,7 +289,7 @@ func (p *proxy) stateless(r *http.Request, route string) decision {
 		return block(http.StatusRequestEntityTooLarge)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	f := readFields(body, true)
+	f := readFields(body, route == "search")
 	if f == nil || !utf8.Valid(body) {
 		return block(http.StatusBadRequest)
 	}
