@@ -24,8 +24,8 @@ use tantivy::collector::{Count, DocSetCollector, TopDocs};
 use tantivy::directory::MmapDirectory;
 use tantivy::indexer::UserOperation;
 use tantivy::query::{
-    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, Occur, PhraseQuery, Query, QueryParser,
-    RangeQuery, RegexQuery, TermQuery, TermSetQuery,
+    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, Occur, PhraseQuery,
+    Query, QueryParser, RangeQuery, RegexQuery, TermQuery, TermSetQuery,
 };
 use tantivy::schema::{Field, IndexRecordOption, Value};
 use tantivy::{
@@ -868,6 +868,23 @@ impl LocalIndex {
         let mut required: Vec<Box<dyn Query>> = vec![Box::new(
             BooleanQuery::union_with_minimum_required_clauses(terms, needed),
         )];
+        if self.uses_v4_tokenizers() && !options.loose && words.len() >= 3 {
+            let identifiers: HashSet<_> = trimmed
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|&term| {
+                    term.as_bytes()
+                        .windows(2)
+                        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+                })
+                .map(str::to_ascii_lowercase)
+                .collect();
+            for word in words.iter().filter(|word| identifiers.contains(*word)) {
+                required.push(Box::new(BooleanQuery::intersection(vec![
+                    term_in_fields(word, &[(self.fields.title, 1.0)]),
+                    term_in_fields(word, &[(self.fields.url_text, 1.0)]),
+                ])));
+            }
+        }
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
         if self.uses_v4_tokenizers() && words.len() > 1 && cjk_query && is_plain_query(trimmed) {
@@ -902,7 +919,12 @@ impl LocalIndex {
                 }
             }
         }
-        clauses.push((Occur::Must, Box::new(BooleanQuery::union(required))));
+        let matches: Box<dyn Query> = if self.uses_v4_tokenizers() && required.len() > 1 {
+            Box::new(DisjunctionMaxQuery::new(required))
+        } else {
+            Box::new(BooleanQuery::union(required))
+        };
+        clauses.push((Occur::Must, matches));
         if !include_domains.is_empty() {
             clauses.push((
                 Occur::Must,
@@ -1868,7 +1890,14 @@ mod tests {
             for target in [en, ja] {
                 assert!(hits.iter().any(|hit| hit.url == target));
             }
+            assert!(
+                index
+                    .search_filtered(query, 5, &["other.example".into()], &[], false)
+                    .unwrap()
+                    .is_empty()
+            );
         }
+        assert!(index.search("findNode missing", 5).unwrap().is_empty());
     }
 
     #[test]
