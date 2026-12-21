@@ -83,5 +83,29 @@ class DeveloperArchivesTests(unittest.TestCase):
             self.convert()
 
 
+    def archive(self, files, urls):
+        from io import BytesIO
+        import tarfile
+        with tarfile.open(self.root / 'site.tar.gz', 'w:gz') as archive:
+            for name, text in files.items():
+                entry = tarfile.TarInfo('docs/' + name)
+                data = text.encode()
+                entry.size = len(data)
+                archive.addfile(entry, BytesIO(data))
+        entries = ''.join(f'<url><loc>https://numpy.org/doc/2.5/{url}</loc></url>' for url in urls)
+        (self.root / 'site.xml').write_text(f'<urlset>{entries}</urlset>')
+        return dict(self.site, archive='site.tar.gz', root='docs/', catalog='site.xml')
+
+    def test_postgres_checks_sitemap_and_removes_navigation(self):
+        text = 'Select the rows that match all of the supplied conditions using the WHERE clause of the query.'
+        page = f'<title>SELECT</title><body><div class="navheader">Prev</div><p>{text}</p></body>'
+        site = self.archive({'sql-select.html': page, 'unpublished.html': page}, ['sql-select.html'])
+        self.convert(dict(site, reader='postgres'))
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['title'], 'SELECT')
+        self.assertEqual(row['body'], text)
+        self.assertEqual(row['url'], 'https://numpy.org/doc/2.5/sql-select.html')
+
+
 if __name__ == '__main__':
     unittest.main()

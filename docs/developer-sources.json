@@ -57,6 +57,19 @@
       "credit": "AQR Capital Management, LLC, Lambda Foundry, Inc., PyData Development Team and open source contributors",
       "license": "BSD-3-Clause",
       "license_url": "https://raw.githubusercontent.com/pandas-dev/pandas/v3.1.2/LICENSE"
+    },
+    "postgres": {
+      "reader": "postgres",
+      "base": "https://www.postgresql.org/docs/current/",
+      "lang": "en",
+      "revision": "19.0",
+      "root": "postgresql-19.0/",
+      "archive": "postgres-docs.tar.gz",
+      "catalog": "postgres.xml",
+      "notice": "postgres.LICENSE",
+      "credit": "PostgreSQL Global Development Group and The Regents of the University of California",
+      "license": "PostgreSQL",
+      "license_url": "https://www.postgresql.org/about/licence/"
     }
   },
   "files": {
@@ -107,6 +120,22 @@
     "pandas.pydata.org.robots": {
       "url": "https://pandas.pydata.org/robots.txt",
       "sha256": "359af9b994ea8a08fba38fb4bd5b24cf21fb66fe6fb50d598d217583f20e175e"
+    },
+    "postgres-docs.tar.gz": {
+      "url": "https://ftp.postgresql.org/pub/source/v19.0/postgresql-19.0-docs.tar.gz",
+      "sha256": "e0a4d43e73a3179bb69acd1d17f74cecf93703ad8796868a019ba8e0d400db0e"
+    },
+    "postgres.xml": {
+      "url": "https://www.postgresql.org/sitemap.xml",
+      "sha256": "7ab9e3f014d853c54c0d57f519a26b758c6f61fb792341aef260a4f011fe308f"
+    },
+    "postgres.LICENSE": {
+      "url": "https://raw.githubusercontent.com/postgres/postgres/REL_19_0/COPYRIGHT",
+      "sha256": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd"
+    },
+    "www.postgresql.org.robots": {
+      "url": "https://www.postgresql.org/robots.txt",
+      "sha256": "44d41cd563a231327036a3b84ea0c78a05c66807b5f62c43158213448d28e308"
     }
   }
 }

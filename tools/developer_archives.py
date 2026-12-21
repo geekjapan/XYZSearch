@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 import re
 import stat
+import tarfile
+import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
@@ -30,26 +32,33 @@ def verify_inputs(root, files):
 
 
 def documents(path, source, matches):
-    with ZipFile(path) as archive:
+    zipped = path.suffix == '.zip'
+    prefix = source['root']
+    with ZipFile(path) if zipped else tarfile.open(path, 'r|gz') as archive:
         total = 0
         seen = set()
-        for number, member in enumerate(archive.infolist()):
-            total += member.file_size
-            name = member.filename
+        for number, member in enumerate(archive.infolist() if zipped else archive):
+            if zipped:
+                name, size = member.filename, member.file_size
+                regular = stat.S_IFMT(member.external_attr >> 16) in (0, stat.S_IFREG)
+            else:
+                name, size, regular = member.name, member.size, member.isfile()
+            total += size
             if number >= 100000 or total > 768 << 20:
                 raise ValueError('Oversized archive')
-            if (not name.startswith(source['root']) or name.startswith('/') or '\\' in name
+            if (not (name + '/').startswith(prefix) or name.startswith('/') or '\\' in name
                     or '..' in name.split('/') or name in seen):
                 raise ValueError(f'Invalid or duplicate archive entry {name}')
             seen.add(name)
-            name = name.removeprefix(source['root'])
-            if member.is_dir() or not matches(name):
+            name = name.removeprefix(prefix)
+            if not matches(name):
                 continue
-            if stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG):
+            if not regular:
                 raise ValueError(f'Non-regular document {name}')
-            if member.file_size > 2 << 20:
+            if size > 2 << 20:
                 raise ValueError(f'Oversized document {name}')
-            yield name, archive.read(member).decode('utf-8')
+            data = archive.read(member) if zipped else archive.extractfile(member).read()
+            yield name, data.decode('utf-8')
 
 
 class Text(HTMLParser):
@@ -100,6 +109,10 @@ def inventory(path):
         r'(?m)^(\S+) std:doc -?\d+ (\S+) (.+)$', contents.decode())}
 
 
+def hidden(page):
+    return re.search(r'''(?i)<meta\s[^>]*\b(?:noindex|refresh|content=["']none["'])''', page)
+
+
 def sphinx(root, source, counts):
     published = inventory(root / source['catalog'])
     counts['published'] = len(published)
@@ -114,13 +127,41 @@ def sphinx(root, source, counts):
             continue
         suffix, title = published[stem]
         article = re.search(r'(?s)<article\b[^>]*>(.*?)</article>', page)
-        if not article or re.search(r'(?i)<meta [^>]*(?:noindex|refresh|content="none")', page):
+        if not article or hidden(page):
             counts['hidden_or_invalid'] += 1
             continue
         yield name, suffix, title, html_text(article[1])
 
 
-READERS = {'sphinx': sphinx}
+def sitemap(root, source, counts):
+    data = (root / source['catalog']).read_text()
+    if '<!DOCTYPE' in data.upper():
+        raise ValueError('Invalid sitemap')
+    base = source['base']
+    published = {node.text.removeprefix(base) for node in ET.fromstring(data).findall('./{*}url/{*}loc')
+                 if node.text and node.text.startswith(base)}
+    counts['published'] = len(published)
+    return published
+
+
+def postgres(root, source, counts):
+    published = sitemap(root, source, counts)
+    for name, page in documents(root / source['archive'], source, lambda n: n.endswith('.html')):
+        suffix = name.removeprefix('doc/src/sgml/html/')
+        if suffix not in published:
+            counts['unpublished'] += 1
+            continue
+        if suffix.startswith(('release-', 'legalnotice.', 'bookindex', 'ix0', 'index.')):
+            counts['outside_scope'] += 1
+            continue
+        title = re.search(r'<title>(.*?)</title>', page)
+        if not title or hidden(page):
+            counts['hidden_or_invalid'] += 1
+            continue
+        yield name, suffix, html_text(title[1]), html_text(page.partition('<body')[2].partition('>')[2])
+
+
+READERS = {'sphinx': sphinx, 'postgres': postgres}
 
 
 def build(root, target, pins=None):
