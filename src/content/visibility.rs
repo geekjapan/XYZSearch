@@ -136,15 +136,33 @@ fn zero(value: &Token<'_>) -> bool {
 /// Joiners, variation selectors and combining marks can carry meaning.
 /// Ignore discretionary line breaks and directional overrides in prose.
 pub(crate) fn formatting(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
 }
 
+/// Carry original character positions into quote verification. Only discard a
+/// joiner when it separates two ASCII letters or digits in a single word.
+pub(crate) fn prose_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let bytes = text.as_bytes();
+    text.char_indices()
+        .enumerate()
+        .filter_map(move |(index, (byte, c))| {
+            let splits_word = matches!(c, '\u{200c}' | '\u{200d}')
+                && byte > 0
+                && bytes[byte - 1].is_ascii_alphanumeric()
+                && bytes
+                    .get(byte + c.len_utf8())
+                    .is_some_and(u8::is_ascii_alphanumeric);
+            (!formatting(c) && !splits_word).then_some((index, c))
+        })
+}
+
 pub(crate) fn prose(text: &str) -> Cow<'_, str> {
-    if text.is_ascii() || !text.contains(formatting) {
+    if text.is_ascii() || !text.contains(|c| formatting(c) || matches!(c, '\u{200c}' | '\u{200d}'))
+    {
         return Cow::Borrowed(text);
     }
-    Cow::Owned(text.chars().filter(|&c| !formatting(c)).collect())
+    Cow::Owned(prose_chars(text).map(|(_, c)| c).collect())
 }
 
 /// Evidence available to an extractor. Neither case proves that a user

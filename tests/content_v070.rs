@@ -21,6 +21,32 @@ fn markdown_of(html: &str) -> String {
 }
 
 #[test]
+fn visibility_preserves_code_and_script_joiners_while_cleaning_ordinary_words() {
+    let page = Html::parse_document(
+        "<main><p>ow&#x200c;ner&#x200d;ship, 👩‍💻 می‌روم é</p>\
+         <p>Inline <code>a&#x200b;b</code></p>\
+         <pre><code>x&#x200d;y</code></pre></main>",
+    );
+    for text in [
+        rustxng::content::main_text(&page),
+        rustxng::content::main_markdown(&page, None, usize::MAX),
+    ] {
+        assert!(text.contains("ownership, 👩‍💻 می‌روم é"));
+        assert!(text.contains("a\u{200b}b"));
+        assert!(text.contains("x\u{200d}y"));
+    }
+}
+
+#[test]
+fn visibility_keeps_the_index_heading_ahead_of_alternative_metadata() {
+    let page = Html::parse_document(
+        "<head><meta property='og:title' content='Sharing teaser'></head>\
+         <main><h1 hidden>maskedexample</h1><h1>Visible heading</h1></main>",
+    );
+    assert_eq!(rustxng::content::index_title(&page), "Visible heading");
+}
+
+#[test]
 fn readability_fallback_selects_dense_content_without_semantic_containers() {
     let prose = format!(
         "<p>{}</p><p>{}</p>",
