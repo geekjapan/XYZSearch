@@ -10,6 +10,7 @@
 //!   rustxng-index schedule --index ./index-data
 //!   rustxng-index verify|compact|backup DEST|restore FROM|migrate --index ./index-data
 //!   rustxng-index upsert-url URL --title T --body B --index ./index-data
+//!   rustxng-index import-jsonl FILE --index ./index-data
 //!   rustxng-index delete-url URL --index ./index-data
 //!   rustxng-index embed --embedding-url URL --embedding-model MODEL --index ./index-data
 //!
@@ -29,7 +30,7 @@
 //! the command decides which sites are due.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -131,6 +132,10 @@ migrate (also --migrate) rebuild an older-schema index with the current one
 upsert-url (also --upsert-url URL)
   --title T --body B | --body-file PATH [--lang L] [--snippet S]
   --index DIR             index one document at once
+import-jsonl FILE (also --import-jsonl FILE)
+  --index DIR             import local UTF-8 JSON objects with string fields
+                          url, title, body and lang, one per line (2 MiB max)
+                          up to 100000 unique public HTTP(S) URLs in one commit
 delete-url (also --delete-url URL)
   --index DIR             remove one document at once
 embed (also --embed)     write <index>/vectors.bin from an embeddings endpoint
@@ -167,7 +172,7 @@ fn main() {
             })
         }
         "verify" | "compact" | "backup" | "restore" | "migrate" | "upsert-url" | "delete-url"
-        | "embed" => run_maintenance(name, &args[1..]),
+        | "import-jsonl" | "embed" => run_maintenance(name, &args[1..]),
         other => {
             eprintln!("unknown command: {other}");
             std::process::exit(2);
@@ -265,17 +270,124 @@ fn number<T: std::str::FromStr + Default + PartialEq>(
         })
 }
 
-fn invalidate_metadata(index: &Path, url: &str) -> Result<(), String> {
+fn invalidate_metadata<'a>(
+    index: &Path,
+    urls: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
     let mut meta =
         UrlMetaStore::load(index).map_err(|error| format!("load url metadata: {error}"))?;
-    if meta.remove(url).is_some() {
+    let mut changed = false;
+    for url in urls {
+        changed |= meta.remove(url).is_some();
+    }
+    if changed {
         meta.save(index)
             .map_err(|error| format!("save url metadata: {error}"))?;
     }
     Ok(())
 }
 
-/// The maintenance and single-document commands, in flag or subcommand form.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportRow {
+    url: String,
+    title: String,
+    body: String,
+    lang: String,
+}
+
+impl ImportRow {
+    fn parse(line: &str) -> Result<Self, &'static str> {
+        const MAX_URL_BYTES: usize = 8192;
+        if !line.trim_start().starts_with('{') {
+            return Err("expected a JSON object");
+        }
+        let mut row: Self = serde_json::from_str(line)
+            .map_err(|_| "expected a JSON object with string fields url, title, body and lang")?;
+        if row.title.trim().is_empty() && row.body.trim().is_empty() {
+            return Err("empty title and body");
+        }
+        if row.lang.trim().is_empty() {
+            return Err("empty language");
+        }
+        if row.url.len() > MAX_URL_BYTES {
+            return Err("URL exceeds 8192 bytes");
+        }
+        let url = url::Url::parse(&row.url).map_err(|_| "invalid URL")?;
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || !rustxng::fetch::is_fetchable(&url)
+        {
+            return Err("expected a public HTTP(S) URL without credentials");
+        }
+        row.url = crawl::normalize_url(url.as_str()).ok_or("invalid URL")?;
+        Ok(row)
+    }
+}
+
+fn import_jsonl(index: &Path, file: &Path) -> Result<(), String> {
+    const MAX_ROWS: usize = 100_000;
+    const MAX_TOTAL_URL_BYTES: usize = 32 * 1024 * 1024;
+    let file = std::fs::File::open(file).map_err(|error| format!("open JSONL file: {error}"))?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut writer = None;
+    let mut urls = HashSet::new();
+    let mut url_bytes = 0;
+    for n in 1.. {
+        line.clear();
+        let read = reader
+            .by_ref()
+            .take(MAX_BODY_BYTES as u64 + 2)
+            .read_line(&mut line)
+            .map_err(|error| format!("line {n}: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        if n > MAX_ROWS {
+            return Err(format!("line {n}: more than {MAX_ROWS} records"));
+        }
+        let record = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(&line);
+        if record.len() > MAX_BODY_BYTES {
+            return Err(format!("line {n}: record exceeds {MAX_BODY_BYTES} bytes"));
+        }
+        let row = ImportRow::parse(record).map_err(|error| format!("line {n}: {error}"))?;
+        url_bytes += row.url.len();
+        if url_bytes > MAX_TOTAL_URL_BYTES {
+            return Err(format!(
+                "line {n}: normalized URLs exceed {MAX_TOTAL_URL_BYTES} bytes"
+            ));
+        }
+        if !urls.insert(row.url.clone()) {
+            return Err(format!("line {n}: duplicate normalized URL"));
+        }
+        let handle = match &writer {
+            Some(handle) => handle,
+            None => writer.insert(LocalIndex::open_for_write(index)?),
+        };
+        handle
+            .add(&Page {
+                url: &row.url,
+                title: &row.title,
+                body: &row.body,
+                lang: &row.lang,
+                snippet: "",
+            })
+            .map_err(|error| format!("line {n}: {error}"))?;
+    }
+    let handle = writer.ok_or("empty JSONL file")?;
+    invalidate_metadata(index, urls.iter().map(String::as_str))?;
+    handle.commit()?;
+    print_json(&serde_json::json!({
+        "ok": true,
+        "imported": urls.len(),
+        "documents": handle.document_count(),
+    }))
+}
+
 fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
     let mut index = PathBuf::from("index-data");
     let mut positional: Vec<String> = Vec::new();
@@ -292,7 +404,7 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
     let mut batch_size = 64_usize;
     let max_positionals = usize::from(matches!(
         command,
-        "backup" | "restore" | "upsert-url" | "delete-url"
+        "backup" | "restore" | "upsert-url" | "delete-url" | "import-jsonl"
     ));
     let mut args = args.iter();
     while let Some(arg) = args.next().map(String::as_str) {
@@ -363,6 +475,10 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
             print_json(&LocalIndex::restore(&from, &index)?)?;
         }
         "migrate" => print_json(&LocalIndex::migrate(&index)?)?,
+        "import-jsonl" => {
+            let file = positional.first().ok_or("import-jsonl needs a file")?;
+            import_jsonl(&index, Path::new(file))?;
+        }
         "upsert-url" => {
             let raw = positional.first().ok_or("upsert-url needs a URL")?;
             let url =
@@ -400,7 +516,7 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
                 lang: &lang,
                 snippet: snippet.as_deref().unwrap_or(""),
             })?;
-            invalidate_metadata(&index, &url)?;
+            invalidate_metadata(&index, [url.as_str()])?;
             print_json(&serde_json::json!({
                 "ok": true,
                 "url": url,
@@ -413,7 +529,7 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
                 crawl::normalize_url(raw).ok_or_else(|| format!("not an HTTP(S) URL: {raw}"))?;
             let handle = LocalIndex::open_for_write(&index)?;
             let deleted = handle.delete_url(&url)?;
-            invalidate_metadata(&index, &url)?;
+            invalidate_metadata(&index, [url.as_str()])?;
             print_json(&serde_json::json!({
                 "ok": true,
                 "url": url,
