@@ -12,6 +12,7 @@
 //! Analysis is bounded: only the first [`MAX_DOCUMENTS`] documents, and the
 //! first [`MAX_DOCUMENT_CHARS`] chars of each, are considered.
 
+pub(crate) mod assessment;
 pub mod compare;
 pub mod independence;
 pub mod quote;
