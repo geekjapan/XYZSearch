@@ -1141,12 +1141,16 @@ async fn job_worker() {
         removed.clone(),
     )
     .await;
+    let submitted = chrono::Utc::now().timestamp_millis();
     let result = call(
         &client,
         "crawl_site",
         json!({"url":format!("{origin}/rust"),"max_pages":5}),
     )
     .await;
+    let created = structured(&result)["created_at_ms"].as_i64().unwrap();
+    assert!((submitted..=chrono::Utc::now().timestamp_millis()).contains(&created));
+    assert!(structured(&result).get("completed_at_ms").is_none());
     let id = &structured(&result)["job_id"];
     let args = json!({"job_id":id});
     let wait = |wanted: &'static str| {
@@ -1163,11 +1167,19 @@ async fn job_worker() {
             panic!("job never reached {wanted}");
         }
     };
-    wait("running").await;
+    let running = wait("running").await;
+    assert_eq!(structured(&running)["created_at_ms"], created);
+    assert!(structured(&running).get("completed_at_ms").is_none());
     structured(&call(&client, "cancel_job", args.clone()).await);
-    wait("cancelled").await;
-    structured(&call(&client, "resume_job", args.clone()).await);
+    let cancelled = wait("cancelled").await;
+    let stopped = structured(&cancelled)["completed_at_ms"].as_i64().unwrap();
+    assert!(stopped >= created);
+    let resumed = call(&client, "resume_job", args.clone()).await;
+    assert_eq!(structured(&resumed)["created_at_ms"], created);
+    assert!(structured(&resumed).get("completed_at_ms").is_none());
     let done = wait("partially_completed").await;
+    assert_eq!(structured(&done)["created_at_ms"], created);
+    assert!(structured(&done)["completed_at_ms"].as_i64().unwrap() >= stopped);
     assert_eq!(structured(&done)["processed"], 2);
     let page = call(&client, "get_job_results", args.clone()).await;
     assert!(

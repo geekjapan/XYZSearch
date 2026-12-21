@@ -118,9 +118,20 @@ def check():
     request("crawl/" + job, token="reader", status=422)
     result = request("crawl/" + job + "?limit=1")
     assert result["status"] == "completed" and result["completed"] == 2
+    assert not {"createdAt", "completedAt", "duration"}.intersection(result)
     assert result["data"][0]["markdown"] == "Book 0"
     page = request(result["next"])
     assert page["data"][0]["metadata"]["sourceURL"] == public+"1" and "next" not in page
+    state = json.loads((folder / "state").read_text())
+    state["progress"].update(created_at_ms=1704067200331, completed_at_ms=1704067200991)
+    (folder / "state").write_text(json.dumps(state))
+    for path in ("crawl", "batch/scrape"):
+        timed = request(f"{path}/{job}?limit=1")
+        for part in (timed, request(timed["next"])):
+            assert part["createdAt"] == "2024-01-01T00:00:00.331Z"
+            assert part["completedAt"] == "2024-01-01T00:00:00.991Z"
+            assert part["duration"] == 0.66
+        request(f"{path}/{job}", token="reader", status=422)
     request("crawl/" + job, method="DELETE")
     if "--live" in sys.argv:
         assert "A Light in the Attic" in request("scrape", dict(sdk, url=public))["data"]["markdown"]
@@ -152,6 +163,7 @@ def check():
                     break
                 time.sleep(.4)
             assert result["status"] == "completed", result
+            assert result["completedAt"] >= result["createdAt"] and result["duration"] >= 0
             assert "A Light in the Attic" in result["data"][0]["markdown"]
         if os.getenv("XYZ_BROWSER_URL"):
             actions = [{"type":"click","selector":"li.next a"}]
