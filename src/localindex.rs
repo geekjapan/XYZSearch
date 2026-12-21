@@ -1837,6 +1837,41 @@ mod tests {
     }
 
     #[test]
+    fn a_named_api_matches_both_translations_of_its_reference_in_a_long_question() {
+        let (_dir, index) = temp_index();
+        let en = "https://docs.example/en/Tree/findNode";
+        let ja = "https://docs.example/ja/Tree/findNode";
+        for candidate in [
+            page(
+                en,
+                "Tree.findNode()",
+                "Search by key. Returns null on failure.",
+            ),
+            page(ja, "Tree.findNode()", "キーで検索して失敗時は空値を返す。"),
+            page(
+                "https://other.example/findNode",
+                "Generic tips",
+                "Call findNode().",
+            ),
+            page("https://other.example/other", "Using findNode", "Details"),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+
+        for query in [
+            "findNode の key 検索と失敗時の戻り値",
+            "What happens if findNode fails to locate a key?",
+        ] {
+            let hits = index.search(query, 5).unwrap();
+            assert_eq!(hits.len(), 2, "{query} {hits:?}");
+            for target in [en, ja] {
+                assert!(hits.iter().any(|hit| hit.url == target));
+            }
+        }
+    }
+
+    #[test]
     fn mixed_language_queries_require_both_topics() {
         let (_dir, index) = temp_index();
         for (url, title, body) in [
