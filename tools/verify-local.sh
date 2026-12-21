@@ -23,6 +23,7 @@ python3 tools/test_agent.py "$binary"
 python3 tools/test_mcp_interop.py --binary "$binary"
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
   python3 -m unittest discover -s sdk/python/tests
+  python3 tools/test_index_standby.py "$(dirname "$binary")/rustxng-index"
 else
   echo "Skipped Python SDK checks (requires Python 3.11+)" >&2
 fi
