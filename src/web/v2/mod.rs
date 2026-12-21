@@ -74,6 +74,9 @@ impl From<tools::Error> for Error {
             .as_str()
             .or_else(|| error[0]["text"].as_str())
             .unwrap_or("Tool failed");
+        if message == "job expired" {
+            return Self(StatusCode::GONE, message.to_owned());
+        }
         Self(status, message.to_owned())
     }
 }

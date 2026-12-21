@@ -7,6 +7,24 @@ use chrono::{DateTime, SecondsFormat, Utc};
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Crawl {
     url: String,
+    // These keys are emitted by firecrawl-py even when omitted by the user.
+    // Reject opt-outs explicitly so adding SDK support cannot widen a crawl.
+    #[serde(default, rename = "allowExternalLinks")]
+    _external: pages::SdkDefault<false>,
+    #[serde(default, rename = "allowSubdomains")]
+    _subdomains: pages::SdkDefault<false>,
+    #[serde(default, rename = "crawlEntireDomain")]
+    _domain: pages::SdkDefault<false>,
+    #[serde(default, rename = "ignoreRobotsTxt")]
+    _ignore_robots: pages::SdkDefault<false>,
+    #[serde(default, rename = "deduplicateSimilarURLs")]
+    _dedup: pages::SdkDefault<true>,
+    #[serde(default, rename = "ignoreQueryParameters")]
+    _ignore_query: pages::SdkDefault<false>,
+    #[serde(default, rename = "regexOnFullURL")]
+    _full_url: pages::SdkDefault<false>,
+    #[serde(default, rename = "zeroDataRetention")]
+    _zero_retention: pages::SdkDefault<false>,
     limit: Option<usize>,
     #[serde(alias = "maxDepth")]
     max_discovery_depth: Option<usize>,
@@ -115,9 +133,13 @@ pub(super) async fn status(
             .await?;
         docs.push(pages::document(result["page"].take()));
     }
-    // A local checkpoint remains available until its operator removes it.
+    let expires = job["expires_at_ms"]
+        .as_i64()
+        .and_then(DateTime::from_timestamp_millis)
+        .map(|date| date.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .unwrap_or_else(|| "9999-12-31T23:59:59Z".into());
     let mut body = json!({"success":status!="failed","status":status,"total":total,
-        "completed":total.saturating_sub(errors),"creditsUsed":0,"expiresAt":"9999-12-31T23:59:59Z","data":docs});
+        "completed":total.saturating_sub(errors),"creditsUsed":0,"expiresAt":expires,"data":docs});
     add_timing(&mut body, &job, status);
     if end < total {
         body["next"] = json!(format!(
@@ -136,6 +158,13 @@ pub(super) async fn status(
 }
 
 pub(super) async fn cancel(session: Session, Path(id): Path<String>) -> Answer {
-    session.call("cancel_job", json!({"job_id":id})).await?;
-    Ok(Json(json!({"success":true})))
+    let result = session.call("cancel_job", json!({"job_id":id})).await?;
+    // The SDK accepts a cancellation only when this field is present. The
+    // worker still finishes the in-flight page before it observes the marker.
+    let status = match result["status"].as_str() {
+        Some("running" | "queued" | "cancelled") => "cancelled",
+        Some("completed" | "partially_completed") => "completed",
+        _ => "failed",
+    };
+    Ok(Json(json!({"success":true, "status":status})))
 }

@@ -5,7 +5,7 @@ use axum::extract::Path;
 // firecrawl-py 4.63 sends these defaults even for a plain Markdown scrape.
 // They select our existing behavior, not an ad blocker or image filter.
 #[derive(Default)]
-struct SdkDefault<const VALUE: bool>;
+pub(super) struct SdkDefault<const VALUE: bool>;
 
 impl<'de, const VALUE: bool> Deserialize<'de> for SdkDefault<VALUE> {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {

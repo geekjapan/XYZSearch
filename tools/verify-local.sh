@@ -16,6 +16,9 @@ if [[ "${FIREFOX_TEST:-0}" == 1 ]]; then
   cargo test --locked --test rendered_pages --test scrape_api -- --ignored --test-threads=1
 fi
 cargo test --locked --lib auto_falls_back_on_timeout_and_unavailable_index -- --ignored
+if [[ -n "${FIRECRAWL_SDK_PYTHON:-}" ]]; then
+  cargo test --locked --test sdk_lifecycle python_sdk_lifecycle -- --ignored --nocapture
+fi
 cargo build --locked --bins
 export RUST_LOG=error
 binary="${CARGO_TARGET_DIR:-target}/debug/xyzsearch"

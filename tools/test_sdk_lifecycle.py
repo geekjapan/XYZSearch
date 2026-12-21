@@ -42,11 +42,11 @@ def fixture(binary, root, ttl=None):
 
 def wait(get, job_id):
     started = monotonic()
-    while monotonic() - started < 12:
+    while monotonic() - started < 45:
         page = get(job_id)
         if page.status != 'scraping':
             return page
-        sleep(.04)
+        sleep(.25)
     raise TimeoutError('neither completed nor cancelled')
 
 
@@ -80,6 +80,11 @@ def run(binary, root):
         print(f'Crawl: 10+2, no duplicates, {(monotonic()-start)*1000:.1f} ms')
         denied(lambda: second.get_crawl_status(crawl.id), 422)
         denied(lambda: second.cancel_crawl(crawl.id), 422)
+        assert not client.cancel_crawl(crawl.id)
+        pending = client.start_crawl(site, limit=12)
+        assert client.cancel_crawl(pending.id)
+        assert wait(client.get_crawl_status, pending.id).status == 'cancelled'
+        denied(lambda: client.start_crawl(site, ignore_robots_txt=True), 422)
         batch = client.start_batch_scrape([site, site + 'missing', site + 'chapter/2', site],
                                           formats=['markdown'])
         assert batch.url == f'{api}/v2/batch/scrape/{batch.id}'

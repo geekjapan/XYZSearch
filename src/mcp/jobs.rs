@@ -69,6 +69,8 @@ struct Progress {
     created_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     completed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at_ms: Option<i64>,
     processed: usize,
     errors: usize,
     #[serde(default)]
@@ -163,9 +165,37 @@ fn lock(folder: &Path) -> Result<File, String> {
     file.try_lock().map_err(|_| "job is running")?;
     Ok(file)
 }
+fn ttl_ms() -> Result<Option<i64>, String> {
+    let Some(value) = std::env::var_os("XYZ_JOB_TTL_SECONDS") else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .to_str()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|seconds| (1..=31_536_000).contains(seconds))
+        .map(|seconds| Some(seconds * 1000))
+        .ok_or_else(|| "XYZ_JOB_TTL_SECONDS must be between 1 and 31536000".into())
+}
+
+impl Progress {
+    fn check_expiry(&self) -> Result<(), String> {
+        if self
+            .expires_at_ms
+            .is_some_and(|at| at <= Utc::now().timestamp_millis())
+        {
+            return Err("job expired".into());
+        }
+        Ok(())
+    }
+}
+
 fn status(id: &str) -> Result<Progress, String> {
     let folder = dir(id)?;
     let mut p = load(&folder)?.progress;
+    p.check_expiry()?;
     if matches!(p.status, Phase::Running | Phase::Queued) && lock(&folder).is_ok() {
         p.status = Phase::Paused
     }
@@ -250,6 +280,7 @@ impl Checkpoint {
             status: Phase::Queued,
             created_at_ms: Some(Utc::now().timestamp_millis()),
             completed_at_ms: None,
+            expires_at_ms: None,
             processed: 0,
             errors: 0,
             unique_bodies: 0,
@@ -275,12 +306,14 @@ impl Checkpoint {
         if !server.direct || (self.index && !server.allow_index) {
             return Err("insufficient job permissions".into());
         }
+        let ttl = ttl_ms()?;
         self.owner = server.owner.clone();
         let permit = WORKERS.try_acquire().map_err(|_| "all job slots busy")?;
         let folder = dir(&self.progress.job_id)?;
         let _ = fs::remove_file(folder.join("cancel"));
         self.progress.status = Phase::Queued;
         self.progress.completed_at_ms = None;
+        self.progress.expires_at_ms = None;
         self.progress.message.clear();
         save(&folder.join("state"), &self)?;
         let progress = self.progress.clone();
@@ -314,6 +347,7 @@ impl Checkpoint {
                 .progress
                 .created_at_ms
                 .map(|created| Utc::now().timestamp_millis().max(created));
+            self.progress.expires_at_ms = ttl.map(|ms| Utc::now().timestamp_millis() + ms);
             if let Err(error) = save(&folder.join("state"), &self) {
                 tracing::error!(%error,"checkpoint failed")
             }
@@ -480,6 +514,7 @@ impl McpServer {
         if job.owner != self.owner {
             return Err("unknown job".into());
         }
+        job.progress.check_expiry()?;
         Ok(job)
     }
 }
