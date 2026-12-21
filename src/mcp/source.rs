@@ -135,8 +135,14 @@ impl Resolution {
                     "application/rss+xml" | "application/atom+xml"
                 ) {
                     return Err("invalid feed".into());
-                } else if matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "") {
-                    self.source_kind = Some(SourceKind::Page);
+                } else if matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "")
+                    || self.body_source == Some(crate::content::BodySource::Html)
+                {
+                    self.source_kind = Some(match mime.as_str() {
+                        "text/markdown" | "text/x-markdown" => SourceKind::Markdown,
+                        "text/plain" => SourceKind::Distribution,
+                        _ => SourceKind::Page,
+                    });
                     let (text, rules, mut links) = off_thread(move || {
                         let page = selection.parse(&body)?;
                         let html = &page.html;

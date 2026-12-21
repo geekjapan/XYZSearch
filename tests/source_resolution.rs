@@ -22,6 +22,12 @@ use std::{
 };
 use tower::ServiceExt;
 
+const ARTICLE: &str = r#"<link rel="alternate" type="text/markdown" href="/copy">
+    <main><h1>Rust 所有権</h1><p>Each value has one owner.</p></main>
+    <script type="application/json" id="__NEXT_DATA__">
+    {"props":{"pageProps":{"article":{"title":"Rust 所有権","url":"/article",
+    "visibility":"public","status":"published","body":"Each value has one owner. The value drops when that owner goes out of scope. 所有権の例。"},
+    "viewer":{"name":"privatecanary"}}}}</script>"#;
 const SOURCES: &str = r#"<head>
     <base href="/records/">
     <link rel="alternate" type="text/markdown; charset=UTF-8" href="/copy">
@@ -61,6 +67,7 @@ async fn fixture(root: &Path) -> Site {
             "/page",
             get(|| async { Html("<article>originalsource</article>") }),
         )
+        .route("/article", get(|| async { Html(ARTICLE) }))
         .route("/script-private", get(|| async { Html(r#"<article>Loading</article>
             <script>
               const tag = document.createElement('meta')
@@ -85,6 +92,12 @@ async fn fixture(root: &Path) -> Site {
         .route("/check", get(|| async { Html("<title>Just a moment...</title><p>Verify you are human. blockedbody</p>") }))
         .route("/busy", get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")], "blockedbody") }))
         .route("/guide.md", get(|| async { "# Live source with `borrow<T>()`" }))
+        .route("/mixed", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")],
+            "# Published note\n\nVisible words.\n<script type='application/json'>{\"settings\":\"privatecanary\"}</script>\n<span hidden>hiddenvalue</span>"
+        ) }))
+        .route("/sample", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")],
+            "# Code\n\n```html\n<script>example()</script>\n```"
+        ) }))
         .route("/copy", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")], "# authorizedcopy") }))
         .route("/bounce", get(|| async { Redirect::temporary("/check") }))
         .route("/published", get(|| async { Redirect::temporary("/copy") }))
@@ -161,6 +174,10 @@ impl Site {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(args.to_string()))
             .unwrap();
+        self.response(name, request).await
+    }
+
+    async fn response(&self, name: &str, request: Request<Body>) -> Value {
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
@@ -363,7 +380,65 @@ async fn resolution_worker() {
     assert_eq!(hits, ["/published", "/copy"]);
     check_advertised_sources(&site).await;
     check_reader_provenance(&site).await;
+    check_published_article(&site).await;
     check_retention(&site, &root.path().join("index")).await;
+}
+
+async fn check_published_article(site: &Site) {
+    let url = format!("{}/article", site.base);
+    site.hits.lock().unwrap().clear();
+    let article = site.reader.read(&url, 512).await.unwrap();
+    assert!(article.text.contains("所有権の例"));
+    assert!(!article.text.contains("privatecanary"));
+
+    for (tool, args, field) in [
+        ("read_page", json!({"url":url}), "text"),
+        ("resolve_source", json!({"input":url}), "text"),
+        (
+            "scrape_page",
+            json!({"url":url,"formats":"markdown,records,chunks"}),
+            "markdown",
+        ),
+    ] {
+        let response = site.tool("direct", tool, args).await;
+        assert_eq!(response["body_source"], "next_js", "{tool}");
+        assert_eq!(response[field], article.text.as_ref(), "{tool}");
+        assert!(!response.to_string().contains("privatecanary"));
+    }
+
+    let v2 = Request::post("/v2/scrape")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer direct")
+        .body(Body::from(
+            json!({"url":url,"formats":["markdown","rawHtml"]}).to_string(),
+        ))
+        .unwrap();
+    let page = site.response("/v2/scrape", v2).await;
+    assert_eq!(page["data"]["metadata"]["bodySource"], "next_js");
+    assert_eq!(page["data"]["metadata"]["sourceURL"], url);
+    assert_eq!(page["data"]["rawHtml"], ARTICLE);
+    assert_eq!(page["data"]["markdown"], article.text.as_ref());
+
+    let request = Request::get(format!("/crawl?url={url}&max_pages=1"))
+        .header(header::AUTHORIZATION, "Bearer direct")
+        .body(Body::empty())
+        .unwrap();
+    let report = site.response("/crawl", request).await;
+    let page = &report["pages"][0];
+    assert_eq!(page["body_source"], "next_js");
+    assert_eq!(page["markdown"], article.text.as_ref());
+    assert_eq!(
+        page["digest"],
+        rustxng::crawl::body_digest(ARTICLE.as_bytes())
+    );
+    assert!(!page.to_string().contains("privatecanary"));
+    assert!(
+        site.hits
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|path| path == "/article")
+    );
 }
 
 async fn check_advertised_sources(site: &Site) {
@@ -560,6 +635,28 @@ async fn check_reader_provenance(site: &Site) {
         assert!(doc["retrieved_at"].is_string());
         if path == "to-private" {
             assert_eq!(doc["restrictions"], "noindex");
+        }
+    }
+    for (path, source, expected) in [
+        ("mixed", "html", "Visible words."),
+        ("sample", "markdown", "<script>example()</script>"),
+    ] {
+        let url = format!("{base}/{path}");
+        for (tool, args, field) in [
+            ("read_page", json!({"url":url}), "text"),
+            ("resolve_source", json!({"input":url}), "text"),
+            (
+                "scrape_page",
+                json!({"url":url,"formats":"markdown,records,chunks"}),
+                "markdown",
+            ),
+        ] {
+            let doc = site.tool("direct", tool, args).await;
+            let text = doc[field].as_str().unwrap();
+            assert!(text.contains(expected), "{tool} {path}");
+            assert!(!doc.to_string().contains("privatecanary"), "{tool} {path}");
+            assert!(!doc.to_string().contains("hiddenvalue"), "{tool} {path}");
+            assert_eq!(doc["body_source"], source, "{tool} {path}");
         }
     }
     let cached = format!("{base}/guide.md");

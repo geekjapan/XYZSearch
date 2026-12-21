@@ -653,7 +653,7 @@ async fn checked_text(
     url: &reqwest::Url,
     content_type: &str,
     bytes: &[u8],
-) -> Result<(String, crate::crawl::Directives), FetchError> {
+) -> Result<(String, crate::crawl::Directives, crate::content::Selection), FetchError> {
     let content = decode_text(bytes, content_type);
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
     if matches!(
@@ -663,15 +663,18 @@ async fn checked_text(
     {
         return Err(FetchError::Access(issue));
     }
-    if matches!(media_type, "text/html" | "application/xhtml+xml")
+    let selection = crate::content::Selection::response(media_type, url, &content);
+    let (content, rules) = if selection.source == Some(crate::content::BodySource::Html)
         || matches!(
             media_type,
             "text/plain" | "text/markdown" | "text/x-markdown" | "application/octet-stream"
         ) && content.trim_start().starts_with('<')
     {
-        return super::access::inspect_html(url, content).await;
-    }
-    Ok((content, crate::crawl::Directives::default()))
+        super::access::inspect_html(url, content).await?
+    } else {
+        (content, crate::crawl::Directives::default())
+    };
+    Ok((content, rules, selection))
 }
 
 fn accepts_text_media_type(media_type: &str, markup: bool) -> bool {
@@ -1228,7 +1231,9 @@ impl PageReader {
                 selection,
                 ..
             } => tokio::task::spawn_blocking(move || {
-                if html_media_type.is_some() {
+                if html_media_type.is_some()
+                    || selection.source == Some(crate::content::BodySource::Html)
+                {
                     let page = selection.parse(&content)?;
                     let text = page.text(max_chars);
                     let truncated = text.chars().count() > max_chars;
@@ -2488,7 +2493,7 @@ impl PageReader {
         } else if is_pdf {
             Err("the response is not a PDF document".into())
         } else if is_text {
-            let (content, meta) = if probe {
+            let (content, meta, selection) = if probe {
                 Default::default()
             } else {
                 checked_text(response.url(), &content_type, &body).await?
@@ -2505,11 +2510,7 @@ impl PageReader {
                 None
             };
             let mut page = fetched(PageBody::Text {
-                selection: crate::content::Selection::response(
-                    media_type,
-                    response.url(),
-                    &content,
-                ),
+                selection,
                 url: response.url().clone(),
                 content,
                 html_media_type,
