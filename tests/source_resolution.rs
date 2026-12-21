@@ -51,6 +51,7 @@ struct Site {
 async fn fixture(root: &Path) -> Site {
     let hits = Arc::new(Mutex::new(Vec::new()));
     let log = hits.clone();
+    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let server = Router::new()
         .route(
             "/robots.txt",
@@ -70,6 +71,13 @@ async fn fixture(root: &Path) -> Site {
             </script>"#) }))
         .route("/noindex", get(|| async { Html("<meta name=robots content=noindex><title>ephemeralsource</title><article>ephemeralsource</article>") }))
         .route("/header-private", get(|| async { ([("x-robots-tag", "noindex")], "ephemeralsource") }))
+        .route("/alias", get(|| async { Redirect::temporary("/changed") }))
+        .route("/changed", get(move || {
+            let public = first.swap(false, std::sync::atomic::Ordering::Relaxed);
+            async move {
+                if public { Html("<article>previouscopy</article>") } else { Html("<meta name=robots content=noindex><article>withdrawncopy</article>") }
+            }
+        }))
         .route("/to-private", get(|| async { Redirect::temporary("/noindex") }))
         .route("/nofollow", get(|| async { ([("x-robots-tag", "nofollow")], Html("<link rel=alternate href=/copy type=text/markdown><article>nofollowsource</article>")) }))
         .route("/nosnippet", get(|| async { ([("x-robots-tag", "nosnippet")], Html("<article>privatesnippet</article>")) }))
@@ -604,4 +612,20 @@ async fn rendered_noindex_is_not_cached() {
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn noindex_invalidates_a_previous_redirected_extraction() {
+    let root = tempfile::tempdir().unwrap();
+    let site = fixture(root.path()).await;
+    let alias = format!("{}/alias", site.base);
+    let actual = format!("{}/changed", site.base);
+    for (url, expected) in [
+        (&alias, "previouscopy"),
+        (&actual, "withdrawncopy"),
+        (&alias, "withdrawncopy"),
+    ] {
+        let page = site.reader.read(url, 4000).await.unwrap();
+        assert_eq!(&*page.text, expected, "{url}");
+    }
 }
