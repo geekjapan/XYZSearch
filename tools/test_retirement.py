@@ -2,12 +2,14 @@
 import json
 import unittest
 
-from retirement import report
+from retirement import report, utc
 
 DAY = 86400
 T = 1700000000
+END = T + 7*DAY
 OK = 'backend=xyzsearch route=search status=200 ms=14 reason=native'
 CLEAR = dict(
+    first_utc=utc(T), last_utc=utc(END),
     longest_cycle_seconds=DAY, cycle_observed=True, coverage_verified=True,
     clients_verified=True, authority_verified=True, required_scenarios_passed=True,
     external_fallback_verified=True, local_standby_verified=True, results_collected=True,
@@ -31,8 +33,10 @@ class RetirementTests(unittest.TestCase):
                              (7,dict(CLEAR,cycle_observed=False)), (7,dict(CLEAR,rollback_seconds=301)),
                              (7,dict(CLEAR,outstanding_results=1)), (7,dict(CLEAR,pending_jobs=False)),
                              (7,dict(CLEAR,clients_verified='yes'))]:
-            self.assertFalse(report(series(days), checks)['eligible'])
-        self.assertTrue(report(series(), CLEAR)['eligible'])
+            self.assertFalse(report(series(days), checks, now=END)['eligible'])
+        self.assertFalse(report(series(), CLEAR)['eligible'])
+        self.assertTrue(report(series(), CLEAR, now=END)['eligible'])
+        self.assertFalse(report(series(), dict(CLEAR,first_utc=utc(T+1)), now=END)['eligible'])
         self.assertFalse(report([series()[0],series()[-1]], CLEAR)['eligible'])
 
     def test_each_handoff_attempt_counts_and_reasons_are_separate(self):
