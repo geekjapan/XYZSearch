@@ -1,0 +1,19 @@
+{
+  "kubernetes": {
+    "revision": "a75067ecba304468473a3bf9fee10383b9961b0f",
+    "release": "v1.38",
+    "archive": "website.tar.gz",
+    "root": "website-a75067ecba304468473a3bf9fee10383b9961b0f",
+    "url": "https://codeload.github.com/kubernetes/website/tar.gz/a75067ecba304468473a3bf9fee10383b9961b0f",
+    "archive_sha256": "77255d77717f3d34bce35f39091f1c31f05237ee6e5a567fa26063453830aa0c",
+    "publication": {
+      "en.sitemap.xml": "https://kubernetes.io/en/sitemap.xml",
+      "ja.sitemap.xml": "https://kubernetes.io/ja/sitemap.xml"
+    },
+    "licenses": {
+      "CC-BY-4.0": "LICENSE"
+    },
+    "credit": "© 2026 The Kubernetes Authors",
+    "changes": "Plain text excerpts from documentation. Removed markup, templates, comments and code blocks."
+  }
+}

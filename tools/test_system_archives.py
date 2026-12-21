@@ -1,0 +1,124 @@
+"""Exercise the offline converter with small, local publication lists and archives."""
+import hashlib
+from io import BytesIO
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import system_archives as system
+
+
+class SystemArchives(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / 'out'
+
+    def prepare(self, source, files, publication):
+        pin = json.loads(system.PINS.read_text())[source]
+        path = self.root / pin['archive']
+        with tarfile.open(path, 'w:xz' if path.suffix == '.xz' else 'w:gz') as archive:
+            for name, text in {**files, **dict.fromkeys(pin['licenses'].values(), 'license text')}.items():
+                entry = tarfile.TarInfo(pin['root'] + '/' + name)
+                data = text.encode()
+                entry.size = len(data)
+                archive.addfile(entry, BytesIO(data))
+        pin['archive_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+        for name, data in publication.items():
+            (self.root / name).write_bytes(data if isinstance(data, bytes) else data.encode())
+        for url in [pin['url'], *pin['publication'].values()]:
+            (self.root / (url.split('/')[2] + '.robots')).write_text('User-agent: *\n')
+        pins = self.root / 'pins.json'
+        pins.write_text(json.dumps({source: pin}))
+        self.enterContext(patch.object(system, 'PINS', pins))
+        return path
+
+    def test_only_allowed_published_docs_are_paired_with_their_source(self):
+        en = 'https://kubernetes.io/docs/'
+        ja = 'https://kubernetes.io/ja/docs/'
+        public = 'Pod groups {{< glossary_tooltip text="containers" term_id="container" >}} ' * 6
+        english = '---\ntitle: Pods\n---\n' + public + '\n<!-- hidden -->\n```\nprivate()\n```'
+        japanese = '---\ntitle: "Podの管理"\n---\n' + '関連するコンテナをひとまとめに管理できます。' * 5
+        files = {'content/ja/docs/pods/index.md': japanese,
+                 'content/en/docs/pods/_index.md': english,
+                 'content/en/docs/mirror.md': english,
+                 'content/en/docs/private/notes.md': english,
+                 'content/en/docs/unpublished.md': english,
+                 'content/en/docs/draft.md': english.replace('title:', 'draft: true\ntitle:'),
+                 'content/ja/docs/fallback.md': english}
+        self.prepare('kubernetes', files, {
+            'en.sitemap.xml': sitemap(en, 'pods', 'private/notes', 'mirror', 'draft'),
+            'ja.sitemap.xml': sitemap(ja, 'pods', 'fallback')})
+        (self.root / 'kubernetes.io.robots').write_text('User-agent: *\nDisallow: /docs/*/notes/\n')
+        summary = system.build(self.root, self.out)
+        pages = records(self.out / 'pages.jsonl')
+        manifest = records(self.out / 'manifest.jsonl')
+        self.assertEqual([row['url'] for row in pages], [en + 'pods/', ja + 'pods/'])
+        self.assertEqual(pages[0]['body'], ('Pod groups containers ' * 6).strip())
+        self.assertEqual(pages[1]['title'], 'Podの管理')
+        self.assertEqual([m['url'] for m in manifest], [p['url'] for p in pages])
+        self.assertEqual(manifest[0]['license'], 'CC-BY-4.0')
+        self.assertEqual(manifest[0]['path'], 'content/en/docs/pods/_index.md')
+        self.assertEqual(manifest[1]['body_sha256'], hashlib.sha256(pages[1]['body'].encode()).hexdigest())
+        counts = summary['sources']['kubernetes']
+        self.assertEqual(counts['duplicate_body'], 1)
+        self.assertEqual(counts['robots_denied'], 1)
+        self.assertEqual(counts['not_published'], 1)
+        self.assertEqual(summary['urls'], 2)
+
+    def test_kubeadm_commands_and_api_fields_survive_but_not_the_smoke_test(self):
+        command = 'reference/setup-tools/kubeadm/generated/kubeadm_certs/kubeadm_certs_check-expiration'
+        setup = '<!--\nThe file is auto-generated from the Go source code -->\n'
+        api = ('---\ntitle: Binding\n---\n## Binding {#Binding}\n<table>\n'
+               '    <tr><td>apiVersion</td><td>The versioned schema of this object. '
+               'Servers translate recognized schemas to their internal value.</td></tr></table>')
+        self.prepare('kubernetes', {
+            'content/en/docs/test.md': api.replace('Binding', 'Smoke test'),
+            'content/en/docs/' + command + '.md': setup + 'Show the expiration of certificates. ' * 3,
+            'content/en/docs/binding.md': api,
+        }, {'en.sitemap.xml': sitemap('https://kubernetes.io/docs/', 'test', command, 'binding'),
+            'ja.sitemap.xml': sitemap('https://kubernetes.io/ja/docs/', 'pods')})
+        system.build(self.root, self.out)
+        binding, certs = records(self.out / 'pages.jsonl')
+        self.assertIn('apiVersion The versioned schema', binding['body'])
+        self.assertNotIn('{#', binding['body'])
+        self.assertEqual(certs['title'], 'kubeadm certs check-expiration')
+
+    def test_bad_policy_hash_or_member_leaves_no_output(self):
+        archive = self.prepare('kubernetes', {'content/en/docs/../private.md': 'untrusted'}, {
+            'en.sitemap.xml': sitemap('https://kubernetes.io/docs/', 'pods'),
+            'ja.sitemap.xml': sitemap('https://kubernetes.io/ja/docs/', 'pods')})
+        policy = self.root / 'codeload.github.com.robots'
+        for rules in ('', '<html>login</html>', 'User-agent: *\nDisallow: /*/*/tar.gz/*'):
+            policy.write_text(rules)
+            with self.assertRaisesRegex(ValueError, 'disallowed'):
+                system.build(self.root, self.out)
+            self.assertFalse(self.out.exists())
+        policy.rename(self.root / 'codeload.github.com.robots.404')
+        (self.root / 'codeload.github.com.robots.404').write_text('404\n')
+        with self.assertRaisesRegex(ValueError, 'archive path'):
+            system.build(self.root, self.out)
+        self.assertFalse(self.out.exists())
+        archive.write_bytes(b'invalid')
+        with self.assertRaisesRegex(ValueError, 'invalid archive'):
+            system.build(self.root, self.out)
+        self.assertFalse(self.out.exists())
+        self.out.mkdir()
+        with self.assertRaises(FileExistsError):
+            system.build(self.root, self.out)
+
+
+def sitemap(prefix, *paths):
+    return '<urlset>' + ''.join(f'<url><loc>{prefix}{path}/</loc></url>' for path in paths) + '</urlset>'
+
+
+def records(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+if __name__ == '__main__':
+    unittest.main()

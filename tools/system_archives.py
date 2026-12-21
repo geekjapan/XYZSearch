@@ -1,0 +1,210 @@
+"""Build an offline index import from pinned Linux and Kubernetes documentation."""
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import re
+import tarfile
+import tempfile
+from typing import NamedTuple
+from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
+
+if __package__:
+    from .archive_policy import Robots
+    from .manual_archives import digest, line, prose
+else:
+    from archive_policy import Robots
+    from manual_archives import digest, line, prose
+
+
+PINS = Path(__file__).resolve().parents[1] / 'docs/system-sources.json'
+KUBE = {'en': 'https://kubernetes.io/docs/', 'ja': 'https://kubernetes.io/ja/docs/'}
+
+
+class Page(NamedTuple):
+    url: str
+    title: str
+    lang: str
+    body: str
+    license: str
+
+
+def bounded(path, limit):
+    if not path.is_file() or path.stat().st_size > limit:
+        raise ValueError(f'missing or oversized input {path.name}')
+    return path.read_bytes()
+
+
+def policy(root, host, hashes):
+    path = root / f'{host}.robots'
+    missing = root / f'{host}.robots.404'
+    if missing.exists():
+        if path.exists() or bounded(missing, 4) != b'404\n':
+            raise ValueError(f'ambiguous policy for {host}')
+        hashes[missing.name] = digest(missing)
+        return Robots('User-agent: *\nAllow: /')
+    text = bounded(path, 500 << 10).decode()
+    hashes[path.name] = digest(path)
+    return Robots(text)
+
+
+def members(root, pin, pattern, target):
+    path = root / pin['archive']
+    if path.stat().st_size > 512 << 20 or digest(path) != pin['archive_sha256']:
+        raise ValueError(f'invalid archive {path.name}')
+    licenses = set(pin['licenses'].values())
+    seen = set()
+    total = 0
+    with tarfile.open(path, 'r|*') as archive:
+        for number, entry in enumerate(archive):
+            total += entry.size
+            if number >= 125000 or total > 2 << 30:
+                raise ValueError('oversized archive')
+            prefix, _, name = entry.name.partition('/')
+            if (prefix != pin['root'] or '\\' in name or name.startswith('/')
+                    or {'.', '..'} & set(name.split('/'))):
+                raise ValueError('invalid archive path')
+            if not entry.isfile() or (name not in licenses and not re.fullmatch(pattern, name)):
+                continue
+            if name in seen or entry.size > 1 << 20:
+                raise ValueError('duplicate or oversized member')
+            seen.add(name)
+            data = archive.extractfile(entry).read()
+            if name in licenses:
+                dest = target / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+            else:
+                yield name, data.decode().replace('\r\n', '\n')
+    if not licenses <= seen:
+        raise ValueError('missing license')
+
+
+def kube_urls(inputs, _pin):
+    urls = set()
+    for lang, prefix in KUBE.items():
+        data = inputs[f'{lang}.sitemap.xml']
+        if b'<!DOCTYPE' in data.upper():
+            raise ValueError('unexpected sitemap doctype')
+        listed = {node.text for node in ET.fromstring(data.decode()).findall('./{*}url/{*}loc')
+                  if node.text and node.text.startswith(prefix)}
+        if not listed:
+            raise ValueError(f'missing {lang} docs sitemap')
+        urls.update(listed)
+    return urls
+
+
+def kube_page(name, text, published):
+    _, lang, _, path = name.split('/', 3)
+    stem = path[:-3]
+    if stem.rpartition('/')[2] in ('_index', 'index'):
+        stem = stem.rpartition('/')[0]
+    url = KUBE[lang] + (stem.lower() + '/' if stem else '')
+    if url not in published:
+        return 'not_published'
+    if stem.split('/')[0] in ('test', 'contribute', 'doc-contributor-tools'):
+        return 'out_of_scope'
+    if text.startswith('---\n'):
+        meta, end, body = text[4:].partition('\n---\n')
+        title = re.search(r'(?m)^title: +(.+)$', meta)
+        if (not end or not title
+                or re.search(r'(?mi)^(draft|headless|noindex|redirect|_build|slug|url|sitemap|removed):', meta)):
+            return 'unsupported_metadata'
+        heading = title[1].strip().strip('"\'')
+    elif (text.startswith('<!--\nThe file is auto-generated from the Go source code')
+          and re.fullmatch(r'reference/setup-tools/kubeadm/generated/(?:kubeadm[_.a-z0-9-]*/)*kubeadm[_.a-z0-9-]*', stem)):
+        heading = stem.split('/')[-1].replace('_', ' ')
+        body = re.sub(r'(?m)^ +[┌│└].*$', '', text)
+    else:
+        return 'unsupported_metadata'
+    body = re.sub(r'\{\{<\s*glossary_tooltip\s+[^>]*?\btext="([^"]+)"[^>]*>\}\}', r'\1', body)
+    body = re.sub(r'(?s)\{\{[<%].*?[>%]\}\}', '', body)
+    body = re.sub(r'(?m)^[| :\t-]{3,}$', '', body)
+    body = re.sub(r'\{#[\w.-]+\}', '', body)
+    body = re.sub(r'(?<!\w)_([^_\n]+)_(?!\w)', r'\1', body)
+    return Page(url, heading, lang, ' '.join(prose(body).replace('|', ' ').split()), 'CC-BY-4.0')
+
+
+READERS = {
+    'kubernetes': (r'content/(en|ja)/docs/[a-zA-Z0-9_./-]+\.md', kube_urls, kube_page),
+}
+
+
+def collect(root, target, pins):
+    hashes = {}
+    policies = {}
+    sources = {}
+    rows = {}
+    bodies = set()
+    for source, pin in pins.items():
+        pattern, inventory, parse = READERS[source]
+        for url in [pin['url'], *pin['publication'].values()]:
+            host = urlsplit(url).netloc
+            if host not in policies:
+                policies[host] = policy(root, host, hashes)
+            if not policies[host].allowed(url):
+                raise ValueError(f'disallowed input {url}')
+        inputs = {name: bounded(root / name, 8 << 20) for name in pin['publication']}
+        hashes.update({name: hashlib.sha256(data).hexdigest() for name, data in inputs.items()})
+        hashes[pin['archive']] = pin['archive_sha256']
+        published = inventory(inputs, pin)
+        counts = Counter()
+        for name, text in members(root, pin, pattern, target / 'licenses' / source):
+            page = parse(name, text, published)
+            if isinstance(page, str):
+                counts[page] += 1
+                continue
+            url, title, lang, body, license_id = page
+            if not policies[urlsplit(url).netloc].allowed(url):
+                counts['robots_denied'] += 1
+                continue
+            if not title or len(body) < 80 or (lang == 'ja' and not re.search('[ぁ-んァ-ン一-龠]', body)):
+                counts['insufficient_prose'] += 1
+                continue
+            if license_id not in pin['licenses']:
+                counts['unsupported_license'] += 1
+                continue
+            sha = hashlib.sha256(body.encode()).hexdigest()
+            if url in rows or sha in bodies:
+                counts['duplicate_url' if url in rows else 'duplicate_body'] += 1
+                continue
+            bodies.add(sha)
+            counts['accepted_' + lang] += 1
+            common = dict(url=url, title=title, lang=lang)
+            license_url = ('https://creativecommons.org/licenses/by/4.0/' if license_id == 'CC-BY-4.0'
+                           else f'https://spdx.org/licenses/{license_id}.html')
+            record = dict(common, source=source, revision=pin['revision'], path=name,
+                          body_sha256=sha, credit=pin['credit'], license=license_id,
+                          license_url=license_url, changes=pin['changes'])
+            rows[url] = (dict(common, body=body), record)
+        sources[source] = dict(counts)
+    with ((target / 'pages.jsonl').open('w', encoding='utf-8') as pages,
+          (target / 'manifest.jsonl').open('w', encoding='utf-8') as manifest):
+        for url in sorted(rows):
+            page, record = rows[url]
+            pages.write(line(page))
+            manifest.write(line(record))
+    return dict(sources=sources, urls=len(rows), inputs_sha256=hashes,
+                pages_sha256=digest(target / 'pages.jsonl'), manifest_sha256=digest(target / 'manifest.jsonl'))
+
+
+def build(root, target):
+    if target.exists():
+        raise FileExistsError(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        stage = Path(tmp)
+        result = collect(root, stage, json.loads(PINS.read_text()))
+        (stage / 'report.json').write_text(json.dumps(result, sort_keys=True, indent=2) + '\n')
+        stage.rename(target)
+    return result
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('inputs', type=Path)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    print(json.dumps(build(args.inputs, args.output), indent=2))
