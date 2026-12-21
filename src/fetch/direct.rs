@@ -1612,6 +1612,17 @@ impl PageReader {
         Ok(response)
     }
 
+    fn cached_robots(&self, site: &str) -> Option<Arc<crate::robots::Robots>> {
+        let robots = self.robots.lock().ok()?;
+        let (expires, policy) = robots.get(site)?;
+        (*expires > Instant::now()).then(|| Arc::clone(policy))
+    }
+
+    pub(crate) fn cached_crawl_delay(&self, url: &reqwest::Url) -> Option<Duration> {
+        self.cached_robots(&url.origin().ascii_serialization())?
+            .crawl_delay()
+    }
+
     pub(crate) async fn fetch_robots(
         &self,
         url: &reqwest::Url,
@@ -1621,11 +1632,8 @@ impl PageReader {
         }
         let site = url.origin().ascii_serialization();
         let _guard = self.page_cache.inflight(&format!("robots:{site}")).await;
-        if let Ok(robots) = self.robots.lock()
-            && let Some((expires, policy)) = robots.get(&site)
-            && *expires > Instant::now()
-        {
-            return Ok(Arc::clone(policy));
+        if let Some(policy) = self.cached_robots(&site) {
+            return Ok(policy);
         }
         self.pacing.reserve(url, Duration::ZERO).await?;
         let mut response = self

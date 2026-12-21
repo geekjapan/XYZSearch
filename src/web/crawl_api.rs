@@ -761,15 +761,7 @@ async fn crawl_site(
     // The crawl boundary is the seed's origin: a redirect that lands
     // elsewhere must not smuggle the frontier onto another site.
     let boundary = Url::parse(seed).map_err(|_| "not a valid URL".to_string())?;
-    // A site that names a Crawl-delay gets one request at a time with the
-    // declared pause in between; the deadline still bounds the whole
-    // crawl. A 429 later in the walk can raise this too — see the level
-    // loop below.
-    let mut pacing = reader
-        .fetch_robots(&boundary)
-        .await?
-        .crawl_delay()
-        .filter(|delay| !delay.is_zero());
+    let mut pacing: Option<Duration> = None;
     let mut truncated = false;
     let mut deadline_hit = false;
     let mut fetches_done = 0usize;
@@ -886,6 +878,13 @@ async fn crawl_site(
             // when it goes out of scope; the collected ones are counted.
         }
         outcomes.sort_by_key(|(order, _)| *order);
+        // The seed already checked robots.txt. Reuse its scheduling hint for
+        // later levels. The reader also enforces uncached rules on every hop.
+        if level == 0 {
+            pacing = reader
+                .cached_crawl_delay(&boundary)
+                .filter(|delay| !delay.is_zero());
+        }
         // A 429 from the site asks for slower traffic: the hinted
         // Retry-After — or a polite default — joins the same serial pacing
         // Crawl-delay uses, so the rest of this crawl does not keep
