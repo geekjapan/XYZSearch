@@ -99,7 +99,7 @@ pub(super) fn document(mut page: Value) -> Value {
         }
     }
     let mut doc = json!({"metadata":metadata});
-    for key in ["markdown", "links", "controls"] {
+    for key in ["markdown", "links", "controls", "accessibility"] {
         if !page[key].is_null() {
             doc[key] = page[key].take();
         }
@@ -222,13 +222,16 @@ pub(super) async fn map(session: Session, Input { data: input, .. }: Input<Map>)
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
+    accessibility: Option<Value>,
     url: String,
 }
 
 pub(super) async fn create(session: Session, Input { data: input, .. }: Input<Create>) -> Answer {
-    let data = session
-        .call("browser_create", json!({"url":input.url}))
-        .await?;
+    let mut args = json!({"url":input.url});
+    if let Some(options) = input.accessibility {
+        args["accessibility"] = options;
+    }
+    let data = session.call("browser_create", args).await?;
     Ok(Json(
         json!({"success":true,"id":data["session_id"],"data":data}),
     ))
@@ -237,6 +240,7 @@ pub(super) async fn create(session: Session, Input { data: input, .. }: Input<Cr
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Execute {
+    accessibility: Option<Value>,
     actions: Vec<Value>,
 }
 
@@ -245,9 +249,11 @@ pub(super) async fn execute(
     Path(id): Path<String>,
     Input { data: input, .. }: Input<Execute>,
 ) -> Answer {
-    let data = session
-        .call("interact", json!({"session_id":id,"actions":input.actions}))
-        .await?;
+    let mut args = json!({"session_id":id,"actions":input.actions});
+    if let Some(options) = input.accessibility {
+        args["accessibility"] = options;
+    }
+    let data = session.call("interact", args).await?;
     Ok(Json(
         json!({"success":true,"id":id,"data":data,"output":data["markdown"]}),
     ))
@@ -258,4 +264,25 @@ pub(super) async fn close(session: Session, Path(id): Path<String>) -> Answer {
         .call("browser_close", json!({"session_id":id}))
         .await?;
     Ok(Json(json!({"success":true,"id":id,"data":data})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_document_preserves_requested_accessibility_alongside_controls() {
+        let delta = json!({"mode":"diff","added":[],"changed":[],"removed":["0123456789abcdef01234567"],"truncated":false});
+        let controls = json!([{"label":"Settings","selector":"button","kind":"button"}]);
+        let doc = document(
+            json!({"url":"https://example.org/","markdown":"Ready","accessibility":delta,"controls":controls}),
+        );
+        assert_eq!(doc["accessibility"], delta);
+        assert_eq!(doc["controls"], controls);
+        assert!(
+            document(json!({"url":"https://example.org/"}))
+                .get("accessibility")
+                .is_none()
+        );
+    }
 }

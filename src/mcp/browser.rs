@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Only the sandbox keeps browser state. REST creates a new MCP server per
 //! request, so each operation supplies the authenticated owner and opaque ID.
+mod accessibility;
 pub(super) mod facts;
 
 use super::*;
@@ -13,9 +14,14 @@ use std::time::{Duration, Instant};
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Action {
     Click {
-        selector: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selector: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<accessibility::Target>,
     },
     Write {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<accessibility::Target>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selector: Option<String>,
         text: String,
@@ -32,6 +38,8 @@ pub(super) enum Action {
         milliseconds: Option<u32>,
     },
     Press {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<accessibility::Target>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selector: Option<String>,
         key: Key,
@@ -63,6 +71,21 @@ pub(super) enum Key {
     End,
 }
 
+fn valid_css(css: &str) -> bool {
+    !css.trim().is_empty() && css.len() <= 512 && !css.contains(">>")
+}
+
+impl Action {
+    fn target(&self) -> Option<&accessibility::Target> {
+        match self {
+            Self::Click { target, .. }
+            | Self::Write { target, .. }
+            | Self::Press { target, .. } => target.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 fn validate(actions: &[Action]) -> Result<(), String> {
     if actions.len() > 12 {
         return Err("at most 12 actions per call".into());
@@ -70,8 +93,10 @@ fn validate(actions: &[Action]) -> Result<(), String> {
     let mut delay = 0;
     for action in actions {
         let selector = match action {
-            Action::Click { selector } => Some(selector),
-            Action::Write { selector, text } if text.len() <= 4096 => selector.as_ref(),
+            Action::Click { selector, target } if selector.is_some() || target.is_some() => {
+                selector.as_ref()
+            }
+            Action::Write { selector, text, .. } if text.len() <= 4096 => selector.as_ref(),
             Action::Press { selector, .. } => selector.as_ref(),
             Action::Wait {
                 selector: Some(selector),
@@ -90,9 +115,13 @@ fn validate(actions: &[Action]) -> Result<(), String> {
             Action::Scroll { .. } | Action::Scrape {} => None,
             _ => return Err("invalid action parameters".into()),
         };
-        if selector
-            .is_some_and(|css| css.trim().is_empty() || css.len() > 512 || css.contains(">>"))
+        if action
+            .target()
+            .is_some_and(|target| selector.is_some() || !target.valid())
         {
+            return Err("supply either a CSS selector or a valid accessibility target".into());
+        }
+        if selector.is_some_and(|css| !valid_css(css)) {
             return Err("supply a CSS selector up to 512 bytes".into());
         }
     }
@@ -102,12 +131,14 @@ fn validate(actions: &[Action]) -> Result<(), String> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
+    pub(super) accessibility: Option<accessibility::Options>,
     pub(super) url: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Interact {
+    pub(super) accessibility: Option<accessibility::Options>,
     pub(super) session_id: String,
     /// Up to 12 ordered operations. An empty array reads the current page.
     #[schemars(length(max = 12))]
@@ -139,6 +170,7 @@ struct DocumentUnavailable {
 
 #[derive(Deserialize)]
 struct Document {
+    accessibility: Option<accessibility::View>,
     #[serde(default)]
     id: String,
     url: String,
@@ -152,6 +184,8 @@ struct Document {
 
 #[derive(Serialize, JsonSchema)]
 pub(super) struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accessibility: Option<accessibility::View>,
     #[serde(skip)]
     pub(super) facts: Vec<facts::Fact>,
     pub(super) session_id: String,
@@ -197,7 +231,12 @@ fn control(
     origin: &url::Origin,
     follow: bool,
 ) -> Option<Control> {
-    if !crate::content::visibility::displayed(element) {
+    if !crate::content::visibility::displayed(element)
+        || (element.value().name() == "input"
+            && element
+                .attr("type")
+                .is_some_and(|v| v.eq_ignore_ascii_case("password")))
+    {
         return None;
     }
     let mut path = Vec::new();
@@ -257,6 +296,33 @@ fn control(
     })
 }
 
+fn discard_editable_text(document: &mut scraper::Html) {
+    use ego_tree::iter::Edge;
+    let selector = scraper::Selector::parse(
+        "textarea,[contenteditable]:not([contenteditable=false i]),[role=textbox i],[role=searchbox i]",
+    ).unwrap();
+    let mut editable = None;
+    let mut values = Vec::new();
+    for edge in document.root_element().traverse() {
+        match edge {
+            Edge::Open(node)
+                if editable.is_none()
+                    && scraper::ElementRef::wrap(node).is_some_and(|el| selector.matches(&el)) =>
+            {
+                editable = Some(node.id());
+            }
+            Edge::Open(node) if editable.is_some() && node.value().is_text() => {
+                values.push(node.id())
+            }
+            Edge::Close(node) if editable == Some(node.id()) => editable = None,
+            _ => {}
+        }
+    }
+    for id in values {
+        document.tree.get_mut(id).unwrap().detach();
+    }
+}
+
 impl Document {
     fn header_directives(&self) -> crate::crawl::Directives {
         crate::crawl::header_fields(
@@ -269,6 +335,7 @@ impl Document {
         let mut document = scraper::Html::parse_document(&self.html);
         let visibility =
             crate::content::visibility::apply_layout(&mut document, self.layout.as_ref());
+        discard_editable_text(&mut document);
         let base = crate::content::document_base(&document, &self.url);
         let follow = !self.header_directives().nofollow
             && !crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT).nofollow;
@@ -285,6 +352,7 @@ impl Document {
         let truncated = markdown.chars().count() > DEFAULT_READ_CHARS || controls.len() > 40;
         controls.truncate(40);
         Snapshot {
+            accessibility: self.accessibility,
             facts: facts::extract(&document),
             visibility,
             session_id: self.id,
@@ -334,6 +402,9 @@ impl McpServer {
             .await
             .map_err(|_| "browser unavailable or timed out")?;
         let status = response.status();
+        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY && operation == "interact" {
+            return Err("browser target is stale or ambiguous. Read the current accessibility snapshot before choosing another target".into());
+        }
         if !status.is_success() && status != reqwest::StatusCode::BAD_GATEWAY {
             return Err(format!("browser operation failed ({status})"));
         }
@@ -393,10 +464,30 @@ impl McpServer {
     async fn browser_snapshot(
         &self,
         operation: &str,
-        payload: Value,
+        mut payload: Value,
+        options: Option<accessibility::Options>,
     ) -> Result<Json<Snapshot>, String> {
-        let document = self.browser_document(operation, payload).await?;
+        if let Some(options) = &options {
+            options.check()?;
+            payload["accessibility"] = json!(options);
+        }
+        let mut document = self.browser_document(operation, payload).await?;
         check_id(&document.id)?;
+        match options {
+            None => document.accessibility = None,
+            Some(opts)
+                if !document
+                    .accessibility
+                    .as_ref()
+                    .is_some_and(|view| view.fits(&opts)) =>
+            {
+                let _ = self
+                    .browser_call::<Closed>("close", json!({"id":document.id}))
+                    .await;
+                return Err("invalid or missing browser accessibility response".into());
+            }
+            _ => {}
+        }
         tokio::task::spawn_blocking(move || Json(document.snapshot()))
             .await
             .map_err(|_| "browser snapshot failed".into())
@@ -413,12 +504,12 @@ impl McpServer {
         &self,
         Parameters(args): Parameters<Create>,
     ) -> Result<Json<Snapshot>, String> {
-        self.browser_snapshot("create", json!({"url":args.url}))
+        self.browser_snapshot("create", json!({"url":args.url}), args.accessibility)
             .await
     }
 
     #[tool(
-        description = "Perform CSS-based browser actions in order. Click and press can submit data. Returns the final page and controls.",
+        description = "Perform CSS actions or target a previously observed reference or exact role and name. Click and press can submit data. Request accessibility for scoped controls or changes.",
         annotations(read_only_hint = false, open_world_hint = true)
     )]
     pub(super) async fn interact(
@@ -430,6 +521,7 @@ impl McpServer {
         self.browser_snapshot(
             "interact",
             json!({"id":args.session_id,"actions":args.actions}),
+            args.accessibility,
         )
         .await
     }
@@ -467,6 +559,9 @@ impl McpServer {
             return Err("scrape actions require interact permission".into());
         }
         validate(&actions)?;
+        if actions.iter().any(|action| action.target().is_some()) {
+            return Err("accessibility targets require an existing browser session".into());
+        }
         if !(1..=MAX_READ_CHARS).contains(&args.max_chars) {
             return Err(format!("max_chars must be between 1 and {MAX_READ_CHARS}"));
         }
@@ -559,6 +654,26 @@ mod tests {
                 body["robotsPolicy"]["rules"],
                 json!([{"allow":false, "pattern":"/blocked"}])
             );
+        }
+        if let Some(options) = body.get("accessibility") {
+            assert_eq!(options["scope"], "#panel");
+            let tree = if op == "create" {
+                json!({"mode":"full", "items":[{"role":"button","name":"設定","state":{"expanded":false},"ref":"0123456789abcdef01234567"}],"truncated":false})
+            } else {
+                assert_eq!(options["diff"], true);
+                assert_eq!(
+                    body["actions"],
+                    json!([
+                        {"type":"click","target":{"role":"button","name":"設定"}},
+                        {"type":"press","target":{"ref":"0123456789abcdef01234567"},"key":"Enter"}
+                    ])
+                );
+                json!({"mode":"diff","added":[],"changed":[],"removed":["0123456789abcdef01234567"],"truncated":false})
+            };
+            return axum::Json(json!({
+                "id":ID, "url":url, "title":"Settings", "accessibility":tree,
+                "html":"<main id=panel><button>設定</button><aside><input type=password aria-label='secret-field'></aside><textarea>secret-entry</textarea></main>"
+            })).into_response();
         }
         if body["actions"][0]["milliseconds"] == 75 {
             return axum::Json(json!({
@@ -756,6 +871,46 @@ mod tests {
         assert_eq!(created["session_id"], ID);
         assert!(created.get("facts").is_none());
         assert_eq!(created["controls"][0]["label"], "Save");
+        assert!(created.get("accessibility").is_none());
+        let scoped = call(
+            "browser_create",
+            json!({"url":url,"accessibility":{"scope":"#panel"}}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(scoped["accessibility"]["items"][0]["name"], "設定");
+        assert!(!scoped.to_string().contains("secret-"));
+        let diff = call(
+            "interact",
+            json!({
+                "session_id":ID, "accessibility":{"scope":"#panel","diff":true},
+                "actions":[{"type":"click","target":{"role":"button","name":"設定"}},
+                    {"type":"press","target":{"ref":"0123456789abcdef01234567"},"key":"Enter"}]
+            }),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(
+            diff["accessibility"]["removed"][0],
+            "0123456789abcdef01234567"
+        );
+        assert!(diff["accessibility"].get("items").is_none());
+        assert_eq!(diff["controls"][0]["label"], "設定");
+        for invalid in [
+            json!({"actions":[],"accessibility":{"max_items":81}}),
+            json!({"actions":[],"accessibility":{"scope":"x >> input"}}),
+            json!({"actions":[{"type":"click","selector":"button","target":{"ref":"0123456789abcdef01234567"}}]}),
+            json!({"actions":[{"type":"write","target":{"ref":"unknown"},"text":"secret-entry"}]}),
+            json!({"actions":[{"type":"press","key":"Enter","target":{"role":"button","name":""}}]}),
+        ] {
+            let mut args = invalid;
+            args["session_id"] = json!(ID);
+            let result = call("interact", args).await;
+            assert_eq!(result.is_error, Some(true));
+            assert!(!format!("{:?}", result.content).contains("secret-entry"));
+        }
         let css = created["controls"][0]["selector"].as_str().unwrap();
         let selector = scraper::Selector::parse(css).unwrap();
         let document = scraper::Html::parse_document("<main><button>Save</button></main>");
