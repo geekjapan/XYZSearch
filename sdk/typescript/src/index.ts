@@ -44,6 +44,7 @@ export type {
   ScrapeBatchReport,
   ScrapeOptions,
   ScrapeResult,
+  SourceLink,
   ScrapeStatus,
   SearchOptions,
   SearchResponse,

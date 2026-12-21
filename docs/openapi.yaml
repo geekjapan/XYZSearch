@@ -294,6 +294,15 @@ components:
           type: integer
           minimum: 0
           description: Wall-clock time of fetch plus extraction.
+    SourceLink:
+      type: object
+      required: [url, kind]
+      description: A link advertised by the page. Discovery does not grant fetch permission.
+      properties:
+        url: { type: string }
+        kind:
+          type: string
+          enum: [local, page, markdown, rss, atom, json_feed, distribution]
     ScrapeResult:
       type: object
       required: [url, status, elapsed_ms, truncated]
@@ -343,6 +352,11 @@ components:
         author: { type: string, description: "Author declared via meta[name=author] etc." }
         published: { type: string, description: "Publication time declared via article:published_time etc." }
         modified: { type: string, description: "Update time declared via article:modified_time etc." }
+        alternatives:
+          type: array
+          maxItems: 16
+          items: { $ref: '#/components/schemas/SourceLink' }
+          description: Other advertised formats. Each target requires an independent access check.
         feeds:
           type: array
           items: { type: string }
@@ -448,6 +462,11 @@ components:
         description: { type: string, description: "meta[name=description] or og:description" }
         canonical: { type: string, description: "link[rel=canonical] resolved against the delivered URL" }
         image: { type: string, description: "Lead image from og:image/twitter:image, resolved against the delivered URL" }
+        alternatives:
+          type: array
+          maxItems: 16
+          items: { $ref: '#/components/schemas/SourceLink' }
+          description: Other advertised formats. Each target requires an independent access check.
         feeds:
           type: array
           items: { type: string }

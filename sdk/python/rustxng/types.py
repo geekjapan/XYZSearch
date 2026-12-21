@@ -139,6 +139,19 @@ class Record:
 
 
 @dataclass
+class SourceLink:
+    """Advertised format requiring an independent access check."""
+
+    url: str = ""
+    kind: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return _build(cls, data)
+
+
+@dataclass
 class ScrapeResult:
     """Answer of ``GET /scrape`` (also one entry of a batch scrape)."""
 
@@ -174,11 +187,13 @@ class ScrapeResult:
     fingerprint: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     truncated_by_budget: bool = False
+    alternatives: list[SourceLink] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         known, extra = _split(cls, data)
         known["records"] = [Record.from_dict(item) for item in known.get("records", [])]
+        known["alternatives"] = [SourceLink.from_dict(item) for item in known.get("alternatives", [])]
         return cls(**known, extra=extra)
 
 
@@ -233,11 +248,13 @@ class CrawledPage:
     fingerprint: str | None = None
     elapsed_ms: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    alternatives: list[SourceLink] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         known, extra = _split(cls, data)
         known["records"] = [Record.from_dict(item) for item in known.get("records", [])]
+        known["alternatives"] = [SourceLink.from_dict(item) for item in known.get("alternatives", [])]
         return cls(**known, extra=extra)
 
 

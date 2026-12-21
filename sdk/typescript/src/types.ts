@@ -79,6 +79,12 @@ export interface ExtractedRecord {
   [key: string]: unknown;
 }
 
+/** Advertised format requiring an independent access check. */
+export interface SourceLink {
+  url: string;
+  kind: "local" | "page" | "markdown" | "rss" | "atom" | "json_feed" | "distribution";
+}
+
 export type ScrapeStatus = "ok" | "error" | "not_modified";
 
 /** Answer of `GET /scrape` (also one entry of a batch scrape). */
@@ -103,6 +109,7 @@ export interface ScrapeResult {
   published?: string;
   modified?: string;
   feeds?: string[];
+  alternatives?: SourceLink[];
   robots?: string;
   alternates?: Record<string, string>;
   next?: string;
@@ -149,6 +156,7 @@ export interface CrawledPage {
   published?: string;
   modified?: string;
   feeds?: string[];
+  alternatives?: SourceLink[];
   robots?: string;
   alternates?: Record<string, string>;
   next?: string;
