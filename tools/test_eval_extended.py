@@ -183,5 +183,20 @@ class Extended(unittest.TestCase):
         self.assertIn('overview', report['changed'])
 
 
+class FrozenEvaluationTests(unittest.TestCase):
+    def test_frozen_evaluation_is_reproducible_without_the_server(self):
+        cases = evaluation.questions(evaluation.DEFAULT_QUESTIONS, 'all')
+        report = json.loads((Path(__file__).resolve().parents[1] /
+                             'docs/evaluation-results.json').read_text())
+        self.assertEqual(len(cases), report['metrics']['all']['questions'])
+        self.assertEqual(report['metrics'], evaluation.prior_metrics(
+            cases, report, evaluation.digest(cases)))
+        self.assertGreaterEqual(len(report['timings']), 2)
+        self.assertTrue(report['complete'] and report['stable'])
+        for run in report['timings']:
+            self.assertEqual(run['outcome'], evaluation.digest(report['rows']))
+            self.assertEqual((run['errors'], run['external']), (0, 0))
+
+
 if __name__ == '__main__':
     unittest.main()
