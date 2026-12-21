@@ -321,3 +321,71 @@ async fn compare_first_evidence() {
         serving.abort();
     }
 }
+
+#[tokio::test]
+async fn huge_tables_or_code_do_not_create_unusable_ids() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let code = format!(
+        "<html lang=en><article><h1>Case</h1><pre>Atlas\n{}</pre>",
+        "Example data\n".repeat(5500)
+    );
+    let both = format!("{code}<p>Atlas small complete block.</p></article></html>");
+    let site = Router::new()
+        .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
+        .route(
+            "/one",
+            get(move || async move { Html(format!("{code}</article></html>")) }),
+        )
+        .route("/both", get(move || async move { Html(both) }));
+    tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let db = LocalIndex::open_for_write(dir.path()).unwrap();
+    for path in ["one", "both"] {
+        db.add(&Page {
+            url: &format!("http://example.com:{}/{path}", addr.port()),
+            title: "Atlas",
+            body: "Atlas",
+            lang: "en",
+            snippet: "",
+        })
+        .unwrap();
+    }
+    db.commit().unwrap();
+    drop(db);
+    let mut settings = Settings::defaults();
+    settings.search.local_index_path = dir.path().to_string_lossy().into_owned();
+    settings.engines.clear();
+    let searcher = Arc::new(Searcher::new(settings).unwrap());
+    let client =
+        connect(McpServer::with_page_overrides(searcher, &[("example.com".into(), addr)]).unwrap())
+            .await;
+    let report = send(
+        &client,
+        "search_and_read",
+        json!({"query":"Atlas","mode":"local","format":"evidence","limit":2}),
+    )
+    .await
+    .unwrap();
+    let rows = report["data"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{report}");
+    for row in rows {
+        if row["url"].as_str().unwrap().ends_with("one") {
+            assert_eq!(row["status"], "block_too_large", "{row}");
+            assert!(row["document_sha256"].is_string());
+            assert!(row["excerpt"]["start_char"].is_number());
+            assert!(row["excerpt"]["end_char"].as_u64().unwrap() > 64000);
+            assert!(row["excerpt"]["text"].is_null() && row["evidence_id"].is_null());
+        } else {
+            assert_eq!(row["excerpt"]["text"], "Atlas small complete block.");
+            let check = send(
+                &client,
+                "get_evidence",
+                json!({"evidence_id":row["evidence_id"],"context":0}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(check["data"][0]["excerpt"], row["excerpt"]);
+        }
+    }
+}

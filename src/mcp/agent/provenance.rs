@@ -145,10 +145,23 @@ fn best_block(blocks: &[ContentChunk], query: &str) -> Option<usize> {
             let score = usize::from(literal) * (terms.len() + 1) * 3
                 + terms.intersection(&text).count() * 2
                 + terms.intersection(&heading).count();
-            (score > 0).then_some((score, std::cmp::Reverse(block.index)))
+            if score == 0 {
+                return None;
+            }
+            // Reserve room for the provenance envelope when ranking complete
+            // candidates. The definitive check uses the serialized row below.
+            let compact = block.text.len() <= MAX_PAYLOAD_CHARS / 6
+                || TokenBudget::default()
+                    .fits(
+                        &span(block),
+                        MAX_PAYLOAD_CHARS - 2048,
+                        MAX_PAYLOAD_BYTES - 4096,
+                    )
+                    .unwrap_or(false);
+            Some((compact, score, std::cmp::Reverse(block.index)))
         })
         .max()
-        .map(|(_, i)| i.0)
+        .map(|(_, _, i)| i.0)
 }
 
 fn span(block: &ContentChunk) -> Value {
@@ -326,6 +339,23 @@ impl McpServer {
         row["document_sha256"] = json!(cite.version.document);
         row["markdown_sha256"] = json!(cite.version.markdown);
         row["excerpt"] = cite.excerpt;
+        // A handle must be usable with context=0 at the protocol maximum.
+        // Check the actual maximum serialized response before allocating it.
+        if prior.is_none() {
+            let mut probe = row.clone();
+            probe["originally_retrieved_at"] = json!(time);
+            probe["evidence_id"] = json!("0".repeat(32));
+            probe["context"] = json!([]);
+            if !TokenBudget::default().fits(
+                &Evidence::new(vec![probe]),
+                MAX_PAYLOAD_CHARS,
+                MAX_PAYLOAD_BYTES,
+            )? {
+                row["status"] = json!("block_too_large");
+                row["excerpt"].as_object_mut().unwrap().remove("text");
+                return Ok(row);
+            }
+        }
         if let Some(receipt) = prior {
             self.ledger().find(&self.owner, &receipt.id)?;
             row["evidence_id"] = json!(receipt.id);
@@ -431,7 +461,14 @@ impl McpServer {
         if !budget.fits(&out, args.max_payload_chars, args.max_payload_bytes)? {
             out.truncated = true;
             out.data[0].as_object_mut().unwrap().remove("context");
-            out.note = format!("{UNTRUSTED} Retry get_evidence with a larger budget for context.");
+            out.note = if args.max_payload_chars == MAX_PAYLOAD_CHARS
+                && args.max_payload_bytes == MAX_PAYLOAD_BYTES
+                && args.max_payload_tokens == 0
+            {
+                format!("{UNTRUSTED} Adjacent blocks exceed the maximum. Request context=0.")
+            } else {
+                format!("{UNTRUSTED} Retry get_evidence with a larger budget for context.")
+            };
             if !budget.fits(&out, args.max_payload_chars, args.max_payload_bytes)? {
                 reduce_to_reference(&mut out);
             }
