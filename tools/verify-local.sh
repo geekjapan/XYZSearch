@@ -60,6 +60,7 @@ python3 tools/test_eval_extended.py
 python3 tools/test_eval_vectors.py
 python3 tools/test_vector_search.py "$binary"
 python3 tools/test_python_docs.py
+python3 tools/test_measure_routes.py
 python3 tools/test_archive_policy.py
 python3 tools/test_python_archives.py
 python3 tools/test_index_update.py "$(dirname "$binary")/rustxng-index"
