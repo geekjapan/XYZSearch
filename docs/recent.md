@@ -23,7 +23,7 @@ The `research` and `full` tool profiles include the five tools below. The defaul
 | `compare_sources` | `comparison` for counts, coverage and outcomes by source |
 | `get_timeline` | `timeline` in ascending date order |
 | `get_trends` | `trends` for distinct sampled articles per UTC day |
-| `verify_claim` | `verification.exact_mentions` for case-insensitive matches in the returned titles or snippets |
+| `verify_claim` | `verification.exact_mentions` for case-insensitive matches in evidence. A social URL or YouTube description alone cannot verify a claim |
 
 Pass `{"query":"Rust release"}` for local research. The default window includes today and the previous 29 UTC days. Set `days` to 1 through 365. A claim match yields `needs_review`. No match yields `insufficient_evidence`. Neither verdict establishes truth.
 
@@ -82,6 +82,32 @@ For API posts, `timeline[].title` holds the supplied text without rewriting. `de
 `comments: true` selects the [thread endpoint](https://www.reddit.com/dev/api/#GET_comments_{article}) in place of post lookup. The server reads up to 20 comments across three levels in one request. `details.comment_count` is Reddit's reported count. Read `details.comments.retrieved`, `items`, `deleted`, and `has_more` for the actual sample. Each item includes a parent fullname, a direct citation, and a bounded body. The server never follows a `more` link automatically.
 
 Reddit data stays in this tool response. XYZSearch neither indexes the response nor forwards it to its configured research LLM. It skips material marked deleted or removed. Enable this provider only for clients and data uses covered by [Reddit's terms](https://redditinc.com/policies/data-api-terms). Clients are responsible for their own storage, deletion, display, and any further transfer to a model. [Remove deleted content and related identifiers](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
+
+## YouTube videos
+
+A general search recognizes video links in watch, youtu.be and Shorts form. Each validated 11-character video ID has one case-sensitive identity. A link with `social.evidence: "url_only"` provides no evidence about what happens in the video.
+
+With YouTube enabled, a keyword `query` requests one [search.list](https://developers.google.com/youtube/v3/docs/search/list) page. The server never follows its page token or looks up each hit. Use `lookup` with up to ten IDs or URLs to batch distinct IDs into one [videos.list](https://developers.google.com/youtube/v3/docs/videos/list) request.
+
+```json
+{
+  "mode": "external",
+  "sources": ["youtube"],
+  "lookup": ["AbcDef12-_3", "https://youtu.be/AbcDef12-_3"]
+}
+```
+
+Both operations return `provider_metadata`. Check `details.missing_fields` for omissions and `undated_videos` for results without a usable date. `comparison.youtube.unavailable` identifies failed IDs. A provider may omit an inaccessible ID. This gives `not_found` unless the API explicitly signals `private` or `deleted`. When a full description contains [chapter timestamps](https://support.google.com/youtube/answer/9884579?hl=en), `details.chapters` links up to 50 titles to those positions.
+
+[YouTube's developer policies](https://developers.google.com/youtube/terms/developer-policies) restrict aggregating data across channels. Read statistics on each video under `details.statistics`. The server excludes YouTube API results from engagement totals and daily trends. It does not store video responses or caption tracks. Use the OAuth account's data only within its granted scope and user consent. Clients must follow the policies for display, retention, deletion and further use.
+
+### Authorized captions
+
+For a single distinct ID, add `"caption_language": "ja"` only when the OAuth account can edit that video's captions. Set `XYZ_ALLOW_YOUTUBE_CAPTIONS=1` and supply `XYZ_YOUTUBE_OAUTH_TOKEN` with the [required scope and editing rights](https://developers.google.com/youtube/v3/docs/captions/download). A named agent also needs `youtube_captions = true` alongside `providers = ["youtube"]`. Check `get_capabilities.providers.youtube.captions`. A missing permission or credential blocks the entire request before any API call.
+
+For a successfully retrieved video, the server calls [captions.list](https://developers.google.com/youtube/v3/docs/captions/list) and selects one available, non-draft track with the exact language tag. Standard captions take priority over automatic ones. The server downloads that track once in SRT format without translation. Read up to 20 cues of up to 500 characters each under `details.captions.cues`. Each includes millisecond bounds and a link to its starting second. `verify_claim` checks only returned caption text for YouTube and links to the first matching cue. An exact match still requires review.
+
+`no_captions`, `caption_language_unavailable`, `access_denied` and `quota_exceeded` preserve available video metadata. [Estimated quota usage](https://developers.google.com/youtube/v3/determine_quota_cost) appears in `comparison.youtube.estimated_quota_units`. A video batch costs 1 unit. Listing captions adds 50 units and downloading one track adds 200. `search.list` uses its separate quota. Estimates describe requested operations and cannot measure remaining quota.
 
 ## Coverage and outcomes
 

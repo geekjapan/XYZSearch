@@ -28,6 +28,8 @@ pub(in crate::mcp) struct Capability {
     max_search_days: u32,
     lookup_limit: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    captions: Option<CaptionCapability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     comment_limit: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     comment_depth: Option<usize>,
@@ -36,6 +38,15 @@ pub(in crate::mcp) struct Capability {
     result_limit: usize,
     timeout_seconds: u64,
     usage: &'static str,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct CaptionCapability {
+    configured: bool,
+    available: bool,
+    reason: Option<Reason>,
+    lookup_limit: usize,
+    cue_limit: usize,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
@@ -50,6 +61,8 @@ pub(super) enum Reason {
     NotConfigured,
     EngineUnavailable,
     NoDatedEvidence,
+    NoCaptions,
+    CaptionLanguageUnavailable,
     RecentWindowOnly,
     ProviderUnavailable,
     ProviderError,
@@ -80,6 +93,7 @@ struct Policy {
 #[derive(Clone)]
 pub(in crate::mcp) struct Providers {
     policies: BTreeMap<Provider, Policy>,
+    captions: Policy,
     #[cfg(test)]
     pub(super) origin: Option<String>,
 }
@@ -98,8 +112,32 @@ impl Provider {
     }
 }
 
+impl Policy {
+    fn access(&self) -> Result<&Credentials, Reason> {
+        if !self.permitted {
+            return Err(Reason::AccessDenied);
+        }
+        let credentials = self.credentials.as_ref().map_err(|reason| *reason)?;
+        if !self.approved {
+            return Err(Reason::ApprovalRequired);
+        }
+        Ok(credentials)
+    }
+}
+
+fn authorization(raw: Option<String>, bearer: bool) -> Result<HeaderValue, Reason> {
+    let raw = raw
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(Reason::MissingCredentials)?;
+    let header = if bearer { format!("Bearer {raw}") } else { raw };
+    let mut value = HeaderValue::from_str(&header).map_err(|_| Reason::MissingCredentials)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 impl Providers {
     pub(in crate::mcp) fn read(get: impl Fn(&str) -> Option<String>) -> Self {
+        let agent = HeaderValue::from_static(concat!("XYZSearch/", env!("CARGO_PKG_VERSION")));
         let policies = [
             (Provider::X, "XYZ_X_BEARER_TOKEN", "XYZ_ALLOW_X"),
             (Provider::Reddit, "XYZ_REDDIT_TOKEN", "XYZ_ALLOW_REDDIT"),
@@ -111,18 +149,8 @@ impl Providers {
         ]
         .into_iter()
         .map(|(provider, key, flag)| {
-            let credentials = get(key)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or(Reason::MissingCredentials)
-                .and_then(|raw| {
-                    let header = if provider == Provider::Youtube {
-                        raw
-                    } else {
-                        format!("Bearer {raw}")
-                    };
-                    let mut token =
-                        HeaderValue::from_str(&header).map_err(|_| Reason::MissingCredentials)?;
-                    token.set_sensitive(true);
+            let credentials =
+                authorization(get(key), provider != Provider::Youtube).and_then(|token| {
                     let user_agent = if provider == Provider::Reddit {
                         let ua = get("XYZ_REDDIT_USER_AGENT").ok_or(Reason::InvalidUserAgent)?;
                         if !REDDIT_USER_AGENT.is_match(&ua) {
@@ -130,7 +158,7 @@ impl Providers {
                         }
                         HeaderValue::from_str(&ua).map_err(|_| Reason::InvalidUserAgent)?
                     } else {
-                        HeaderValue::from_static(concat!("XYZSearch/", env!("CARGO_PKG_VERSION")))
+                        agent.clone()
                     };
                     Ok(Credentials { token, user_agent })
                 });
@@ -146,12 +174,23 @@ impl Providers {
         .collect();
         Self {
             policies,
+            captions: Policy {
+                credentials: authorization(get("XYZ_YOUTUBE_OAUTH_TOKEN"), true).map(|token| {
+                    Credentials {
+                        token,
+                        user_agent: agent,
+                    }
+                }),
+                approved: get("XYZ_ALLOW_YOUTUBE_CAPTIONS").as_deref() == Some("1"),
+                permitted: true,
+            },
             #[cfg(test)]
             origin: None,
         }
     }
 
-    pub(in crate::mcp) fn restrict(&mut self, allowed: &[Provider]) {
+    pub(in crate::mcp) fn restrict(&mut self, allowed: &[Provider], youtube_captions: bool) {
+        self.captions.permitted &= youtube_captions;
         for (provider, policy) in &mut self.policies {
             policy.permitted &= allowed.contains(provider);
         }
@@ -183,15 +222,12 @@ impl McpServer {
         if self.searcher.is_local_only() {
             return Err(Reason::ExternalDisabled);
         }
-        let policy = &self.providers.policies[&provider];
-        if !policy.permitted {
-            return Err(Reason::AccessDenied);
-        }
-        let credentials = policy.credentials.as_ref().map_err(|reason| *reason)?;
-        if !policy.approved {
-            return Err(Reason::ApprovalRequired);
-        }
-        Ok(credentials)
+        self.providers.policies[&provider].access()
+    }
+
+    pub(super) fn caption_access(&self) -> Result<&Credentials, Reason> {
+        self.provider_access(Provider::Youtube)?;
+        self.providers.captions.access()
     }
 
     pub(in crate::mcp) fn provider_capabilities(&self) -> BTreeMap<Provider, Capability> {
@@ -207,7 +243,21 @@ impl McpServer {
                         available: reason.is_none(),
                         reason,
                         max_search_days: provider.max_search_days(),
-                        lookup_limit: usize::from(provider != Provider::Youtube),
+                        captions: (provider == Provider::Youtube).then(|| {
+                            let reason = self.caption_access().err();
+                            CaptionCapability {
+                                configured: self.providers.captions.credentials.is_ok(),
+                                available: reason.is_none(),
+                                reason,
+                                lookup_limit: 1,
+                                cue_limit: youtube::CUE_LIMIT,
+                            }
+                        }),
+                        lookup_limit: if provider == Provider::Youtube {
+                            SEARCH_LIMIT
+                        } else {
+                            1
+                        },
                         comment_limit: (provider == Provider::Reddit)
                             .then_some(reddit::COMMENT_LIMIT),
                         comment_depth: (provider == Provider::Reddit)

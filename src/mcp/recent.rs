@@ -15,6 +15,7 @@ mod api;
 mod policy;
 mod reddit;
 mod x;
+mod youtube;
 
 #[derive(
     Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
@@ -53,6 +54,9 @@ struct Recent {
     #[serde(default)]
     #[schemars(length(max = 10))]
     lookup: Vec<String>,
+    /// For one known YouTube video, request an authorized caption track in this language.
+    #[serde(default)]
+    caption_language: Option<String>,
     /// Request a bounded comment tree for one known Reddit post.
     #[serde(default)]
     comments: bool,
@@ -87,13 +91,21 @@ fn local() -> String {
 enum Plan {
     Search(Box<SearchRequest>),
     X(String),
-    Reddit { id: String, comments: bool },
+    Youtube {
+        ids: BTreeSet<String>,
+        caption_language: Option<String>,
+    },
+    Reddit {
+        id: String,
+        comments: bool,
+    },
 }
 
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 enum Details {
     X(x::Post),
+    Youtube(youtube::Video),
     Reddit(reddit::Post),
 }
 
@@ -155,6 +167,10 @@ struct Comparison {
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    estimated_quota_units: Option<usize>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    unavailable: BTreeMap<String, Reason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     rate_limit_remaining: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_seconds: Option<u64>,
@@ -181,6 +197,8 @@ struct Report {
     end: String,
     comparison: BTreeMap<Source, Comparison>,
     timeline: Vec<Article>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    undated_videos: Vec<youtube::UndatedVideo>,
     trends: BTreeMap<String, usize>,
     insufficient_period: bool,
     verification: Option<Verification>,
@@ -260,6 +278,13 @@ impl McpServer {
         if args.comments && (args.lookup.is_empty() || !args.sources.contains(&Source::Reddit)) {
             return Err("comments requires lookup of a Reddit post".into());
         }
+        if let Some(language) = &args.caption_language
+            && (args.lookup.is_empty()
+                || !args.sources.contains(&Source::Youtube)
+                || !youtube::language_tag(language))
+        {
+            return Err("caption_language requires a language tag and one YouTube video".into());
+        }
         if !args.lookup.is_empty() {
             if args.sources.len() != 1
                 || args.lookup.len() > SEARCH_LIMIT
@@ -289,12 +314,13 @@ impl McpServer {
                     let id = match provider {
                         Provider::X => social::x_id(raw),
                         Provider::Reddit => social::reddit_id(raw),
-                        _ => None,
+                        Provider::Youtube => social::youtube_id(raw),
                     };
                     id.or_else(|| {
                         social::classify(raw)
                             .filter(|link| {
-                                link.provider == provider && link.kind == social::Kind::Post
+                                link.provider == provider
+                                    && matches!(link.kind, social::Kind::Post | social::Kind::Video)
                             })
                             .and_then(|link| link.id)
                     })
@@ -302,6 +328,12 @@ impl McpServer {
                 })
                 .collect::<Result<BTreeSet<_>, _>>()?;
             return match provider {
+                Provider::Youtube if args.caption_language.is_none() || ids.len() == 1 => {
+                    Ok(Plan::Youtube {
+                        ids,
+                        caption_language: args.caption_language.clone(),
+                    })
+                }
                 Provider::X if ids.len() == 1 => Ok(Plan::X(ids.into_iter().next().unwrap())),
                 Provider::Reddit if ids.len() == 1 => Ok(Plan::Reddit {
                     id: ids.into_iter().next().unwrap(),
@@ -366,6 +398,7 @@ impl McpServer {
         let requested = Window { start, end };
         let mut comparison = BTreeMap::new();
         let mut articles = BTreeMap::<String, Article>::new();
+        let mut undated_videos = Vec::new();
         let batches = futures::future::join_all(args.sources.iter().map(|&source| {
             let plan = plan.clone();
             let page_limit = if source == Reddit {
@@ -389,6 +422,9 @@ impl McpServer {
             let returned = results.len();
             for Item { hit, details } in results {
                 let Some(date) = hit.published_date.as_deref().and_then(parse_date) else {
+                    if let Some(Details::Youtube(video)) = details {
+                        undated_videos.push(youtube::UndatedVideo::new(hit, video));
+                    }
                     stats.undated_excluded += 1;
                     continue;
                 };
@@ -486,19 +522,26 @@ impl McpServer {
         let mut timeline: Vec<_> = articles.into_values().collect();
         timeline.sort_by(|a, b| a.date.cmp(&b.date));
         let mut trends = BTreeMap::new();
-        for a in &timeline {
+        for a in timeline
+            .iter()
+            .filter(|article| !article.engagement.contains_key(&Youtube))
+        {
             *trends.entry(a.date.clone()).or_default() += 1
         }
         let verification = verify.then(|| {
             let claim = args.query.trim().to_lowercase();
             let exact_mentions: Vec<_> = timeline
                 .iter()
-                .filter(|a| a.evidence != Evidence::UrlOnly)
-                .filter(|a| {
-                    a.title.to_lowercase().contains(&claim)
-                        || a.snippet.to_lowercase().contains(&claim)
+                .filter_map(|article| match &article.details {
+                    Some(Details::Youtube(video)) => video.mention(&claim),
+                    _ if article.evidence != Evidence::UrlOnly
+                        && (article.title.to_lowercase().contains(&claim)
+                            || article.snippet.to_lowercase().contains(&claim)) =>
+                    {
+                        Some(article.url.clone())
+                    }
+                    _ => None,
                 })
-                .map(|a| a.url.clone())
                 .collect();
             Verification {
                 claim: args.query,
@@ -528,6 +571,7 @@ impl McpServer {
             comparison,
             insufficient_period: trends.len() < 2,
             timeline,
+            undated_videos,
             trends,
             verification,
             count_scope: if lookup {
@@ -553,7 +597,12 @@ impl McpServer {
             } else {
                 "lookup"
             },
-            usage: source.provider().map(Provider::usage),
+            usage: if matches!(plan, Plan::Youtube { .. }) {
+                Some("videos_list_quota")
+            } else {
+                source.provider().map(Provider::usage)
+            },
+            estimated_quota_units: (source == Youtube).then_some(0),
             requests: Some(0),
             page_limit,
             ..Comparison::default()
@@ -567,6 +616,13 @@ impl McpServer {
                 Err(reason) => Err(reason),
                 Ok(mut api) => match &plan {
                     Plan::Search(request) => api.search(&request.query.raw, start).await,
+                    Plan::Youtube {
+                        ids,
+                        caption_language,
+                    } => match self.caption_request(caption_language.as_deref()) {
+                        Ok(captions) => api.youtube_lookup(ids, captions).await,
+                        Err(reason) => Err(reason),
+                    },
                     Plan::X(id) => api.x_posts(x::Request::Lookup(id)).await,
                     Plan::Reddit { id, comments } => api.reddit_lookup(id, *comments).await,
                 },
@@ -636,50 +692,12 @@ fn parse_date(raw: &str) -> Option<NaiveDate> {
 impl api::Api<'_> {
     async fn search(&mut self, query: &str, start: NaiveDate) -> Result<Vec<Item>, Reason> {
         use Provider::*;
-        let limit = SEARCH_LIMIT.to_string();
-        let data = match self.provider {
-            Reddit => return self.reddit_search(query).await,
-            Youtube => {
-                self.get(
-                    "/youtube/v3/search",
-                    &[
-                        ("q", query),
-                        ("part", "snippet"),
-                        ("type", "video"),
-                        ("order", "date"),
-                        ("maxResults", &limit),
-                        ("publishedAfter", &format!("{start}T00:00:00Z")),
-                    ],
-                )
-                .await?
-            }
-            X => return self.x_posts(x::Request::Search { query, start }).await,
-        };
-        let (items, next) = (&data["items"], &data["nextPageToken"]);
-        self.stats.has_more = next.as_str().is_some_and(|token| !token.is_empty());
-        Ok(items
-            .as_array()
-            .ok_or(Reason::InvalidResponse)?
-            .iter()
-            .take(SEARCH_LIMIT)
-            .filter_map(|row| youtube_item(row).map(Item::from))
-            .collect())
+        match self.provider {
+            Reddit => self.reddit_search(query).await,
+            Youtube => self.youtube_search(query, start).await,
+            X => self.x_posts(x::Request::Search { query, start }).await,
+        }
     }
-}
-fn youtube_item(row: &Value) -> Option<SearchResult> {
-    Some(SearchResult {
-        url: format!(
-            "https://www.youtube.com/watch?v={}",
-            row["id"]["videoId"].as_str()?
-        ),
-        title: row["snippet"]["title"].as_str()?.into(),
-        content: row["snippet"]["description"]
-            .as_str()
-            .unwrap_or_default()
-            .into(),
-        published_date: Some(row["snippet"]["publishedAt"].as_str()?.into()),
-        ..Default::default()
-    })
 }
 
 #[cfg(test)]
@@ -687,12 +705,6 @@ mod tests {
     use super::*;
     use crate::settings::{EngineConfig, Settings};
     use rmcp::model::CallToolRequestParams;
-
-    #[test]
-    fn youtube_link_from_search_result() {
-        let youtube=youtube_item(&json!({"id":{"videoId":"abc"},"snippet":{"title":"News","publishedAt":"2024-01-02T00:00:00Z"}})).unwrap();
-        assert_eq!(youtube.url, "https://www.youtube.com/watch?v=abc");
-    }
 
     #[tokio::test]
     async fn recent_tools_compare_dated_articles_over_mcp() {

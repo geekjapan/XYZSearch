@@ -201,7 +201,7 @@ async fn external_calls_report_provider_scope_partial_failure_and_empty_samples(
                 assert_eq!(params["q"], "sample topic");
                 (StatusCode::UNAUTHORIZED,"synthetic-reddit-secret").into_response()
             },
-            "/www.googleapis.com/youtube/v3/search" => {
+            "/youtube.googleapis.com/youtube/v3/search" => {
                 assert_eq!(headers["x-goog-api-key"], "synthetic-youtube-secret");
                 assert!(!headers.contains_key("authorization"));
                 assert_eq!(params["q"], "sample topic");
@@ -325,7 +325,7 @@ async fn local_default_and_forbidden_routes_never_call_official_apis() {
         .search
         .mode = Some(SearchMode::LocalOnly);
     let mut restricted = server.clone();
-    restricted.providers.restrict(&[]);
+    restricted.providers.restrict(&[], false);
     let all = json!({"mode":"external","query":"sample","sources":["x","youtube","reddit"]});
     let client = connect(server).await;
     let out = call(&client, "research_sources", json!({"query":"sample"})).await;
@@ -415,3 +415,4 @@ async fn discover(urls: &[&str]) -> Client {
 
 mod reddit;
 mod x;
+mod youtube;

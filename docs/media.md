@@ -17,6 +17,8 @@
 | `extract_content`、`refresh_page`、`read_pdf` | `read_page` と同じ文字単位の `offset` と `max_chars` を使う。`refresh_page` はセッションの本文キャッシュを使わず再取得する。PDF は Poppler の `pdftotext` が必要で、OCR は行わない。 |
 | `get_screenshot` | `url` の最終 URL を確認し、`data[0].screenshot` に撮影結果を返す。Compose 標準の出力は 1280 × 800 の JPEG データ URL。応答全体の上限は 2 MB。 |
 
+YouTube の動画リンクは `social.kind` が `video`、`social.evidence` が `url_only` になる。通常の検索は動画や字幕の内容を確認しない。既知の動画の情報や編集権限がある字幕を調べるときは、[YouTube の照会手順](recent.md#youtube-videos) に従い、`research_sources` で `sources` と `lookup` を指定する。
+
 フィード、サイトマップ、グラフ、表、リスト、JSON-LD では、例えば `{"url":"https://example.org/feed.xml","limit":5,"offset":0}` を渡す。`source` はリダイレクト後の取得元。`next_offset` に数値があれば次回の `offset` に使う。1回につき最大50件、24,000バイト、対象は先頭1,000件まで。各回に再取得するため更新で順序が変わる場合がある。
 
 Compose では `capture` サービスが Firecrawl の Playwright 実装を拡張し、撮影ごとに新しいブラウザーコンテキストを使用する。取得元のページが外部リソースを読み込むため、運用時に内部ネットワークへの送信を制限する。

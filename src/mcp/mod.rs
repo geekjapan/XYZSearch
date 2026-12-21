@@ -469,7 +469,7 @@ impl McpServer {
             None => Self::new(searcher)?,
         };
         if access.is_none() && server.searcher.settings.mcp.auth_token.trim().is_empty() {
-            server.providers.restrict(&[]);
+            server.providers.restrict(&[], false);
         }
         server.pages = Arc::new(if access.is_some() {
             server.pages.isolated_page_cache()
@@ -1357,7 +1357,9 @@ impl McpServer {
         server.owner = access.name.clone();
         server.direct &= access.fetch;
         server.allow_index &= access.index;
-        server.providers.restrict(&access.providers);
+        server
+            .providers
+            .restrict(&access.providers, access.youtube_captions);
         for tool in server.tool_router.list_all() {
             let name = tool.name.as_ref();
             if name != "get_capabilities"

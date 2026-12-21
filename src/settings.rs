@@ -250,6 +250,7 @@ pub struct AgentAccess {
     pub token: String,
     pub tools: Vec<String>,
     pub providers: Vec<ResearchProvider>,
+    pub youtube_captions: bool,
     pub fetch: bool,
     pub index: bool,
 }

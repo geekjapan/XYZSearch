@@ -21,6 +21,8 @@ pub enum Kind {
     Post,
     Comment,
     Community,
+    Video,
+    Channel,
     Other,
 }
 
@@ -39,6 +41,9 @@ pub(super) fn provider(host: &str) -> Option<Provider> {
         | "mobile.twitter.com" | "m.twitter.com" => Some(Provider::X),
         "www.reddit.com" | "reddit.com" | "old.reddit.com" | "new.reddit.com" | "np.reddit.com"
         | "m.reddit.com" | "redd.it" => Some(Provider::Reddit),
+        "www.youtube.com" | "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtu.be" => {
+            Some(Provider::Youtube)
+        }
         _ => None,
     }
 }
@@ -61,7 +66,7 @@ pub(super) fn from_url(url: &Url) -> Option<Link> {
     let (kind, id) = match provider {
         Provider::X => x_target(&parts),
         Provider::Reddit => reddit_target(url.host_str()? == "redd.it", &parts),
-        Provider::Youtube => return None,
+        Provider::Youtube => youtube_target(url, &parts),
     };
     Some(Link {
         provider,
@@ -80,7 +85,7 @@ impl Link {
                 Some(format!("social:reddit:t1_{id}"))
             }
             Provider::Reddit => Some(format!("social:reddit:t3_{id}")),
-            Provider::Youtube => None,
+            Provider::Youtube => Some(format!("social:youtube:{id}")),
         }
     }
 }
@@ -168,5 +173,39 @@ fn reddit_target(short: bool, parts: &[&str]) -> (Kind, Option<String>) {
         (Kind::Other, None)
     } else {
         (kind, id)
+    }
+}
+
+pub(crate) fn youtube_id(raw: &str) -> Option<String> {
+    (raw.len() == 11
+        && raw
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+    .then(|| raw.to_owned())
+}
+
+fn youtube_target(url: &Url, parts: &[&str]) -> (Kind, Option<String>) {
+    if parts.is_empty() {
+        return (Kind::Site, None);
+    }
+    let id = match (url.host_str(), parts) {
+        (Some("youtu.be"), [id]) => youtube_id(id),
+        (Some("youtu.be"), _) => None,
+        (_, ["shorts", id]) => youtube_id(id),
+        (_, ["watch"]) => {
+            let mut candidates = url.query_pairs().filter(|(key, _)| key == "v");
+            let first = candidates.next().and_then(|(_, value)| youtube_id(&value));
+            first.filter(|_| candidates.next().is_none())
+        }
+        (_, [name, ..]) if name.starts_with('@') && name.len() > 1 => return (Kind::Channel, None),
+        (_, ["channel" | "user" | "c", name, ..]) if !name.is_empty() => {
+            return (Kind::Channel, None);
+        }
+        _ => None,
+    };
+    if id.is_some() {
+        (Kind::Video, id)
+    } else {
+        (Kind::Other, None)
     }
 }
