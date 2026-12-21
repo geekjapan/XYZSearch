@@ -294,6 +294,7 @@ mod tests {
         let url = article.clone();
         let search = move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
             assert_eq!(headers["authorization"], "Bearer test-key");
+            assert_eq!(headers["x-xyzsearch-firecrawl"], "1");
             tx.send(body).unwrap();
             axum::Json(json!({"success":true,"data":{"web":[
                 {"url":"http://127.0.0.1/"},

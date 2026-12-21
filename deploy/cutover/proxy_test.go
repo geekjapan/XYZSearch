@@ -34,7 +34,9 @@ type fixture struct {
 	checks       atomic.Int32
 }
 
-func setup(t *testing.T) *fixture {
+func setup(t *testing.T) *fixture { return setupMode(t, false) }
+
+func setupMode(t *testing.T, disableLegacy bool) *fixture {
 	f := &fixture{T: t, untagged: true, stage: t.TempDir() + "/stage", requests: make(chan received, 10)}
 	upstream := func(backend string) *url.URL {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +64,7 @@ func setup(t *testing.T) *fixture {
 		u, _ := url.Parse(s.URL)
 		return u
 	}
-	p := proxy{legacy: upstream("firecrawl"), xyz: upstream("xyzsearch"), token: "service", stageFile: f.stage, canary: netip.MustParseAddr("100.64.2.9")}
+	p := proxy{disableLegacy: disableLegacy, legacy: upstream("firecrawl"), xyz: upstream("xyzsearch"), token: "service", stageFile: f.stage, canary: netip.MustParseAddr("100.64.2.9")}
 	entry := httptest.NewServer(&p)
 	t.Cleanup(entry.Close)
 	f.entry = entry.URL
@@ -157,7 +159,7 @@ func TestRoutingLog(t *testing.T) {
 		path, body, auth, backend, route, reason string
 		status                                   int
 	}{
-		{"/v2/crawl/private-job", query, key, "firecrawl", "other", "legacy_only", 200},
+		{"/v2/crawl/private-job", query, key, "firecrawl", "crawl", "legacy_only", 200},
 		{"/agents/private-agent/mcp", query, "Bearer xyz_private", "xyzsearch", "mcp", "native", 200},
 		{"/v2/search", query, key, "xyzsearch", "search", "translated", 200},
 		{"/v2/%73earch", query, key, "firecrawl", "other", "noncanonical", 200},

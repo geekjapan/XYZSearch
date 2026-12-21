@@ -17,6 +17,7 @@ from start import config
 
 class Server(BaseHTTPRequestHandler):
     def do_POST(self):
+        self.server.firecrawl_marker = self.headers.get("X-XYZSearch-Firecrawl")
         self.server.request_data = (self.path, self.headers.get("Authorization"),
                                     json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         self.send_response(getattr(self.server, "status", 200))
@@ -68,6 +69,7 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.render("<script></script>", "off"), "<script></script>")
         self.assertFalse(hasattr(self.server, "request_data"))
         self.assertEqual(self.render("<script src='app.js'></script>", initial_response={}), "<p>Dynamic</p>")
+        self.assertEqual(self.server.firecrawl_marker, "1")
         path, auth, params = self.server.request_data
         self.assertNotIn("initialDocument", params)
         self.assertNotIn("html", params)

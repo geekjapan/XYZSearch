@@ -13,11 +13,13 @@ from urllib.request import Request, urlopen
 from test_restore import fixture
 
 
-def request(path, data=None, *, token="admin", method=None, status=200):
+def request(path, data=None, *, token="admin", method=None, status=200, marked=False):
     url = path if path.startswith((base + "/v2/", base + "/v1/")) else base + "/v2/" + path
     body = None if data is None else json.dumps(data).encode()
     req = Request(url, body, {"Content-Type": "application/json",
                               "Authorization": "Bearer " + token}, method=method)
+    if marked:
+        req.add_header("X-XYZSearch-Firecrawl", "1")
     try:
         resp = urlopen(req, timeout=65)
     except HTTPError as error:
@@ -51,6 +53,8 @@ def check_search_deadline(query):
 
 
 def check():
+    request("search", {"query": "fixture"}, marked=True, status=508)
+    request("scrape", {"url": "https://example.org/"}, marked=True, status=508)
     query = dict(query="checkpoint", mode="local", limit=2, sources=["web"])
     request("search", query, token="invalid", status=401)
     result = request("search", query, token="reader")
