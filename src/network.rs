@@ -97,6 +97,33 @@ pub fn classify_status(status: u16, body: &str) -> FailureKind {
     }
 }
 
+// Set only around an evidence request. Count actual HTTP dispatches, not
+// planned engines or cached hits. No bodies, queries or URLs enter the trace.
+tokio::task_local! {
+    static DISPATCHES: Arc<AtomicUsize>;
+}
+
+pub(crate) fn sent() {
+    let _ = DISPATCHES.try_with(|n| n.fetch_add(1, Ordering::Relaxed));
+}
+
+pub(crate) async fn observe<F: Future>(operation: F) -> (F::Output, bool) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let result = DISPATCHES.scope(count.clone(), operation).await;
+    (result, count.load(Ordering::Relaxed) > 0)
+}
+
+/// Spawned Tokio tasks do not inherit task-local values on their own.
+pub(crate) fn inherit<F: Future>(operation: F) -> impl Future<Output = F::Output> {
+    let count = DISPATCHES.try_with(Arc::clone).ok();
+    async move {
+        match count {
+            Some(count) => DISPATCHES.scope(count, operation).await,
+            None => operation.await,
+        }
+    }
+}
+
 /// The HTTP client used by every engine.
 pub struct Network {
     client: reqwest::Client,
@@ -1008,6 +1035,7 @@ impl Network {
         }
 
         let send = async {
+            sent();
             let mut response = builder.send().await.map_err(|error| {
                 if error.is_timeout() {
                     NetworkError::Timeout

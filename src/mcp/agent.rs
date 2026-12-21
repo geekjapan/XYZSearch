@@ -3,6 +3,10 @@ use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod provenance;
+pub(super) use provenance::Ledger;
+use provenance::Recheck;
+
 pub(super) fn direct_fetch() -> bool {
     std::env::var("XYZ_ALLOW_FETCH").as_deref() == Ok("1")
 }
@@ -74,7 +78,7 @@ struct Workflow {
     mode: String,
     #[serde(default)]
     language: String,
-    /// markdown, text or records.
+    /// markdown, text, records or evidence (exact blocks with recheck IDs).
     #[serde(default)]
     format: String,
     #[serde(default)]
@@ -121,6 +125,10 @@ fn default_sources() -> usize {
 struct Evidence {
     data: Vec<Value>,
     fallback_used: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search_network: Option<bool>,
     next_offset: Option<usize>,
     truncated: bool,
     note: String,
@@ -131,6 +139,8 @@ impl Evidence {
         Self {
             data,
             fallback_used: false,
+            fallback_reason: None,
+            search_network: None,
             next_offset: None,
             truncated: false,
             note: UNTRUSTED.into(),
@@ -183,6 +193,7 @@ impl McpServer {
                         | "read_page"
                         | "scrape_page"
                         | "search_and_read"
+                        | "get_evidence"
                         | "deep_research"
                         | "research"
                         | "get_job_status"
@@ -194,6 +205,7 @@ impl McpServer {
                         || matches!(
                             name,
                             "read_page"
+                                | "get_evidence"
                                 | "resolve_source"
                                 | "multi_search"
                                 | "find_similar"
@@ -235,6 +247,7 @@ impl McpServer {
                         || matches!(
                             name,
                             "read_page"
+                                | "get_evidence"
                                 | "resolve_source"
                                 | "multi_search"
                                 | "find_similar"
@@ -291,6 +304,9 @@ impl McpServer {
     }
 
     async fn workflow(&self, args: Workflow, extract: bool) -> Result<Json<Evidence>, String> {
+        if !extract && args.format == "evidence" {
+            return self.search_evidence(args).await;
+        }
         let format = if extract {
             "records"
         } else if args.format.is_empty() {
@@ -505,7 +521,18 @@ impl McpServer {
         self.run_research(args).await
     }
     #[tool(
-        description = "Search then read ranked sources. Offset continues a truncated response.",
+        description = "Re-fetch a citation in this connection. Return its complete block and up to two adjacent blocks on each side only if the source and permissions still match.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_evidence(
+        &self,
+        Parameters(args): Parameters<Recheck>,
+    ) -> Result<Json<Evidence>, String> {
+        self.recheck(args).await
+    }
+
+    #[tool(
+        description = "Search then read ranked sources. Use format evidence for exact excerpts and get_evidence IDs. Offset continues a truncated response.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn search_and_read(

@@ -20,6 +20,7 @@ pub use sources::{ReadProvenance, SourceKind, SourceLink, SourceScope};
 pub(crate) use sources::{advertised_kind, feed_kind, feed_links, source_links, source_url};
 pub(crate) mod visibility;
 
+pub(crate) use chunker::evidence_chunks;
 pub use chunker::{ChunkKind, ContentChunk, chunk_html, chunk_markdown};
 pub use document::{RenderedDocument, render_document};
 pub(crate) use visibility::parse_snapshot;

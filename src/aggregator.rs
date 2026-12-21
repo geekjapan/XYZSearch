@@ -206,6 +206,9 @@ pub struct SearchResponse {
     /// Whether `local_first` needed external engines; set with `search_mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_used: Option<bool>,
+    /// Internal cause. Expose on explicit MCP requests, keep wire formats intact.
+    #[serde(skip)]
+    pub(crate) fallback_reason: Option<&'static str>,
 }
 
 impl SearchResponse {
@@ -230,6 +233,7 @@ impl SearchResponse {
             query_understanding: None,
             search_mode: None,
             fallback_used: None,
+            fallback_reason: None,
         }
     }
 
@@ -1264,6 +1268,23 @@ impl Searcher {
             .flatten();
         if local_first && (!engines.is_empty() || routed.is_some()) {
             response.fallback_used = response.fallback_used.map(|_| true);
+            response.fallback_reason = index_answers.as_ref().map(|answers| {
+                if answers
+                    .values()
+                    .any(|a| matches!(&a.hits,Err(f) if matches!(f.kind,FailureKind::Timeout)))
+                {
+                    "timeout"
+                } else if answers.is_empty() || answers.values().any(|a| a.hits.is_err()) {
+                    "index_unavailable"
+                } else if answers
+                    .values()
+                    .any(|a| a.earlier_match || a.hits.as_ref().is_ok_and(|v| !v.is_empty()))
+                {
+                    "insufficient_relevance"
+                } else {
+                    "zero_results"
+                }
+            });
         }
         // The official-site lookup starts as soon as Wikipedia has answered,
         // not after the slowest engine.
@@ -1571,7 +1592,7 @@ impl Searcher {
         let locale = request.language.clone();
         let cache = Arc::clone(&self.cache);
         let reader = self.page_reader.clone();
-        tasks.spawn(async move {
+        tasks.spawn(crate::network::inherit(async move {
             crate::official::lookup_cached(
                 &network,
                 &cache,
@@ -1582,7 +1603,7 @@ impl Searcher {
                 &locale,
             )
             .await
-        });
+        }));
     }
 
     async fn run_engine_catching(
@@ -2165,6 +2186,7 @@ impl Searcher {
             "model": self.settings.search.embedding_model,
             "input": texts,
         });
+        crate::network::sent();
         let mut response = self
             .embed_client
             .post(&url)
@@ -2749,6 +2771,7 @@ mod orchestration_tests {
         let miss = searcher.search(request("absent")).await;
         assert_eq!(miss.engines, ["remote"]);
         assert_eq!(miss.fallback_used, Some(true));
+        assert_eq!(miss.fallback_reason, Some("zero_results"));
         assert_eq!(remote.queries.lock().unwrap().len(), 1);
     }
 
@@ -2767,12 +2790,14 @@ mod orchestration_tests {
         let result = searcher.search(request).await;
         assert_eq!(result.fallback_used, Some(true));
         assert_eq!(result.engines, ["remote"]);
+        assert_eq!(result.fallback_reason, Some("timeout"));
         drop(occupied);
         searcher.local_index.snapshot.write().unwrap().local = None;
         let result = searcher
             .search(SearchRequest::new(query("unavailable", &searcher.registry)))
             .await;
         assert_eq!(result.fallback_used, Some(true));
+        assert_eq!(result.fallback_reason, Some("index_unavailable"));
         assert_eq!(remote.queries.lock().unwrap().len(), 2);
     }
 
