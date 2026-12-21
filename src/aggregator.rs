@@ -2886,6 +2886,50 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
+    async fn local_only_diversifies_hosts_without_losing_later_matches() {
+        let remote = FakeEngine::build("remote", &["general"], 1, false);
+        let (_directory, searcher) = with_local_index(vec![remote.clone()]);
+        let index = searcher.local_index.get().unwrap();
+        for (url, title) in [
+            ("https://docs.example/eye", "Needle eye"),
+            ("https://docs.example/point", "Needle point"),
+            ("https://docs.example/thread", "Needle and thread"),
+            ("https://other.example/guide", "A guide to sewing"),
+            (
+                "https://docs.example/ja/guide",
+                "Needle の基礎と使い方と注意点",
+            ),
+        ] {
+            index
+                .add(&crate::localindex::Page {
+                    url,
+                    title,
+                    body: "Choosing a needle",
+                    lang: if url.contains("/ja/") { "ja" } else { "en" },
+                    snippet: "",
+                })
+                .unwrap();
+        }
+        index.commit().unwrap();
+
+        let mut request = SearchRequest::new(query(":ja needle", &searcher.registry));
+        request.mode = Some(SearchMode::LocalOnly);
+        let results = searcher.search(request).await.results;
+        assert_eq!(results.len(), 6);
+        assert!(
+            results[..3]
+                .iter()
+                .any(|hit| hit.url == "https://docs.example/ja/guide")
+        );
+        assert!(
+            results[..4]
+                .iter()
+                .any(|hit| hit.url.contains("other.example"))
+        );
+        assert!(remote.queries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn scoped_keywords_recheck_permissions_and_live_generation_before_ranking() {
         let remote = FakeEngine::build("remote", &["general"], 1, false);
         let (_directory, searcher) = with_local_index(vec![remote.clone()]);
