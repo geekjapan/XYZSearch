@@ -72,3 +72,5 @@ measures regression on those examples only.
 Rust 単体版では任意で MeCab と UTF-8 版 IPAdic をインストールし、サーバー起動時に `XYZ_MECAB_BIN=/usr/bin/mecab` を指定できます。Docker イメージでは標準で有効です。検索語に平仮名があるとき、ローカルの MeCab に標準入力で語を渡し、動詞と形容詞の辞書形も検索します。例えば「走った」から「走る」を検索できます。元の検索語も残します。これは検索時の展開なので再索引は不要です。辞書形での検索から、本文にある全ての活用形を探せるわけではありません。
 
 解析対象の入力が 4096 バイト以上のときや、起動失敗、500 ms 超過時は標準の分かち書きを使います。実行ファイルは管理者が信頼する絶対パスを指定してください。`XYZ_MECAB_BIN=/usr/bin/mecab python3 tools/test_restore.py target/debug/xyzsearch` で、復元前後の検索と埋め込みサービス障害時の全文検索を検証できます。
+
+日英の自然文や複数資料を含む順位と根拠の基準は[拡張評価](evaluation.md)を参照。
