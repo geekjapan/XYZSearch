@@ -120,7 +120,8 @@ impl McpServer {
             }
             stats.feeds.push(coverage);
         }
-        let mut items = merge(candidates);
+        let (mut items, ambiguous) = merge(candidates);
+        stats.ambiguous_omitted = Some(ambiguous);
         stats.has_more |= items.len() > SEARCH_LIMIT;
         stats.omitted_by_limit = Some(items.len().saturating_sub(SEARCH_LIMIT));
         items.truncate(SEARCH_LIMIT);
@@ -230,24 +231,35 @@ struct Candidate {
 }
 
 fn edition(language: Option<&str>) -> Option<&str> {
-    language?.split('-').next()
+    language?
+        .split('-')
+        .next()
+        .filter(|code| !matches!(*code, "" | "und" | "zxx" | "mul"))
+}
+
+// Preserve day-only precision. An update is never a publication date.
+fn citation_date(raw: &str) -> Option<(NaiveDate, String)> {
+    if let Some(time) = parse_timestamp(raw) {
+        return Some((
+            time.date_naive(),
+            time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+        ));
+    }
+    let date = raw.parse::<NaiveDate>().ok()?;
+    Some((date, date.to_string()))
 }
 
 fn revision(entry: &Record) -> Option<chrono::DateTime<Utc>> {
-    chrono::DateTime::parse_from_rfc3339(&entry.updated)
-        .or_else(|_| chrono::DateTime::parse_from_rfc2822(&entry.updated))
-        .map(|t| t.to_utc())
-        .ok()
-        .or_else(|| {
-            Some(
-                entry
-                    .updated
-                    .parse::<NaiveDate>()
-                    .ok()?
-                    .and_hms_opt(0, 0, 0)?
-                    .and_utc(),
-            )
-        })
+    parse_timestamp(&entry.updated).or_else(|| {
+        Some(
+            entry
+                .updated
+                .parse::<NaiveDate>()
+                .ok()?
+                .and_hms_opt(0, 0, 0)?
+                .and_utc(),
+        )
+    })
 }
 
 fn excerpt(raw: &str, limit: usize) -> String {
@@ -316,7 +328,7 @@ impl Sample {
             if !query.split_whitespace().all(|part| text.contains(part)) {
                 continue;
             }
-            let Some(date) = parse_date(&entry.published) else {
+            let Some((date, published)) = citation_date(&entry.published) else {
                 sample.undated += 1;
                 continue;
             };
@@ -328,13 +340,13 @@ impl Sample {
                 source_url: base.to_string(),
                 entry_id: entry.entry_id,
                 language: entry.language,
-                published: entry.published,
+                published,
                 date_basis: if listing.rdf {
                     "rss_dc_date"
                 } else {
                     "feed_entry"
                 },
-                updated: updated.map(|_| entry.updated),
+                updated: citation_date(&entry.updated).map(|(_, value)| value),
                 scope: if content.is_empty() {
                     "metadata"
                 } else {
@@ -360,40 +372,44 @@ impl Sample {
     }
 }
 
-/// A syndication date or bookmark comment must never replace the publisher's
-/// own metadata. Distinct languages at the publisher remain separate editions.
-fn merge(mut candidates: Vec<Candidate>) -> Vec<Item> {
-    candidates.sort_by_key(|c| Reverse((c.citation.same_origin, c.revision, c.date)));
-    let mut groups = BTreeMap::<String, Vec<Item>>::new();
-    for candidate in candidates {
-        let citation = candidate.citation;
-        let editions = groups.entry(dedup_key(&candidate.hit.url)).or_default();
-        if let Some(item) = editions.iter_mut().find(|item| {
-            let primary = &item.feed_sources[0];
-            !primary.same_origin
-                || !citation.same_origin
-                || primary.language.is_none()
-                || citation.language.is_none()
-                || edition(primary.language.as_deref()) == edition(citation.language.as_deref())
-        }) {
-            if !item
-                .feed_sources
-                .iter()
-                .any(|c| c.source_url == citation.source_url)
-            {
-                item.feed_sources.push(citation);
+/// Establish labelled editions first, regardless of who distributed them.
+/// A later unlabelled copy cannot replace or arbitrarily choose a translation.
+fn merge(mut candidates: Vec<Candidate>) -> (Vec<Item>, usize) {
+    candidates.sort_by_key(|c| {
+        Reverse((
+            edition(c.citation.language.as_deref()).is_some(),
+            c.citation.same_origin,
+            c.revision,
+            c.date,
+        ))
+    });
+    let mut groups = BTreeMap::<String, BTreeMap<Option<String>, Item>>::new();
+    let mut ambiguous = 0;
+    for Candidate { hit, citation, .. } in candidates {
+        let editions = groups.entry(dedup_key(&hit.url)).or_default();
+        let key = match edition(citation.language.as_deref()) {
+            Some(language) => Some(language.to_owned()),
+            None if editions.len() > 1 => {
+                ambiguous += 1;
+                continue;
             }
-        } else {
-            editions.push(Item {
-                hit: candidate.hit,
-                details: None,
-                feed_sources: vec![citation],
-            });
+            None => editions.keys().next().cloned().flatten(),
+        };
+        let item = editions.entry(key).or_insert_with(|| Item::from(hit));
+        if !item
+            .feed_sources
+            .iter()
+            .any(|source| source.source_url == citation.source_url)
+        {
+            item.feed_sources.push(citation);
         }
     }
-    let mut items: Vec<_> = groups.into_values().flatten().collect();
+    let mut items: Vec<_> = groups
+        .into_values()
+        .flat_map(BTreeMap::into_values)
+        .collect();
     items.sort_by(|a, b| b.hit.published_date.cmp(&a.hit.published_date));
-    items
+    (items, ambiguous)
 }
 
 pub(super) fn article_key(

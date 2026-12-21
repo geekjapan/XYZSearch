@@ -197,6 +197,8 @@ struct Comparison {
     #[serde(skip_serializing_if = "Option::is_none")]
     omitted_by_limit: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    ambiguous_omitted: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     estimated_quota_units: Option<usize>,
@@ -777,11 +779,16 @@ impl McpServer {
     }
 }
 
-fn parse_date(raw: &str) -> Option<NaiveDate> {
+fn parse_timestamp(raw: &str) -> Option<chrono::DateTime<Utc>> {
     chrono::DateTime::parse_from_rfc3339(raw)
         .or_else(|_| chrono::DateTime::parse_from_rfc2822(raw))
-        .map(|t| t.to_utc().date_naive())
+        .map(|t| t.to_utc())
         .ok()
+}
+
+fn parse_date(raw: &str) -> Option<NaiveDate> {
+    parse_timestamp(raw)
+        .map(|t| t.date_naive())
         .or_else(|| raw.parse().ok())
 }
 

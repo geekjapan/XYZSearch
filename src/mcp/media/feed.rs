@@ -298,6 +298,10 @@ fn xml(body: &str, base: &Url) -> Result<Listing, ()> {
         };
         DateTime::<FixedOffset>::parse_from_rfc3339(&entry.updated).is_ok_and(|date| date > *when)
     });
+    // An update newer than the withdrawal restores the entry.
+    for id in entries.iter().filter_map(|entry| entry.entry_id.as_ref()) {
+        removed.remove(id);
+    }
     Ok(Listing {
         has_more: has_more || entries.len() > ROW_CAP,
         deleted: removed.len(),
