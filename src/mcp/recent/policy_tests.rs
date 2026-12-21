@@ -413,6 +413,7 @@ async fn discover(urls: &[&str]) -> Client {
     connect(server).await
 }
 
+mod access;
 mod official;
 mod reddit;
 mod x;
