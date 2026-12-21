@@ -147,6 +147,39 @@ class SystemArchives(unittest.TestCase):
         with self.assertRaises(ValueError):
             system.build(self.root, self.root / 'stale')
 
+    def test_roff_uses_real_man_pages_and_never_follows_includes(self):
+        doc = r'''.\" Copyright 2000, Manual Authors
+.\" SPDX-License-Identifier: Linux-man-pages-copyleft
+.TH open 2
+.SH NAME
+open \- open or create a file
+.SH SYNOPSIS
+.B hidden_signature
+.SH DESCRIPTION
+The
+.BR open ()
+system call opens a file at the pathname supplied by the calling process. \" private note
+For example, \%/proc/\:sys/\:kernel.
+.so man2/alias.2
+.EX
+hidden_example()
+.EE
+'''
+        index = ('Tarball: man-pages-6.20.tar.gz<a id="man-pages"></a><pre>'
+                 '<a href="man2/open.2.html">open(2)</a><a href="man2/alias.2.html">alias(2)</a>'
+                 '</pre><a id="other"></a><pre><a href="man2/read.2.html">read(2)</a></pre>')
+        self.prepare('man-pages', {'man/man2/open.2': doc, 'man/man2/alias.2': '.so man2/open.2\n',
+                                   'man/man2/read.2': doc.replace('open', 'read')}, {'man-index.html': index})
+        counts = system.build(self.root, self.out)['sources']['man-pages']
+        row, = records(self.out / 'pages.jsonl')
+        self.assertEqual(row['url'], 'https://man7.org/linux/man-pages/man2/open.2.html')
+        self.assertIn('The open() system call', row['body'])
+        self.assertIn('/proc/sys/kernel', row['body'])
+        self.assertNotRegex(row['body'], r'alias|hidden|\.SH|SPDX|private')
+        self.assertIn('Manual Authors', records(self.out / 'manifest.jsonl')[0]['credit'])
+        self.assertEqual(counts['not_published'], 1)
+        self.assertEqual(counts['alias'], 1)
+
 
 def sitemap(prefix, *paths):
     return '<urlset>' + ''.join(f'<url><loc>{prefix}{path}/</loc></url>' for path in paths) + '</urlset>'

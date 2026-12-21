@@ -22,6 +22,7 @@ else:
 
 PINS = Path(__file__).resolve().parents[1] / 'docs/system-sources.json'
 KUBE = {'en': 'https://kubernetes.io/docs/', 'ja': 'https://kubernetes.io/ja/docs/'}
+MAN = 'https://man7.org/linux/man-pages/'
 
 
 class Page(NamedTuple):
@@ -203,6 +204,76 @@ def kernel_page(name, text, published):
     return Page(f'https://docs.kernel.org/{stem}.html', published[stem], 'ja' if ja else 'en', body, license_id)
 
 
+def man_urls(inputs, pin):
+    index = inputs['man-index.html'].decode()
+    project = pin['project']
+    if project == 'man-pages' and f'Tarball: {pin["root"]}.tar.gz' not in index:
+        raise ValueError('unmatched man-pages release')
+    section = index.partition(f'<a id="{project}"></a>')[2]
+    block, end, _ = section.partition('</pre>')
+    if not end or re.search(r'(?i)\bnoindex\b|\bnofollow\b', index.partition('</head>')[0]):
+        raise ValueError('unconfirmed manual index')
+    urls = {MAN + match for match in re.findall(r'<a href="(man[1-9]/[\w@.+:-]+\.html)">', block)}
+    if not urls:
+        raise ValueError('missing manual project')
+    return urls
+
+
+def roff_prose(text):
+    lines = []
+    skipping = True
+    block = None
+    blocks = {'.nf': '.fi', '.EX': '.EE', '.TS': '.TE', '.SY': '.YS'}
+    for raw in text.splitlines():
+        line = raw.partition(r'\"')[0].strip()
+        command, _, args = line.partition(' ')
+        if command == '.SH':
+            section = args.strip('"')
+            skipping = section in ('SYNOPSIS', 'EXAMPLES', 'SEE ALSO', 'AUTHORS', 'COPYRIGHT')
+            block = None
+            line = section if section != 'NAME' else ''
+        elif block:
+            if command == block:
+                block = None
+            continue
+        elif command in blocks:
+            block = blocks[command]
+            continue
+        elif command in ('.B', '.I', '.SS'):
+            line = args.strip('"')
+        elif re.fullmatch(r'\.[BRI]{2}', command):
+            line = ''.join(piece.strip('"') for piece in re.findall(r'"[^"]*"|\S+', args))
+        elif line.startswith(('.', "'")):
+            continue
+        if not skipping and line:
+            lines.append(line)
+    body = ' '.join(lines).replace('\\c ', '')
+    body = re.sub(r'\\(?:f(?:\[\w*\]|\(\w\w|\w)|[&/%:|])', '', body)
+    body = re.sub(r'\\(?:\[\w+\]|\(\w\w|[~ 0])', ' ', body)
+    return ' '.join(body.replace(r'\-', '-').split())
+
+
+def man_page(name, text, published):
+    filename = name.split('/')[-1]
+    command, _, section = filename.rpartition('.')
+    url = f'{MAN}man{section[0]}/{filename}.html'
+    if url not in published:
+        return 'not_published'
+    header, marker, body = text.partition('.TH ')
+    if not marker:
+        return 'alias' if text.strip().startswith('.so ') else 'unsupported_metadata'
+    ids = re.findall(r'(?m)^\.\\\" SPDX-License-Identifier: (\S+)$', header)
+    if len(ids) != 1:
+        return 'unsupported_license'
+    fields = body.partition('\n')[0].replace(r'\-', '-').replace('"', '').split()
+    if len(fields) < 2 or fields[0].lower() != command.lower() or fields[1] != section:
+        return 'unsupported_metadata'
+    plain = roff_prose(body)
+    if 'DESCRIPTION [To be documented]' in plain:
+        return 'insufficient_prose'
+    return Page(url, f'{command}({section})', 'en', plain, ids[0])
+
+
 def credit(pin, text):
     names = re.findall(r'(?im)^(?:\.\. |\.\\\" )?(:authors?: .+|copyright .+)$', text[:4096])
     notices = (re.sub(r'\s*<[^<>]*@[^<>]*>', '', name).strip() for name in names)
@@ -212,6 +283,7 @@ def credit(pin, text):
 READERS = {
     'kubernetes': (r'content/(en|ja)/docs/[a-zA-Z0-9_./-]+\.md', kube_urls, kube_page),
     'linux': (r'Documentation/[\w./+-]+\.rst', kernel_urls, kernel_page),
+    'man-pages': (r'man/man([1-9][a-z]*)/[\w.+-]+\.\1', man_urls, man_page),
 }
 
 

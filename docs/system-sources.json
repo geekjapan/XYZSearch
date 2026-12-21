@@ -36,5 +36,29 @@
     },
     "credit": "Linux kernel documentation contributors",
     "changes": "XYZSearch plain text excerpts, 2026-12-21. Removed reStructuredText markup, directives and code blocks."
+  },
+  "man-pages": {
+    "revision": "6.20",
+    "archive": "man-pages-6.20.tar.xz",
+    "root": "man-pages-6.20",
+    "url": "https://www.kernel.org/pub/linux/docs/man-pages/man-pages-6.20.tar.xz",
+    "archive_sha256": "180f0d16a2142dd9671760ac0afeadcc25e861f695eb420293e1206a87ca083f",
+    "publication": {
+      "man-index.html": "https://man7.org/linux/man-pages/dir_by_project.html"
+    },
+    "project": "man-pages",
+    "licenses": {
+      "Linux-man-pages-copyleft": "LICENSES/Linux-man-pages-copyleft.txt",
+      "GPL-1.0-or-later": "LICENSES/GPL-1.0-or-later.txt",
+      "GPL-2.0-only": "LICENSES/GPL-2.0-only.txt",
+      "GPL-2.0-or-later": "LICENSES/GPL-2.0-or-later.txt",
+      "GPL-3.0-or-later": "LICENSES/GPL-3.0-or-later.txt",
+      "MIT": "LICENSES/MIT.txt",
+      "BSD-2-Clause": "LICENSES/BSD-2-Clause.txt",
+      "BSD-3-Clause": "LICENSES/BSD-3-Clause.txt",
+      "BSD-4-Clause-UC": "LICENSES/BSD-4-Clause-UC.txt"
+    },
+    "credit": "Linux man-pages project authors",
+    "changes": "XYZSearch plain text excerpts, 2026-12-21. Removed roff formatting, includes, synopsis, tables and examples."
   }
 }
