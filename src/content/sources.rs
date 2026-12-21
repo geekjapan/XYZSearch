@@ -47,12 +47,28 @@ pub(crate) fn feed_kind(body: &str, mime: &str) -> Option<SourceKind> {
     {
         return None;
     }
-    let mut reader = quick_xml::Reader::from_str(body);
+    let mut reader = quick_xml::NsReader::from_str(body);
     loop {
-        match reader.read_event().ok()? {
+        let (namespace, event) = reader.read_resolved_event().ok()?;
+        match event {
             Event::Start(tag) | Event::Empty(tag) => {
                 return match tag.local_name().as_ref() {
                     "rss" => Some(SourceKind::Rss),
+                    "RDF"
+                        if namespace
+                            == quick_xml::name::ResolveResult::Bound(
+                                quick_xml::name::Namespace(
+                                    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+                                ),
+                            )
+                            && tag.attributes().flatten().any(|attr| {
+                                (attr.key.as_ref() == "xmlns"
+                                    || attr.key.as_ref().starts_with("xmlns:"))
+                                    && attr.value.as_ref() == "http://purl.org/rss/1.0/"
+                            }) =>
+                    {
+                        Some(SourceKind::Rss)
+                    }
                     "feed" => Some(SourceKind::Atom),
                     _ => None,
                 };

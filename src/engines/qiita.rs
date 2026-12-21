@@ -114,6 +114,7 @@ impl Engine for Qiita {
                     .content(snippet(&json_str(item, "body")))
                     .author(json_str(item, "user.id"))
                     .published_date(date_part(&json_str(item, "created_at")))
+                    .metadata("id", json_str(item, "id"))
                     .metadata("tags", tags)
                     .metadata("likes", json_str(item, "likes_count"))
                     .metadata("comments", json_str(item, "comments_count"))
