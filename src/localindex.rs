@@ -24,8 +24,8 @@ use tantivy::collector::{Count, DocSetCollector, TopDocs};
 use tantivy::directory::MmapDirectory;
 use tantivy::indexer::UserOperation;
 use tantivy::query::{
-    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, Occur, PhraseQuery, Query, QueryParser,
-    RangeQuery, RegexQuery, TermQuery, TermSetQuery,
+    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, Occur, PhraseQuery,
+    Query, QueryParser, RangeQuery, RegexQuery, TermQuery, TermSetQuery,
 };
 use tantivy::schema::{Field, IndexRecordOption, Value};
 use tantivy::{
@@ -868,6 +868,23 @@ impl LocalIndex {
         let mut required: Vec<Box<dyn Query>> = vec![Box::new(
             BooleanQuery::union_with_minimum_required_clauses(terms, needed),
         )];
+        if self.uses_v4_tokenizers() && !options.loose && words.len() >= 3 {
+            let identifiers: HashSet<_> = trimmed
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|&term| {
+                    term.as_bytes()
+                        .windows(2)
+                        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+                })
+                .map(str::to_ascii_lowercase)
+                .collect();
+            for word in words.iter().filter(|word| identifiers.contains(*word)) {
+                required.push(Box::new(BooleanQuery::intersection(vec![
+                    term_in_fields(word, &[(self.fields.title, 1.0)]),
+                    term_in_fields(word, &[(self.fields.url_text, 1.0)]),
+                ])));
+            }
+        }
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
         if self.uses_v4_tokenizers() && words.len() > 1 && cjk_query && is_plain_query(trimmed) {
@@ -902,7 +919,12 @@ impl LocalIndex {
                 }
             }
         }
-        clauses.push((Occur::Must, Box::new(BooleanQuery::union(required))));
+        let matches: Box<dyn Query> = if self.uses_v4_tokenizers() && required.len() > 1 {
+            Box::new(DisjunctionMaxQuery::new(required))
+        } else {
+            Box::new(BooleanQuery::union(required))
+        };
+        clauses.push((Occur::Must, matches));
         if !include_domains.is_empty() {
             clauses.push((
                 Occur::Must,
@@ -947,18 +969,13 @@ impl LocalIndex {
         } else {
             None
         };
-        // Resolve a named reference before a per-host cap can drop an edition.
-        // As with link signals, page boundaries must not change the ranked set.
-        const REFERENCES: usize = 20;
         let references = self.uses_v4_tokenizers()
             && !options.loose
-            && (graph.is_some() || range.start < REFERENCES)
+            && range.start < CANDIDATES
             && trimmed.is_ascii()
             && is_plain_query(trimmed);
-        let (offset, count) = if graph.is_some() {
+        let (offset, count) = if graph.is_some() || references {
             (0, range.end.max(CANDIDATES))
-        } else if references {
-            (0, range.end.max(REFERENCES))
         } else {
             (range.start, limit)
         };
@@ -976,15 +993,14 @@ impl LocalIndex {
                 .map_err(|error| format!("doc: {error}"))?;
             hits.push(self.hit(&document, score));
         }
-        if references {
-            let end = hits.len().min(REFERENCES);
-            rank_references(&mut hits[..end], &words);
-        }
-        if let Some(graph) = &graph {
-            let end = hits.len().min(CANDIDATES);
-            graph.rerank(&mut hits[..end], &words);
-        }
         if graph.is_some() || references {
+            let end = hits.len().min(CANDIDATES);
+            if references {
+                rank_references(&mut hits[..end], &words);
+            }
+            if let Some(graph) = &graph {
+                graph.rerank(&mut hits[..end], &words);
+            }
             hits.truncate(range.end);
             hits.drain(..range.start.min(hits.len()));
         }
@@ -1570,6 +1586,42 @@ mod tests {
     }
 
     #[test]
+    fn both_reference_editions_survive_a_large_list_of_members() {
+        let (_dir, index) = temp_index();
+        for i in 0..64 {
+            index
+                .add(&page(
+                    &format!("https://api.example/queue/item{i}"),
+                    &format!("Queue.item{i}"),
+                    "Queue",
+                ))
+                .unwrap();
+        }
+        let editions = [
+            (
+                "https://manual.example/en/queue.html",
+                "Queue — Ordered work",
+            ),
+            (
+                "https://manual.example/ja/queue.html",
+                "Queue --- 順序付きの作業",
+            ),
+        ];
+        for (url, title) in editions {
+            index.add(&page(url, title, "Queue")).unwrap();
+        }
+        index.commit().unwrap();
+
+        let hits = index.search("queue", 2).unwrap();
+        for (url, _) in editions {
+            assert!(hits.iter().any(|hit| hit.url == url), "{hits:?}");
+        }
+        let next = index.search_range("queue", 2..66, &[], &[], false).unwrap();
+        assert_eq!(next.len(), 64);
+        assert!(next.iter().all(|hit| hit.url.contains("api.example")));
+    }
+
+    #[test]
     fn translated_headings_with_ascii_punctuation_keep_the_same_signal() {
         let words = vec!["buffer".to_owned()];
         let hit = |title: &str, url: &str| Hit {
@@ -1804,6 +1856,48 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].url.ends_with("/literal"));
         assert!(index.search("ownership", 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_named_api_matches_both_translations_of_its_reference_in_a_long_question() {
+        let (_dir, index) = temp_index();
+        let en = "https://docs.example/en/Tree/findNode";
+        let ja = "https://docs.example/ja/Tree/findNode";
+        for candidate in [
+            page(
+                en,
+                "Tree.findNode()",
+                "Search by key. Returns null on failure.",
+            ),
+            page(ja, "Tree.findNode()", "キーで検索して失敗時は空値を返す。"),
+            page(
+                "https://other.example/findNode",
+                "Generic tips",
+                "Call findNode().",
+            ),
+            page("https://other.example/other", "Using findNode", "Details"),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+
+        for query in [
+            "findNode の key 検索と失敗時の戻り値",
+            "What happens if findNode fails to locate a key?",
+        ] {
+            let hits = index.search(query, 5).unwrap();
+            assert_eq!(hits.len(), 2, "{query} {hits:?}");
+            for target in [en, ja] {
+                assert!(hits.iter().any(|hit| hit.url == target));
+            }
+            assert!(
+                index
+                    .search_filtered(query, 5, &["other.example".into()], &[], false)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert!(index.search("findNode missing", 5).unwrap().is_empty());
     }
 
     #[test]

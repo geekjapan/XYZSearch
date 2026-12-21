@@ -1,0 +1,38 @@
+# Run an offline benchmark against private copies of two index generations.
+# All paths must be absolute. Only the fresh output directory is writable.
+services:
+  trial:
+    image: ${XYZ_IMAGE:?use a locally built runtime image}
+    pull_policy: never
+    entrypoint: ["/usr/bin/python3", "/src/tools/scale_trial.py"]
+    command:
+      - --binary
+      - /bin-trial/xyzsearch
+      - --work
+      - /out/measure
+      - trial
+      - --previous
+      - /baseline
+      - --selection
+      - /selected
+      - --revisit
+      - /bin-trial/revisit
+    user: "${XYZ_UID:?non-root uid}:${XYZ_GID:?non-root gid}"
+    working_dir: /out
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    mem_limit: 8g
+    cpus: 4
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    volumes:
+      - ${XYZ_CODE:?source checkout}/tools:/src/tools:ro
+      - ${XYZ_BIN_DIR:?release binaries}:/bin-trial:ro
+      - ${XYZ_PREVIOUS:?verified previous files}:/baseline:ro
+      - ${XYZ_SELECTION:?validated candidate files}:/selected:ro
+      - ${XYZ_OUTPUT:?empty private directory}:/out:rw

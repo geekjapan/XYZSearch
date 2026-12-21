@@ -1,0 +1,381 @@
+{
+  "crates": {
+    "actix-web": {
+      "crate_sha256": "94b14233b4059049320d50468233bcfdb548feeaa8bb70d1f5feb9552b3a2684",
+      "credit": "Actix Team",
+      "index_sha256": "ee3dd2d74b8978d17e551fd4466972f1bf7fa7a2ba464827087160e89f4fd530",
+      "license": "MIT",
+      "version": "4.24.2",
+      "zip_sha256": "2478b018af8b60a8e366ce2edda6d96488d87a263b4ce8ba3f8c8a7473f3835a"
+    },
+    "axum": {
+      "crate_sha256": "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90",
+      "credit": "axum Contributors",
+      "index_sha256": "971d3bf798324e29bf14cdf940cadf57acc0aa635d70c52418489c8779ab49c6",
+      "license": "MIT",
+      "version": "0.8.9",
+      "zip_sha256": "f2519eab462c0c434954ca81f4d734fa13e021eb72e3d52e0d284fdc86267705"
+    },
+    "bevy_ecs": {
+      "crate_sha256": "9c546460b4e5dbe72a5e8fce733e9306f747d9a74fd0cd67842ee10831d09aa3",
+      "credit": "Bevy contributors",
+      "index_sha256": "25ca55cc8a272bcbaa102c5be62c561a270710f42301f7b2ea7fb05ab72efb0a",
+      "license": "MIT",
+      "version": "0.20.1",
+      "zip_sha256": "63354bee728074aa8638bbc77d353b281dcebc5a37fd952fc6cd7fcb06758f78"
+    },
+    "bevy_math": {
+      "crate_sha256": "17b8450e5d05ddd0cbba76e439c769f030a354a685630b919301071943487294",
+      "credit": "Bevy contributors",
+      "index_sha256": "d8a1cdfcde13edcd22495a0df035a9aebb9bf96add74efe989b0704a75247aef",
+      "license": "MIT",
+      "version": "0.20.1",
+      "zip_sha256": "4aff50d11c36ec583c3068ea9be812d1cb3e92b55418222ee0e9fea3b32b8f78"
+    },
+    "bevy_reflect": {
+      "crate_sha256": "31e275d95c84140ae51d58a9e8cae5cf9ed687b59d10e69bfec8da480f5c667f",
+      "credit": "Bevy contributors",
+      "index_sha256": "c4644dcd6f861b773ead6562285d872d267acc88816932f7c12659e7984f007c",
+      "license": "MIT",
+      "version": "0.20.1",
+      "zip_sha256": "978316b4900ae7cda1215fdaa5a14dfd55f6843bbfb2a61b25297b1677b27964"
+    },
+    "bevy_render": {
+      "crate_sha256": "0c74591faf8ff1b84beb59e93f05b233a03c62d1cbc446874bd2231b72dde184",
+      "credit": "Bevy contributors",
+      "index_sha256": "41560232504ea2e19f7cb7eedc491d8ad1d9e99949a477cbdd116c626b689011",
+      "license": "MIT",
+      "version": "0.20.1",
+      "zip_sha256": "8fe52a96ff437359dd07d65bf10eb7a3d96533048cb249a86a5fdd8250669504"
+    },
+    "chrono": {
+      "crate_sha256": "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb",
+      "credit": "Chrono contributors",
+      "index_sha256": "7e8f0335d205030064c7d3cbf3cf1d9a9dce21cab7656a5afb34f6d2e8a5710b",
+      "license": "MIT",
+      "version": "0.4.46",
+      "zip_sha256": "afae9c15dc894a22ec3b3c16db4a3b4920de84f630a915784bb6e3130d4efbfa"
+    },
+    "clap_builder": {
+      "crate_sha256": "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590",
+      "credit": "clap contributors",
+      "index_sha256": "86be7ab3fc87798cbb39b03b96cd4716b6de28c3b100f23dd1613a8ee2f27729",
+      "license": "MIT",
+      "version": "4.6.10",
+      "zip_sha256": "3afe346b19ef2c6a57c667f6b0c7878bef8fcb5fb14baa1326af07bc2fbf15b8"
+    },
+    "diesel": {
+      "crate_sha256": "1ac315e5813dd853251e69c1606af087992f6018c73a9e9d19d3b75ff676d35e",
+      "credit": "Diesel Core Team and contributors",
+      "index_sha256": "f6f748ef6e37fa5a2ee8a4fd0dc95e0f346141137a91e162fe941916a35e7168",
+      "license": "MIT",
+      "version": "2.4.1",
+      "zip_sha256": "ffe23333f4dd6a16fed7f911a516a5e216686dfb804f3a8e7d6ba96abd0434db"
+    },
+    "futures-util": {
+      "crate_sha256": "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc",
+      "credit": "Futures and Tokio contributors",
+      "index_sha256": "94602b140f797d3cc59ac8c068d4fed7203b823a010e1c1ca14eb4e75999c84a",
+      "license": "MIT",
+      "version": "0.3.34",
+      "zip_sha256": "96810f2b0b3196d225c2c9e7c10b4d7edb57f7e2ae4112fcbbc737cc62cee192"
+    },
+    "gio": {
+      "crate_sha256": "536990682bab3b8bf68a78d298ccae69702a114290b096edf2bec6eb2e4013b3",
+      "credit": "The gtk-rs Project contributors",
+      "index_sha256": "a409355e0207e64b2b90a56a22b6d0c628374b54448f537967c6a3c56b9e8197",
+      "license": "MIT",
+      "version": "0.22.11",
+      "zip_sha256": "2c5c477532c06162890e1dd561136c7ac0143928e9498c56f85f61371c763de0"
+    },
+    "glib": {
+      "crate_sha256": "c9c4cbf1972a07741ae5ce9b23a582a90efc69745fc713f8b037b8d962f604da",
+      "credit": "The gtk-rs Project contributors",
+      "index_sha256": "28fd27b7ea603ea72f0fd6ad2165cfeebf6a4762fe32c26c7cadcbed9e078178",
+      "license": "MIT",
+      "version": "0.22.11",
+      "zip_sha256": "a4b0a137b79077f480d1ac0d90d28130962656ea0981c7dc7d05f20056c7fb91"
+    },
+    "gstreamer": {
+      "crate_sha256": "f4237e2066a25ecb7e54be6c066409e30615920265b9799b8d560ef8ac9857c6",
+      "credit": "gstreamer-rs contributors",
+      "index_sha256": "6918c55265238be71ed790e838c772366162b24eba3c1ea2016abb1145d474c3",
+      "license": "MIT",
+      "version": "0.25.4",
+      "zip_sha256": "798366161f3b037cd0b6b7ee6fe6d5f9d4606ca3210900f7cc0545c2feedabe4"
+    },
+    "gtk4": {
+      "crate_sha256": "e0f8226c94dd0b65ba2e8fcd8ff402d380e890f6e5a6488e652a0158e827b9bf",
+      "credit": "The gtk-rs Project contributors",
+      "index_sha256": "dae72865f29497673aedb5a067b21337c40ec382c1694a3cacb6b89efe05eca9",
+      "license": "MIT",
+      "version": "0.11.5",
+      "zip_sha256": "6f93e8005e7005c1f84136ba120872547e9b927031f971eabc2771b7283bb02f"
+    },
+    "hyper": {
+      "crate_sha256": "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c",
+      "credit": "hyper contributors",
+      "index_sha256": "d6ba1441930f74e72744fb6ef0c816e915443deaf0c20666750efae79fb6fe92",
+      "license": "MIT",
+      "version": "1.13.1",
+      "zip_sha256": "dd5693e025d6b0d617db11eaed7055107315e3fa2862a55a2a38d8bc4a9e21e1"
+    },
+    "image": {
+      "crate_sha256": "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104",
+      "credit": "image-rs contributors",
+      "index_sha256": "417b8383ded498c1fe7940390a26f0e91ce5581350272eee9d9c232d772eb3fa",
+      "license": "MIT",
+      "version": "0.25.10",
+      "zip_sha256": "5083def238406343fe1110481835760f5d9b2f0dd5bcbef71259439b83966b5d"
+    },
+    "k8s-openapi": {
+      "crate_sha256": "ab0d13801242174b1f3966907c3f32039f2d6b36c7ce82c61225d66ed5d1eb70",
+      "credit": "k8s-openapi contributors and the Kubernetes Authors (OpenAPI descriptions)",
+      "index_sha256": "65733dd18801c1ff5cbd87b80ae3478bf4b789639a4012aed42441491e81ef36",
+      "license": "Apache-2.0",
+      "version": "0.29.0",
+      "zip_sha256": "9ea0dd350fd2af5a62230e1765a9408ab1827d32b196aaf06418ef975c0bb96e"
+    },
+    "ndarray": {
+      "crate_sha256": "520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d",
+      "credit": "ndarray contributors",
+      "index_sha256": "fc6f2c161315221458244956d2ce73322efe8a7511d88b076ceeeeb71af6cafa",
+      "license": "MIT",
+      "version": "0.17.2",
+      "zip_sha256": "d2ecfa30ebb8a0561cc5b4a61d4af5e45d1ef960fe0f91a9fb08f616cd3ab908"
+    },
+    "num-traits": {
+      "crate_sha256": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
+      "credit": "The Rust Project Developers and rust-num contributors",
+      "index_sha256": "15b5132965f616441319773bc71cc14547a115e8f2023e93d18e02a5b23240df",
+      "license": "MIT",
+      "version": "0.2.19",
+      "zip_sha256": "c679e4543291bda03c8ccc061916673faa5808f781b5e2ec4dec13834eeaffae"
+    },
+    "opendal": {
+      "crate_sha256": "da37fca7d557555663b55e43c539e28bb56bc89c28e8a7865ad0993ae9c97558",
+      "credit": "The Apache Software Foundation",
+      "index_sha256": "6087453910d8e855d69c60bb03e248ad8c4203b2ded9b78a808abd56b4cb9aa8",
+      "license": "Apache-2.0",
+      "version": "0.60.0",
+      "zip_sha256": "dd8a20ae1be95dfd9ecffb19513ee988575704dd5402c34ba4ff5e404fce5c31"
+    },
+    "opendal-core": {
+      "crate_sha256": "34aa77e03b5e3a4cfdf822f4faec0b64cc52ec4e1c8d3cac578509e79417a0ef",
+      "credit": "The Apache Software Foundation",
+      "index_sha256": "1ce3f46123cf71c9c44ed902d6667194b5e24593f4ea73833a47ce8cf57d9903",
+      "license": "Apache-2.0",
+      "version": "0.60.0",
+      "zip_sha256": "175559171109c37a0114aed9e7288a51fda978cf565d5dc5d45c7f847c765baf"
+    },
+    "openssl": {
+      "crate_sha256": "5afbb421262f92493420c49d81f59a59357241666f42859ed77403785685df51",
+      "credit": "rust-openssl contributors",
+      "index_sha256": "74ea28399055c82db08cfd2f0f0c236f21273a560b4b19f5e4dd047457e5848b",
+      "license": "Apache-2.0",
+      "version": "0.10.83",
+      "zip_sha256": "ea9b9ef21de9699b7bf45210ea8ff8a3740be069e09cba1d98582dc5e3eeb79e"
+    },
+    "polars-core": {
+      "crate_sha256": "ac24a25f4c2696089bb9059e4b45338ea74833a79b9552fef066d6f2cfb3aaed",
+      "credit": "Polars contributors and NVIDIA Corporation & Affiliates",
+      "index_sha256": "f709f7d74f987402701e067d97407c0cbd99b067e16eeaa54f56369fff1a5fe2",
+      "license": "MIT",
+      "version": "0.55.2",
+      "zip_sha256": "cc6e6f392ab72c8fd1c10f9b82241ce5203df11bbdf1101485d3c33275c733fd"
+    },
+    "ratatui-core": {
+      "crate_sha256": "cbb175c433c8e28a809d1f5773a2ae96e68c0ce40db865cbab1020bf33ae479c",
+      "credit": "The Ratatui Developers and contributors",
+      "index_sha256": "a05aaf55713e1dcce5f850663187023f8928298b33472b244bc5643d52e3d46b",
+      "license": "MIT",
+      "version": "0.1.2",
+      "zip_sha256": "a17d4db393c2b9569d5628c0efd93e0af05c0dbf334b9518846c1f334621970c"
+    },
+    "rayon": {
+      "crate_sha256": "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d",
+      "credit": "The Rust Project Developers and Rayon contributors",
+      "index_sha256": "62c52516e821afab163d6d2981761ca58129ae5685361b9107d478c02582df7b",
+      "license": "MIT",
+      "version": "1.12.0",
+      "zip_sha256": "dcbb5e606fe995cc7a218c32128b657d50fef023c88cd15c446b6fdf55935a11"
+    },
+    "regex-automata": {
+      "crate_sha256": "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158",
+      "credit": "The Rust Project Developers and regex contributors",
+      "index_sha256": "4a1b76bdc0d9f455becd3b34306427f40a19923e6b9c168306c690b74a35c9d1",
+      "license": "MIT",
+      "version": "0.4.19",
+      "zip_sha256": "81b7bcb63d6d3ee393a8b3ec334955de02b59a7221759a344140a8b23ebc28da"
+    },
+    "regex-syntax": {
+      "crate_sha256": "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6",
+      "credit": "The Rust Project Developers and regex contributors",
+      "index_sha256": "dce4028ed50fbbbce211924fb10dbe7fcfaec40ab4d40aefb18948c2efeae6ec",
+      "license": "MIT",
+      "version": "0.8.12",
+      "zip_sha256": "9a6cf964d1b62a8711a9e135eecd71b45ca4717be09084f0e3e50754b28e72f6"
+    },
+    "reqwest": {
+      "crate_sha256": "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029",
+      "credit": "reqwest contributors",
+      "index_sha256": "e390240bb0ed491361b485c39b5b9c1cae9598f3b296afae6194d72244abc511",
+      "license": "MIT",
+      "version": "0.13.5",
+      "zip_sha256": "5abcf2b842999f1da9ad849fbc2e0e59d4613647de7c45223331d91bd48010de"
+    },
+    "rusqlite": {
+      "crate_sha256": "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9",
+      "credit": "The rusqlite developers",
+      "index_sha256": "15ede5946c44accc8be6d0e86bde7e091a85b0586fa9bed4fce8e5a2f98d14b0",
+      "license": "MIT",
+      "version": "0.44.0",
+      "zip_sha256": "d0be81ec09d66752af19e9790aa9813ebee04fcbaf8cba5906393820a42bbbbc"
+    },
+    "rustix": {
+      "crate_sha256": "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa",
+      "credit": "rustix contributors",
+      "index_sha256": "e409c51bee70c9538d97e8c947960ab73f07cae6bfa2ac8e3b8eefce843a901b",
+      "license": "MIT",
+      "version": "1.1.6",
+      "zip_sha256": "02c4d84da4439bec0579e7eeb201ba9ee531c04dd1eee6af03f439a074b0cff1"
+    },
+    "rustls": {
+      "crate_sha256": "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f",
+      "credit": "rustls contributors",
+      "index_sha256": "3518cbb15c4b8928876038d0a8892da44cca8e7bedc3daea54b3d455a2b56c6a",
+      "license": "MIT",
+      "version": "0.23.49",
+      "zip_sha256": "61a605ea3a5035a9e73046760d30761a11519785f4f8d2ef584d3c9cc3e553ee"
+    },
+    "serde_core": {
+      "crate_sha256": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
+      "credit": "Serde contributors",
+      "index_sha256": "3daa57b07f5c71b8c9609264e89e4761b2ea7408441ce02fb6693f68b7db8b8d",
+      "license": "MIT",
+      "version": "1.0.230",
+      "zip_sha256": "0aadeaec5e0b5f90c2825ca7aebe70033f2432fe5d4b5009587e9ce044df171e"
+    },
+    "serde_json": {
+      "crate_sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "credit": "Serde contributors",
+      "index_sha256": "b4f9b0408b017f789a1d0eff4f2b7d07df9989f9d0de25413eb35a8b5c3f52d9",
+      "license": "MIT",
+      "version": "1.0.157",
+      "zip_sha256": "e19e81cd459dbd6e49d210dcc1d6a0ce65041fb404821510614575da0983e302"
+    },
+    "sqlx": {
+      "crate_sha256": "edb1dddfbdfe5fb99dba0541a87b2edb8adbd59e45815db22d32d4fbbb8813dd",
+      "credit": "SQLx Contributors and LaunchBadge",
+      "index_sha256": "87625f427527a38596ef8205a667154643de5cfa3c1f4b148964415cbc795cfc",
+      "license": "MIT",
+      "version": "0.9.1",
+      "zip_sha256": "a4ce70c58631c25fd56ae466439c57f9872f26332face0d6c1ade7a0b2795a0a"
+    },
+    "sqlx-core": {
+      "crate_sha256": "c08f9787cc5aff062567dea2205f8ae37a617b04342633ab4f74944858ea6072",
+      "credit": "SQLx Contributors and LaunchBadge",
+      "index_sha256": "a47fff04e2d2526782b458aefc678e68599e47e73ea83adf09015a3822929480",
+      "license": "MIT",
+      "version": "0.9.1",
+      "zip_sha256": "839843c8fdebfd55794224a47f45d6c12860de911c430dca4c4c6bb94da05755"
+    },
+    "syn": {
+      "crate_sha256": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79",
+      "credit": "Syn contributors",
+      "index_sha256": "a5d3865c90ee68ddb71e6b0292a1b2a284d871469857d2248d2d3b56198c5138",
+      "license": "MIT",
+      "version": "3.0.10",
+      "zip_sha256": "b5a5c6f1909adc859c4ffef0175eeaf0d81d1a80a234ec4e3413ef1efb3f2a26"
+    },
+    "tantivy": {
+      "crate_sha256": "ad1ebacf6bc124b741ffbfb088f9835cb55e1e2ff57e182e9219e3efa1377b97",
+      "credit": "Tantivy project authors",
+      "index_sha256": "fe8b7e471be46e7d94914c27a406bc7c765794e1bc8ecabaad787944f6a92d8a",
+      "license": "MIT",
+      "version": "0.27.0",
+      "zip_sha256": "61fd96131207a2b352ad954553947d03bcec766c16b6e0ee883afd0ba31d2c1e"
+    },
+    "tokio": {
+      "crate_sha256": "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e",
+      "credit": "Tokio Contributors",
+      "index_sha256": "53736818ee36959aaaa990c2ea814ec3babc326faf0bbd0bbae3c324eaf3e0c7",
+      "license": "MIT",
+      "version": "1.55.0",
+      "zip_sha256": "54a21a3dc31b6bcd17a33ce7d3d88540e3a49585cf3dcf257c645343cf2eba6d"
+    },
+    "tokio-util": {
+      "crate_sha256": "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b",
+      "credit": "Tokio Contributors",
+      "index_sha256": "3eecd9ca2c71daeae51a9a24d3cb94084ea036b804b5140f3ce9682c7f641140",
+      "license": "MIT",
+      "version": "0.7.20",
+      "zip_sha256": "2be50183c6ec2f4cb6d46b1536315568125025aa0811d5e07689822b1347ef97"
+    },
+    "tower": {
+      "crate_sha256": "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4",
+      "credit": "Tower Contributors",
+      "index_sha256": "3710c5a1fd167bdd696e545caa059dc69bebf57fa7b8d50738e34af479ba72cd",
+      "license": "MIT",
+      "version": "0.5.3",
+      "zip_sha256": "6fc062cce350572a43887533360387657f140eb23b8c6785c042a9580d490fd1"
+    },
+    "tracing": {
+      "crate_sha256": "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77",
+      "credit": "Tokio Contributors",
+      "index_sha256": "f9864cd586e7bcea46a8226378e2eaa72a6ffa219b408db798093dcf91f75630",
+      "license": "MIT",
+      "version": "0.1.45",
+      "zip_sha256": "5bfa7a605117946084ec6544e3df36dac11d7bdf3f8b1b0626705d54cafd7dd5"
+    },
+    "tracing-subscriber": {
+      "crate_sha256": "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213",
+      "credit": "Tokio Contributors",
+      "index_sha256": "2aac885f0bd01deda2a7eb669d7ddae1c36d3cee4efa21b70ccd61e16c4711ba",
+      "license": "MIT",
+      "version": "0.3.24",
+      "zip_sha256": "fb9827a58d20f32d53d8917211b0fa539f193f522d6c1287c93af4c7c81f0c55"
+    },
+    "vulkano": {
+      "crate_sha256": "ee487adf7c13e5aa46d4d7fac6ffb8e172eb7e6472aaf815e9ade4992f8f2414",
+      "credit": "The Vulkano Developers",
+      "index_sha256": "4389560ba46c54bcbbaf7dca281f8dd8057110dcf643ab01702e1ca3eecfbb20",
+      "license": "MIT",
+      "version": "0.35.2",
+      "zip_sha256": "551968afc37c8b100d95f1d9702b920d48b06ce461d9b911e6fcc94c7effd844"
+    },
+    "wasmparser": {
+      "crate_sha256": "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224",
+      "credit": "wasm-tools contributors",
+      "index_sha256": "cfe4076aa911c0758ccc8be5989c7f2f41548b51edea0c4144275c89cf4aa1fa",
+      "license": "MIT",
+      "version": "0.264.0",
+      "zip_sha256": "64934c70f9aa4371844419d512d37339a64d293cca8879c9f6afd4082f8c1118"
+    },
+    "wgpu": {
+      "crate_sha256": "317ad7329421c30fe5a69a906f730dc07af8a20df6341d9289fcff9af7a9b4cf",
+      "credit": "The gfx-rs developers",
+      "index_sha256": "69042078b4c22a7f822d01b9d0de9c209d713f98e00841a5e69c56727405e38d",
+      "license": "MIT",
+      "version": "31.0.1",
+      "zip_sha256": "7056d2e9c96216f718a1b3ccf1fc24d1c8e31a5e2bfa4f49b7b0d1b49b1695c0"
+    },
+    "wgpu-types": {
+      "crate_sha256": "0862eb6089dfbf04cf0a669346e700bd80299dba6c523c648b0d3fa57b155878",
+      "credit": "The gfx-rs developers",
+      "index_sha256": "eab9584116422c52c37ddd4f766d522dd197c71fa67080f81b5a23d0b6543210",
+      "license": "MIT",
+      "version": "31.0.1",
+      "zip_sha256": "e298b43691f0da52087c42a6f2e6b5639d0e5e7417dc34540054e1d768eead17"
+    },
+    "winit": {
+      "crate_sha256": "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d",
+      "credit": "winit contributors",
+      "index_sha256": "bc3d38d095981e44bb04c417cf246d3dee66589bbba4992b6450887546efc5d1",
+      "license": "Apache-2.0",
+      "version": "0.30.13",
+      "zip_sha256": "3e4119a8d3a60a8516590b4b967ec4e05efd49b6e28f851cb871d54d033487f0"
+    }
+  },
+  "docs_rs_robots_sha256": "697a099693f339a4749b0dc2cef09b0a7ca00c5cb97e2381b3c58b7db3cd4869"
+}
