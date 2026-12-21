@@ -149,6 +149,19 @@ class Extraction(unittest.TestCase):
             self.assertIsNone(result["rows"][0]["values"]["price"])
             self.assertEqual(result["rows"][0]["decisions"]["price"], "missing")
 
+        before = "<li data-sku=A><h2>Tea</h2><b class=sale data-field=price>¥10</b></li>"
+        model = self.extract(**args, html=before, capture=True)["model"]
+        after = "<li data-sku=A><h2>Tea</h2><b class=new data-field=price>¥11</b></li>"
+        row = self.extract(**args, html=after, model=model)["rows"][0]
+        self.assertEqual(row["values"]["price"], "¥11")
+        self.assertEqual(row["decisions"]["price"], "relocated")
+        before = "<li><b data-sku=A class=sale>¥10</b></li>"
+        model = self.extract(**args, html=before, capture=True)["model"]
+        changed = before.replace("sku=A", "sku=B")
+        row = self.extract(**args, html=changed, model=model)["rows"][0]
+        self.assertIsNone(row["values"]["price"])
+        self.assertEqual(row["decisions"]["price"], "identity_mismatch")
+
     def test_only_a_missing_row_selector_can_relocate_a_row(self):
         args = dict(syntax="css", selector="article.card", fields={"price": ".cost"}, schema={})
         def card(sku, cls, amount):
@@ -166,6 +179,7 @@ class Extraction(unittest.TestCase):
             self.assertEqual(row["values"], {"price":value})
         exact = self.extract(**args, html=card("B","card",9)+target, model=model)
         self.assertEqual([r["values"] for r in exact["rows"]], [{"price":"9"}])
+        self.assertEqual(exact["rows"][0]["row_match"], "unregistered")
 
     def test_bad_schema_or_external_reference(self):
         for schema in [{"type": "invalid"}, {"$ref": "https://example.invalid/schema"}]:

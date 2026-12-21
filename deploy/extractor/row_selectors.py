@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from lxml import etree, html
 from lxml.cssselect import CSSSelector
 
-from row_recovery import identity, match_rows, recover, shape, tag, value_kind
+from row_recovery import Shape, identity, match_rows, product, recover, shape, tag, value_kind
 
 PUBLIC = {"href", "src", "alt", "title", "lang", "datetime", "itemprop", "data-sku", "data-product-id"}
 # These support ordinary selectors, never attribute extraction or retention.
@@ -114,7 +114,7 @@ def extract(markup, syntax, selector, fields, validator, *, attributes, generate
                     child.drop_tree()
         values, selectors, decisions, patterns = {}, {}, {}, []
         for i, (name, select) in enumerate(compiled.items()):
-            saved = prior["fields"][i] if prior else None
+            saved = Shape(*prior["fields"][i]) if prior and prior["fields"][i] else None
             found = elements(select, row) if row is not None else []
             if row is None:
                 node, reason = None, match
@@ -127,7 +127,9 @@ def extract(markup, syntax, selector, fields, validator, *, attributes, generate
             value = value_of(node, attributes.get(name)) if node is not None else None
             if value is None and node is not None:
                 reason = "missing"
-            elif saved and value is not None and value_kind(value) != saved[-1]:
+            elif saved and value is not None and product(node) != saved.product:
+                value, reason = None, "identity_mismatch"
+            elif saved and value is not None and value_kind(value) != saved.kind:
                 value, reason = None, "type_mismatch"
             if value is not None and generate:
                 selectors[name] = paths(node, row)

@@ -38,9 +38,9 @@ pub(super) struct Report {
 pub(super) struct RowShape {
     id: u64,
     tag: u64,
-    // Tag, parent, neighbors, class, itemprop, child tags, value category.
+    // Tag, parent, neighbors, class, itemprop, child tags, product, value category.
     // Entries follow the lexical order of the request's field names.
-    fields: Vec<Option<[u64; 8]>>,
+    fields: Vec<Option<[u64; 9]>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,11 +63,11 @@ const IO_ERROR: &str = "Cannot access the row rule store";
 
 impl Rule {
     pub fn validate(&self, server: &McpServer) -> Result<(), String> {
-        if !server.rule_access || self.action != Action::Apply && !server.allow_index {
-            return Err(
-                "Row rule writes require explicit index permission and an identified account"
-                    .into(),
-            );
+        if !server.rule_access {
+            return Err("Row rules require an identified account".into());
+        }
+        if self.action != Action::Apply && !server.allow_index {
+            return Err("Row rule writes require explicit index permission".into());
         }
         if self.version == 0
             || !(1..=64).contains(&self.id.len())
@@ -317,7 +317,7 @@ mod tests {
             vec![RowShape {
                 id: 42,
                 tag: 21,
-                fields: vec![Some([1; 8])],
+                fields: vec![Some([1; 9])],
             }]
         };
         assert!(store.load().is_err());

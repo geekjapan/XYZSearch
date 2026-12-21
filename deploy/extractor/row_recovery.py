@@ -2,6 +2,19 @@
 """Match roles inside a row. Stored records contain only numbers and nulls."""
 from hashlib import sha256
 import re
+from typing import NamedTuple
+
+
+class Shape(NamedTuple):
+    tag: int
+    parent: int
+    previous: int
+    following: int
+    classes: int
+    role: int
+    children: int
+    product: int
+    kind: int
 
 
 def token(value):
@@ -34,11 +47,21 @@ def tag(element):
     return token(element.tag) if element is not None else 0
 
 
+def product(node):
+    while node is not None:
+        if key := identity(node):
+            return key
+        node = node.getparent()
+    return 0
+
+
 def shape(node, value):
     classes = " ".join(sorted(node.get("class", "").split()))
-    return [tag(node), tag(node.getparent()), tag(node.getprevious()), tag(node.getnext()),
-            token(classes), token(node.get("itemprop")), token(" ".join(c.tag for c in node)),
-            value_kind(value)]
+    role = next((k + "=" + node.get(k) for k in ("itemprop", "data-field", "data-role")
+                 if node.get(k)), "")
+    return Shape(tag(node), tag(node.getparent()), tag(node.getprevious()), tag(node.getnext()),
+                 token(classes), token(role), token(" ".join(c.tag for c in node)),
+                 product(node), value_kind(value))
 
 
 def match_rows(document, selected, model):
@@ -48,7 +71,7 @@ def match_rows(document, selected, model):
             prior = [s for s in model if s["id"] == identity(row) and s["tag"] == tag(row)]
             # Without a key, recovery is safe only for a shared field layout.
             saved = prior[0] if prior and all(s == prior[0] for s in prior) else None
-            yield row, saved, "exact"
+            yield row, saved, "unregistered" if model and not prior else "exact"
         return
     candidates = {}
     for node in document.iter():
@@ -64,12 +87,19 @@ def match_rows(document, selected, model):
 
 
 def score(expected, candidate):
-    if expected[0] != candidate[0] or expected[5] and expected[5] != candidate[5]:
+    if expected.tag != candidate.tag or expected.product != candidate.product:
         return 0
-    # One persistent class or semantic role can survive a move. A class
-    # change needs support from both hierarchy and neighboring elements.
-    return sum(weight for weight, left, right in zip((2, 2, 2, 5, 7, 1), expected[1:], candidate[1:])
-               if left and left == right)
+    same_class = expected.classes and expected.classes == candidate.classes
+    same_role = expected.role and expected.role == candidate.role
+    # Position or product alone cannot distinguish a replacement charge.
+    if not same_role and (expected.role or not same_class):
+        return 0
+    points = (5 if same_class else 0) + (7 if same_role else 0)
+    for attr, weight in (("parent", 2), ("previous", 2), ("following", 2), ("children", 1)):
+        target = getattr(expected, attr)
+        if target and target == getattr(candidate, attr):
+            points += weight
+    return points
 
 
 def recover(row, saved):
@@ -77,14 +107,14 @@ def recover(row, saved):
         return None, "missing"
     best, runner_up, selected = 0, 0, None
     for node in row.iterdescendants():
-        if tag(node) != saved[0]:
+        if tag(node) != saved.tag:
             continue
         points = score(saved, shape(node, None))
         if points > best:
             best, runner_up, selected = points, best, node
         elif points > runner_up:
             runner_up = points
-    if best < 4:
+    if not best:
         return None, "missing"
     if best == runner_up:
         return None, "ambiguous"
