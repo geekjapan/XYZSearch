@@ -191,6 +191,8 @@ func TestSearchFallbackLog(t *testing.T) {
 		{"/v2/search", `{"query":"q","scrapeOptions":{"formats":["private-format"]}}`, source, "live", "unsupported_value", 0},
 		{"/v2/search", `{"query":"q","lang":"private-locale"}`, source, "live", "unsupported_locale", 0},
 		{"/v2/search", `{"query":"q","sources":["news"],"scrapeOptions":{}}`, source, "live", "source_combination", 0},
+		{"/v2/search", `{"query":"q","scrapeOptions":[]}`, source, "search", "unsupported_value", 0},
+		{"/v2/search", `{"query":"q","scrapeOptions":false}`, source, "search", "unsupported_value", 0},
 		{"/v2/search", query, source, "live", "not_ready", 1},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
