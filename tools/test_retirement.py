@@ -37,7 +37,7 @@ class RetirementTests(unittest.TestCase):
         rows = series() + [
             event('backend=firecrawl route=search status=503 ms=1', END),
             event('backend=standby route=search status=200 ms=2 reason=primary_unreachable', END),
-            event('backend=none route=search status=409 ms=1 reason=blocked', END),
+            event('backend=none route=search status=403 ms=1 reason=blocked', END),
             event('private-fixture', END),
         ]
         result = dashboard(rows, now=END)
@@ -85,7 +85,7 @@ class RetirementTests(unittest.TestCase):
 
     def test_historical_dispatches_are_counted_but_their_cause_is_unknown(self):
         old = 'backend=firecrawl route=search status=200 ms=12'
-        data = report(series() + [event(old)], CLEAR)
+        data = report(series() + [event(old)], CLEAR, now=END)
         self.assertEqual(data['old_dispatches'], 1)
         self.assertEqual(data['old_by_cause'], {'unknown':1})
         self.assertEqual(data['missing_reason'], 1)
@@ -104,7 +104,8 @@ class RetirementTests(unittest.TestCase):
         for backend, reason in [('xyzsearch', 'cycle'), ('xyzsearch', 'not_ready'),
                                 ('xyzsearch', 'legacy_only'), ('xyzsearch', 'unverified_identity'),
                                 ('xyzsearch', 'primary_unreachable'), ('standby', 'native'),
-                                ('standby', 'blocked'), ('none', 'translated')]:
+                                ('standby', 'blocked'), ('none', 'translated'),
+                                ('none', ''), ('xyzsearch', 'v2_unknown'), ('standby', 'LEGACY_ONLY')]:
             with self.subTest(backend=backend, reason=reason):
                 bad = event(OK.replace('xyzsearch', backend).replace('native', reason))
                 data = report(valid + [bad], CLEAR, now=END)
@@ -122,34 +123,61 @@ class RetirementTests(unittest.TestCase):
         valid = series() + [event(OK.replace('route=search', 'route=batch'))]
         for op in ('search', 'map', 'scrape', 'scrape_v1'):
             valid.append(event(f'backend=xyzsearch route={op} status=200 ms=1 reason=translated'))
-        self.assertTrue(report(valid, CLEAR, now=END)['eligible'])
-        for message in ('backend=standby route=crawl status=200 ms=1 reason=primary_unreachable',
-                        'backend=xyzsearch route=batch status=200 ms=1 reason=translated',
-                        'backend=none route=search status=200 ms=1 reason=blocked',
-                        'backend=none route=search status=299 ms=1 reason=blocked'):
+        denial = 'backend=none route=search status={} ms=4 reason=blocked'
+        valid.extend(event(denial.format(code)) for code in (400, 403, 413, 415, 422))
+        accepted = report(valid, CLEAR, now=END)
+        self.assertTrue(accepted['eligible'])
+        self.assertEqual(accepted['requests'], len(valid))
+        invalid = ['backend=standby route=crawl status=200 ms=1 reason=primary_unreachable',
+                   'backend=xyzsearch route=batch status=200 ms=1 reason=translated']
+        invalid.extend(denial.format(code) for code in (100, 200, 299, 302, 404, 409, 503, 505, 508))
+        for message in invalid:
             with self.subTest(message=message):
                 data = report(valid + [event(message)], CLEAR, now=END)
                 self.assertFalse(data['eligible'])
                 self.assertEqual(data['unclassified'], 1)
                 self.assertIsNone(data['observation']['not_before_utc'])
-                historical = report([event(message.split(' reason=')[0])], now=END)
+                historical = report(series() + [event(message.split(' reason=')[0])], CLEAR, now=END)
+                self.assertFalse(historical['eligible'])
                 self.assertEqual(historical['missing_reason'], 1)
                 self.assertEqual(historical['unclassified'], 0)
 
-    def test_contradictory_reason_keeps_the_legacy_dispatch_without_attributing_it(self):
-        bad = event(OK.replace('xyzsearch', 'firecrawl'), END)
-        data = report(series() + [bad], CLEAR, now=END)
-        self.assertEqual(data['old_dispatches'], 1)
-        self.assertEqual(data['old_by_cause'], {'unknown': 1})
-        self.assertEqual(data['observation']['last_legacy_utc'], utc(END))
-        self.assertIsNone(data['observation']['not_before_utc'])
-        self.assertEqual(data['missing_reason'], 0)
-        self.assertEqual(data['unclassified'], 1)
+    def test_invalid_reason_keeps_the_legacy_dispatch_without_attributing_it(self):
+        stamp = END - DAY
+        for reason in ('native', 'v2_unknown', 'legacy-only', 'LEGACY_ONLY', '', 'private-fixture'):
+            with self.subTest(reason=reason):
+                bad = event(f'backend=firecrawl route=search status=200 ms=4 reason={reason}', stamp)
+                data = report(series() + [bad], CLEAR, now=END)
+                self.assertEqual(data['old_dispatches'], 1)
+                self.assertEqual(data['old_by_cause'], {'unknown': 1})
+                reasons = [r['reason'] for r in data['buckets'] if r['backend'] == 'firecrawl']
+                self.assertEqual(reasons, ['invalid'])
+                progress = data['observation']
+                self.assertEqual(progress['last_legacy_utc'], utc(stamp))
+                self.assertEqual(progress['last_disqualifying_utc'], utc(stamp))
+                self.assertIsNone(progress['not_before_utc'])
+                self.assertEqual(data['missing_reason'], 0)
+                self.assertEqual(data['unclassified'], 1)
+                self.assertFalse(data['eligible'])
+                export = dashboard([bad, '{}'], now=END)
+                self.assertEqual(export['unclassified'], 1)
+                self.assertEqual(export['days'], [dict(day=stamp // DAY * DAY, requests=1,
+                                 firecrawl=1, standby=0, blocked=0, missing_reason=0)])
+                self.assertNotIn('private-fixture', json.dumps([data, export]))
+
+    def test_malformed_legacy_messages_are_excluded(self):
+        prefix = 'backend=firecrawl route=search status=200 ms=4 reason='
+        rows = [event(prefix + value, END) for value in (
+            'legacy_only reason=not_ready', 'private-fixture backend=none',
+            'reason=legacy_only', 'private fixture', 'legacy_only\n', 'bad\x00token')]
+        data = report(series() + rows, CLEAR, now=END)
         self.assertFalse(data['eligible'])
-        export = dashboard([bad, '{}'], now=END)
-        self.assertEqual(export['unclassified'], 1)
-        self.assertEqual(export['days'], [dict(day=END // DAY * DAY, requests=1,
-                         firecrawl=1, standby=0, blocked=0, missing_reason=0)])
+        self.assertEqual(data['unclassified'], len(rows))
+        self.assertEqual(data['old_dispatches'], 0)
+        self.assertIsNone(data['observation']['last_legacy_utc'])
+        self.assertIsNone(data['observation']['not_before_utc'])
+        self.assertEqual(dashboard(rows, now=END)['days'], [])
+        self.assertNotIn('private-fixture', json.dumps(data))
 
     def test_ambiguous_journal_records_cannot_hide_a_handoff(self):
         legacy = 'backend=firecrawl route=search status=200 ms=4 reason=legacy_only'
