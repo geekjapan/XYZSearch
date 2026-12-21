@@ -1,0 +1,800 @@
+{
+  "date": "2026-12-21",
+  "schema": 1,
+  "inputs": {
+    "sources": {
+      "mdn_en": {
+        "accepted_en": 9051,
+        "unpaired_locale": 3317,
+        "duplicate_body": 41,
+        "insufficient_prose": 10,
+        "not_published_or_invalid": 1
+      },
+      "mdn_ja": {
+        "accepted_ja": 9033,
+        "insufficient_prose": 58,
+        "duplicate_body": 11,
+        "not_published_or_invalid": 1
+      },
+      "rust_book": {
+        "not_published_or_invalid": 0,
+        "accepted_en": 111
+      },
+      "rust_ja": {
+        "not_published_or_invalid": 0,
+        "accepted_ja": 103,
+        "insufficient_prose": 1
+      },
+      "rust_site": {
+        "accepted_en": 9,
+        "accepted_ja": 9
+      }
+    },
+    "urls": 18316,
+    "pages_sha256": "c83f23cc4b1322fc922a077607bac37486a341d52db72f4120d1b21fba31ae7b",
+    "manifest_sha256": "7a9a5d71844b823f83996e95e97a1753eaef82a4ddc2c674675623b68b22011a",
+    "aliases_sha256": "2868a18bc05f82f4c981a5249cf7ba8d8212893a59038142e2035aae84466e01",
+    "publication_sha256": {
+      "developer.mozilla.org.robots": "8f2712e11105e549aa4fa1ea4de6a9fd5292ee805d773d669ca98a9e0e54273a",
+      "doc.rust-jp.rs.robots": "e97c892e45c2abf3b50fc7480e5cd44e535151a4e2fe7fa3724068b46188e91e",
+      "doc.rust-lang.org.robots": "dae41fec95ee80cb3aac8d7cb82836183d33b1a5f22f5257d845c8544fa8420d",
+      "en-us.sitemap.xml.gz": "0b25a1ef51b4bbdb5fdc217531942c1896948a0294614cb7446aff01aad53d54",
+      "ja.sitemap.xml.gz": "9c33cb28ced4f2164becb6938620e3d03140092027033dd99c7f36cec183192f",
+      "rust-en.html": "d3066c4717b48ef1b86c7e8c691607f015ee571db08928d5ec14e4d83dc60eba",
+      "rust-ja.html": "3668ffe6794f60cb23c2d37477a73a67e095134c4ca721993d22b86486153673",
+      "rust-lang.org.robots": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "toc-en.html": "4ffec7504ad648a18b3aa5ab3b1f0353903abdddc58f2f8a415cfbe90e447ab0",
+      "toc-ja.html": "668b086417c77dae9eb73b33c8aa2fedf1538f236d221bb9d207f8cbdcdc1cd9"
+    }
+  },
+  "prior": "docs/quality-gate-results.json#rust",
+  "smoke_urls": [
+    "https://rust-lang.org/ja/learn",
+    "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+    "https://doc.rust-jp.rs/book-ja/ch04-01-what-is-ownership.html",
+    "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch"
+  ],
+  "before": {
+    "benchmark": "970750a326153eaa6102d7bffff4546d8e953434fb9a8498e1a7ad3fdcbd8e77",
+    "passed": false,
+    "failures": [
+      "python:expected_first",
+      "mixed:missing_edition"
+    ],
+    "ranks": {
+      "default.ja.01": 1,
+      "default.ja.02": 1,
+      "default.ja.03": 3,
+      "default.ja.04": 3,
+      "default.ja.05": 1,
+      "default.ja.06": 1,
+      "default.ja.07": 1,
+      "default.ja.08": 1,
+      "default.ja.09": 0,
+      "default.ja.10": 1,
+      "default.ja.11": 1,
+      "default.ja.12": 1,
+      "default.ja.13": 1,
+      "default.ja.14": 1,
+      "default.ja.15": 3,
+      "default.ja.16": 1,
+      "default.ja.17": 1,
+      "default.ja.18": 1,
+      "default.ja.19": 1,
+      "default.ja.20": 1,
+      "default.en.01": 1,
+      "default.en.02": 1,
+      "default.en.03": 1,
+      "default.en.04": 1,
+      "default.en.05": 1,
+      "default.en.06": 1,
+      "default.en.07": 1,
+      "default.en.08": 1,
+      "default.en.09": 1,
+      "default.en.10": 1,
+      "default.en.11": 1,
+      "default.en.12": 1,
+      "default.en.13": 1,
+      "default.en.14": 1,
+      "default.en.15": 1,
+      "default.en.16": 1,
+      "default.en.17": 1,
+      "default.en.18": 1,
+      "default.en.19": 1,
+      "default.en.20": 1,
+      "python.ja.01": 1,
+      "python.ja.02": 1,
+      "python.ja.03": 1,
+      "python.ja.04": 1,
+      "python.ja.05": 1,
+      "python.ja.06": 1,
+      "python.ja.07": 1,
+      "python.ja.08": 1,
+      "python.ja.09": 1,
+      "python.ja.10": 1,
+      "python.ja.11": 1,
+      "python.ja.12": 1,
+      "python.ja.13": 1,
+      "python.ja.14": 1,
+      "python.ja.15": 1,
+      "python.ja.16": 1,
+      "python.ja.17": 1,
+      "python.ja.18": 1,
+      "python.ja.19": 1,
+      "python.ja.20": 1,
+      "python.en.01": 1,
+      "python.en.02": 1,
+      "python.en.03": 1,
+      "python.en.04": 1,
+      "python.en.05": 1,
+      "python.en.06": 1,
+      "python.en.07": 1,
+      "python.en.08": 2,
+      "python.en.09": 1,
+      "python.en.10": 1,
+      "python.en.11": 1,
+      "python.en.12": 1,
+      "python.en.13": 1,
+      "python.en.14": 1,
+      "python.en.15": 1,
+      "python.en.16": 1,
+      "python.en.17": 1,
+      "python.en.18": 1,
+      "python.en.19": 1,
+      "python.en.20": 1,
+      "mixed.ja.01": 5,
+      "mixed.en.01": 4,
+      "mixed.ja.02": 5,
+      "mixed.en.02": 3,
+      "mixed.ja.03": 2,
+      "mixed.en.03": 1,
+      "mixed.ja.04": 2,
+      "mixed.en.04": 1,
+      "mixed.ja.05": 2,
+      "mixed.en.05": 1,
+      "mixed.ja.06": 0,
+      "mixed.en.06": 6,
+      "mixed.ja.07": 1,
+      "mixed.en.07": 2,
+      "mixed.ja.08": 2,
+      "mixed.en.08": 1,
+      "mixed.ja.09": 5,
+      "mixed.en.09": 4,
+      "mixed.ja.10": 2,
+      "mixed.en.10": 1
+    },
+    "errors": {},
+    "changes": [
+      {
+        "case": "default.ja.03",
+        "before": 2,
+        "after": 3
+      },
+      {
+        "case": "default.ja.04",
+        "before": 4,
+        "after": 3
+      },
+      {
+        "case": "default.ja.07",
+        "before": 0,
+        "after": 1
+      },
+      {
+        "case": "default.ja.15",
+        "before": 1,
+        "after": 3
+      },
+      {
+        "case": "default.en.09",
+        "before": 0,
+        "after": 1
+      },
+      {
+        "case": "default.en.10",
+        "before": 0,
+        "after": 1
+      },
+      {
+        "case": "python.en.08",
+        "before": 1,
+        "after": 2
+      },
+      {
+        "case": "mixed.ja.01",
+        "before": 2,
+        "after": 5
+      },
+      {
+        "case": "mixed.en.01",
+        "before": 1,
+        "after": 4
+      },
+      {
+        "case": "mixed.ja.02",
+        "before": 6,
+        "after": 5
+      },
+      {
+        "case": "mixed.en.02",
+        "before": 4,
+        "after": 3
+      },
+      {
+        "case": "mixed.ja.06",
+        "before": 4,
+        "after": 0
+      },
+      {
+        "case": "mixed.en.06",
+        "before": 3,
+        "after": 6
+      },
+      {
+        "case": "mixed.ja.09",
+        "before": 4,
+        "after": 5
+      },
+      {
+        "case": "mixed.en.09",
+        "before": 5,
+        "after": 4
+      }
+    ],
+    "measured": 90,
+    "hits_at_5": {
+      "ja": 39,
+      "en": 40
+    },
+    "python_first": 39,
+    "mixed_both": 9,
+    "p95_ms": 9.474,
+    "elapsed_ms": 372.733
+  },
+  "baseline": {
+    "verify": {
+      "ok": true,
+      "schema_version": 4,
+      "num_docs": 1012,
+      "num_segments": 1,
+      "total_bytes": 12569006,
+      "checksum_ok": true,
+      "warnings": [],
+      "errors": []
+    },
+    "gate": {
+      "benchmark": "970750a326153eaa6102d7bffff4546d8e953434fb9a8498e1a7ad3fdcbd8e77",
+      "passed": true,
+      "failures": [],
+      "ranks": {
+        "default.ja.01": 1,
+        "default.ja.02": 1,
+        "default.ja.03": 2,
+        "default.ja.04": 4,
+        "default.ja.05": 1,
+        "default.ja.06": 1,
+        "default.ja.07": 0,
+        "default.ja.08": 1,
+        "default.ja.09": 0,
+        "default.ja.10": 1,
+        "default.ja.11": 1,
+        "default.ja.12": 1,
+        "default.ja.13": 1,
+        "default.ja.14": 1,
+        "default.ja.15": 1,
+        "default.ja.16": 1,
+        "default.ja.17": 1,
+        "default.ja.18": 1,
+        "default.ja.19": 1,
+        "default.ja.20": 1,
+        "default.en.01": 1,
+        "default.en.02": 1,
+        "default.en.03": 1,
+        "default.en.04": 1,
+        "default.en.05": 1,
+        "default.en.06": 1,
+        "default.en.07": 1,
+        "default.en.08": 1,
+        "default.en.09": 0,
+        "default.en.10": 0,
+        "default.en.11": 1,
+        "default.en.12": 1,
+        "default.en.13": 1,
+        "default.en.14": 1,
+        "default.en.15": 1,
+        "default.en.16": 1,
+        "default.en.17": 1,
+        "default.en.18": 1,
+        "default.en.19": 1,
+        "default.en.20": 1,
+        "python.ja.01": 1,
+        "python.ja.02": 1,
+        "python.ja.03": 1,
+        "python.ja.04": 1,
+        "python.ja.05": 1,
+        "python.ja.06": 1,
+        "python.ja.07": 1,
+        "python.ja.08": 1,
+        "python.ja.09": 1,
+        "python.ja.10": 1,
+        "python.ja.11": 1,
+        "python.ja.12": 1,
+        "python.ja.13": 1,
+        "python.ja.14": 1,
+        "python.ja.15": 1,
+        "python.ja.16": 1,
+        "python.ja.17": 1,
+        "python.ja.18": 1,
+        "python.ja.19": 1,
+        "python.ja.20": 1,
+        "python.en.01": 1,
+        "python.en.02": 1,
+        "python.en.03": 1,
+        "python.en.04": 1,
+        "python.en.05": 1,
+        "python.en.06": 1,
+        "python.en.07": 1,
+        "python.en.08": 1,
+        "python.en.09": 1,
+        "python.en.10": 1,
+        "python.en.11": 1,
+        "python.en.12": 1,
+        "python.en.13": 1,
+        "python.en.14": 1,
+        "python.en.15": 1,
+        "python.en.16": 1,
+        "python.en.17": 1,
+        "python.en.18": 1,
+        "python.en.19": 1,
+        "python.en.20": 1,
+        "mixed.ja.01": 2,
+        "mixed.en.01": 1,
+        "mixed.ja.02": 2,
+        "mixed.en.02": 1,
+        "mixed.ja.03": 2,
+        "mixed.en.03": 1,
+        "mixed.ja.04": 2,
+        "mixed.en.04": 1,
+        "mixed.ja.05": 2,
+        "mixed.en.05": 1,
+        "mixed.ja.06": 2,
+        "mixed.en.06": 1,
+        "mixed.ja.07": 1,
+        "mixed.en.07": 2,
+        "mixed.ja.08": 2,
+        "mixed.en.08": 1,
+        "mixed.ja.09": 1,
+        "mixed.en.09": 2,
+        "mixed.ja.10": 2,
+        "mixed.en.10": 1
+      },
+      "errors": {},
+      "changes": [
+        {
+          "case": "mixed.ja.02",
+          "before": 6,
+          "after": 2
+        },
+        {
+          "case": "mixed.en.02",
+          "before": 4,
+          "after": 1
+        },
+        {
+          "case": "mixed.ja.06",
+          "before": 4,
+          "after": 2
+        },
+        {
+          "case": "mixed.en.06",
+          "before": 3,
+          "after": 1
+        },
+        {
+          "case": "mixed.ja.09",
+          "before": 4,
+          "after": 1
+        },
+        {
+          "case": "mixed.en.09",
+          "before": 5,
+          "after": 2
+        }
+      ],
+      "measured": 90,
+      "hits_at_5": {
+        "ja": 38,
+        "en": 38
+      },
+      "python_first": 40,
+      "mixed_both": 10,
+      "p95_ms": 2.608,
+      "elapsed_ms": 148.997
+    },
+    "p95_ms": [
+      2.608,
+      2.244,
+      2.714,
+      2.29,
+      2.697
+    ],
+    "rss_kib": [
+      46468,
+      46384,
+      46288,
+      46328,
+      46056
+    ],
+    "diagnostics": {
+      "default.ja.07": {
+        "query": "Rust 公式サイト 日本語",
+        "target": "rust-lang.org/ja/",
+        "stored": 1,
+        "lexical_count": 2,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      },
+      "default.ja.09": {
+        "query": "Rust の特徴と用途",
+        "target": "rust-lang.org/ja/",
+        "stored": 1,
+        "lexical_count": 7,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      },
+      "default.en.09": {
+        "query": "getting started with Rust programming",
+        "target": "doc.rust-lang.org/book/",
+        "stored": 1,
+        "lexical_count": 5,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      },
+      "default.en.10": {
+        "query": "Rust book understanding ownership",
+        "target": "doc.rust-lang.org/book/",
+        "stored": 1,
+        "lexical_count": 1,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      },
+      "chapter.en.doc.rust-lang.org": {
+        "query": "Rust What is Ownership",
+        "target": "doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+        "stored": 0,
+        "lexical_count": 2,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      },
+      "chapter.ja.doc.rust-jp.rs": {
+        "query": "Rust 所有権とは",
+        "target": "doc.rust-jp.rs/book-ja/ch04-01-what-is-ownership.html",
+        "stored": 0,
+        "lexical_count": 3,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      },
+      "chapter.en.developer.mozilla.org": {
+        "query": "Using the Fetch API",
+        "target": "developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch",
+        "stored": 0,
+        "lexical_count": 253,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      },
+      "chapter.ja.developer.mozilla.org": {
+        "query": "フェッチ API の使用",
+        "target": "developer.mozilla.org/ja/docs/Web/API/Fetch_API/Using_Fetch",
+        "stored": 0,
+        "lexical_count": 236,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      }
+    },
+    "smoke": {
+      "success": 4,
+      "requested": 4
+    }
+  },
+  "expanded": {
+    "verify": {
+      "ok": true,
+      "schema_version": 4,
+      "num_docs": 19324,
+      "num_segments": 9,
+      "total_bytes": 55046614,
+      "checksum_ok": true,
+      "warnings": [],
+      "errors": []
+    },
+    "gate": {
+      "benchmark": "970750a326153eaa6102d7bffff4546d8e953434fb9a8498e1a7ad3fdcbd8e77",
+      "passed": true,
+      "failures": [],
+      "ranks": {
+        "default.ja.01": 1,
+        "default.ja.02": 1,
+        "default.ja.03": 3,
+        "default.ja.04": 3,
+        "default.ja.05": 1,
+        "default.ja.06": 1,
+        "default.ja.07": 1,
+        "default.ja.08": 1,
+        "default.ja.09": 0,
+        "default.ja.10": 1,
+        "default.ja.11": 1,
+        "default.ja.12": 1,
+        "default.ja.13": 1,
+        "default.ja.14": 1,
+        "default.ja.15": 3,
+        "default.ja.16": 1,
+        "default.ja.17": 1,
+        "default.ja.18": 1,
+        "default.ja.19": 1,
+        "default.ja.20": 1,
+        "default.en.01": 1,
+        "default.en.02": 1,
+        "default.en.03": 1,
+        "default.en.04": 1,
+        "default.en.05": 1,
+        "default.en.06": 1,
+        "default.en.07": 1,
+        "default.en.08": 1,
+        "default.en.09": 1,
+        "default.en.10": 1,
+        "default.en.11": 1,
+        "default.en.12": 1,
+        "default.en.13": 1,
+        "default.en.14": 1,
+        "default.en.15": 1,
+        "default.en.16": 1,
+        "default.en.17": 1,
+        "default.en.18": 1,
+        "default.en.19": 1,
+        "default.en.20": 1,
+        "python.ja.01": 1,
+        "python.ja.02": 1,
+        "python.ja.03": 1,
+        "python.ja.04": 1,
+        "python.ja.05": 1,
+        "python.ja.06": 1,
+        "python.ja.07": 1,
+        "python.ja.08": 1,
+        "python.ja.09": 1,
+        "python.ja.10": 1,
+        "python.ja.11": 1,
+        "python.ja.12": 1,
+        "python.ja.13": 1,
+        "python.ja.14": 1,
+        "python.ja.15": 1,
+        "python.ja.16": 1,
+        "python.ja.17": 1,
+        "python.ja.18": 1,
+        "python.ja.19": 1,
+        "python.ja.20": 1,
+        "python.en.01": 1,
+        "python.en.02": 1,
+        "python.en.03": 1,
+        "python.en.04": 1,
+        "python.en.05": 1,
+        "python.en.06": 1,
+        "python.en.07": 1,
+        "python.en.08": 1,
+        "python.en.09": 1,
+        "python.en.10": 1,
+        "python.en.11": 1,
+        "python.en.12": 1,
+        "python.en.13": 1,
+        "python.en.14": 1,
+        "python.en.15": 1,
+        "python.en.16": 1,
+        "python.en.17": 1,
+        "python.en.18": 1,
+        "python.en.19": 1,
+        "python.en.20": 1,
+        "mixed.ja.01": 4,
+        "mixed.en.01": 3,
+        "mixed.ja.02": 2,
+        "mixed.en.02": 1,
+        "mixed.ja.03": 2,
+        "mixed.en.03": 1,
+        "mixed.ja.04": 2,
+        "mixed.en.04": 1,
+        "mixed.ja.05": 2,
+        "mixed.en.05": 1,
+        "mixed.ja.06": 2,
+        "mixed.en.06": 1,
+        "mixed.ja.07": 1,
+        "mixed.en.07": 2,
+        "mixed.ja.08": 2,
+        "mixed.en.08": 1,
+        "mixed.ja.09": 2,
+        "mixed.en.09": 1,
+        "mixed.ja.10": 2,
+        "mixed.en.10": 1
+      },
+      "errors": {},
+      "changes": [
+        {
+          "case": "default.ja.03",
+          "before": 2,
+          "after": 3
+        },
+        {
+          "case": "default.ja.04",
+          "before": 4,
+          "after": 3
+        },
+        {
+          "case": "default.ja.07",
+          "before": 0,
+          "after": 1
+        },
+        {
+          "case": "default.ja.15",
+          "before": 1,
+          "after": 3
+        },
+        {
+          "case": "default.en.09",
+          "before": 0,
+          "after": 1
+        },
+        {
+          "case": "default.en.10",
+          "before": 0,
+          "after": 1
+        },
+        {
+          "case": "mixed.ja.01",
+          "before": 2,
+          "after": 4
+        },
+        {
+          "case": "mixed.en.01",
+          "before": 1,
+          "after": 3
+        },
+        {
+          "case": "mixed.ja.02",
+          "before": 6,
+          "after": 2
+        },
+        {
+          "case": "mixed.en.02",
+          "before": 4,
+          "after": 1
+        },
+        {
+          "case": "mixed.ja.06",
+          "before": 4,
+          "after": 2
+        },
+        {
+          "case": "mixed.en.06",
+          "before": 3,
+          "after": 1
+        },
+        {
+          "case": "mixed.ja.09",
+          "before": 4,
+          "after": 2
+        },
+        {
+          "case": "mixed.en.09",
+          "before": 5,
+          "after": 1
+        }
+      ],
+      "measured": 90,
+      "hits_at_5": {
+        "ja": 39,
+        "en": 40
+      },
+      "python_first": 40,
+      "mixed_both": 10,
+      "p95_ms": 4.013,
+      "elapsed_ms": 175.236
+    },
+    "p95_ms": [
+      4.013,
+      3.565,
+      3.705,
+      3.577,
+      3.46
+    ],
+    "rss_kib": [
+      86412,
+      87000,
+      86764,
+      87108,
+      86632
+    ],
+    "diagnostics": {
+      "default.ja.07": {
+        "query": "Rust 公式サイト 日本語",
+        "target": "rust-lang.org/ja/",
+        "stored": 9,
+        "lexical_count": 19,
+        "lexical_rank": 2,
+        "lexical_first": "https://rust-lang.org/ja/learn",
+        "api_at_5": 1
+      },
+      "default.ja.09": {
+        "query": "Rust の特徴と用途",
+        "target": "rust-lang.org/ja/",
+        "stored": 9,
+        "lexical_count": 27,
+        "lexical_rank": 0,
+        "lexical_first": null,
+        "api_at_5": 0
+      },
+      "default.en.09": {
+        "query": "getting started with Rust programming",
+        "target": "doc.rust-lang.org/book/",
+        "stored": 111,
+        "lexical_count": 27,
+        "lexical_rank": 2,
+        "lexical_first": "https://doc.rust-lang.org/book/ch01-00-getting-started.html",
+        "api_at_5": 1
+      },
+      "default.en.10": {
+        "query": "Rust book understanding ownership",
+        "target": "doc.rust-lang.org/book/",
+        "stored": 111,
+        "lexical_count": 47,
+        "lexical_rank": 1,
+        "lexical_first": "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
+        "api_at_5": 1
+      },
+      "chapter.en.doc.rust-lang.org": {
+        "query": "Rust What is Ownership",
+        "target": "doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+        "stored": 1,
+        "lexical_count": 47,
+        "lexical_rank": 2,
+        "lexical_first": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+        "api_at_5": 2
+      },
+      "chapter.ja.doc.rust-jp.rs": {
+        "query": "Rust 所有権とは",
+        "target": "doc.rust-jp.rs/book-ja/ch04-01-what-is-ownership.html",
+        "stored": 1,
+        "lexical_count": 42,
+        "lexical_rank": 1,
+        "lexical_first": "https://doc.rust-jp.rs/book-ja/ch04-01-what-is-ownership.html",
+        "api_at_5": 2
+      },
+      "chapter.en.developer.mozilla.org": {
+        "query": "Using the Fetch API",
+        "target": "developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch",
+        "stored": 1,
+        "lexical_count": 3121,
+        "lexical_rank": 1,
+        "lexical_first": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch",
+        "api_at_5": 1
+      },
+      "chapter.ja.developer.mozilla.org": {
+        "query": "フェッチ API の使用",
+        "target": "developer.mozilla.org/ja/docs/Web/API/Fetch_API/Using_Fetch",
+        "stored": 1,
+        "lexical_count": 3955,
+        "lexical_rank": 1,
+        "lexical_first": "https://developer.mozilla.org/ja/docs/Web/API/Fetch_API/Using_Fetch",
+        "api_at_5": 1
+      }
+    },
+    "smoke": {
+      "success": 4,
+      "requested": 4
+    }
+  }
+}
