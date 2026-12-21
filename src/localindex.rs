@@ -870,7 +870,9 @@ impl LocalIndex {
             BooleanQuery::union_with_minimum_required_clauses(terms, needed),
         )];
         let searcher = self.reader.searcher();
-        let identifiers = if self.uses_v4_tokenizers() && !options.loose && words.len() >= 3 {
+        let strict = self.uses_v4_tokenizers() && !options.loose;
+        let question = strict && words.len() >= 3;
+        let identifiers = if question {
             self.named_references(&searcher, trimmed, &words, &mut required)?
         } else {
             HashSet::new()
@@ -957,12 +959,19 @@ impl LocalIndex {
         } else {
             None
         };
-        let references = self.uses_v4_tokenizers()
-            && !options.loose
-            && range.start < RERANK_WINDOW
-            && (!identifiers.is_empty() || (trimmed.is_ascii() && is_plain_query(trimmed)));
+        // Long questions can check a short lead in addition to the heading.
+        // Keep the larger window for a named reference or graph reranking.
+        let use_lead = question && identifiers.is_empty();
+        let candidates = if use_lead && graph.is_none() {
+            64
+        } else {
+            RERANK_WINDOW
+        };
+        let references = strict
+            && range.start < candidates
+            && (question || (trimmed.is_ascii() && is_plain_query(trimmed)));
         let (offset, count) = if graph.is_some() || references {
-            (0, range.end.max(RERANK_WINDOW))
+            (0, range.end.max(candidates))
         } else {
             (range.start, limit)
         };
@@ -981,9 +990,12 @@ impl LocalIndex {
             hits.push(self.hit(&document, score));
         }
         if graph.is_some() || references {
-            let end = hits.len().min(RERANK_WINDOW);
+            let end = hits.len().min(candidates);
             if references {
-                rank_references(&mut hits[..end], &words, &identifiers);
+                if use_lead {
+                    boost_visible_terms(&mut hits[..end], &words);
+                }
+                rank_references(&mut hits[..end], &words, &identifiers, trimmed);
             }
             if let Some(graph) = &graph {
                 graph.rerank(&mut hits[..end], &words);
@@ -1026,6 +1038,7 @@ impl LocalIndex {
             {
                 continue;
             }
+            let label = name;
             let name = name.to_ascii_lowercase();
             let parts: Vec<_> = name.split(['-', '_', '.']).collect();
             if parts.len() > remaining || !parts.iter().all(|part| words.iter().any(|w| w == part))
@@ -1064,7 +1077,7 @@ impl LocalIndex {
                     .map_err(|e| format!("search: {e}"))?
                     <= RERANK_WINDOW as u64
             {
-                identifiers.insert(name);
+                identifiers.insert(label.to_owned());
             }
         }
         Ok(identifiers)
@@ -1243,6 +1256,49 @@ fn recency_boost(
     }
 }
 
+fn visible_match(text: &str, term: &str) -> bool {
+    if !term.is_ascii() {
+        return text.contains(term);
+    }
+    let bytes = text.as_bytes();
+    text.match_indices(term).any(|(start, _)| {
+        (start == 0 || !bytes[start - 1].is_ascii_alphanumeric())
+            && !bytes
+                .get(start + term.len())
+                .is_some_and(u8::is_ascii_alphanumeric)
+    })
+}
+
+fn boost_visible_terms(hits: &mut [Hit], words: &[String]) {
+    let mut terms = Vec::new();
+    for word in words {
+        if tokenizer::has_bigrams(word) {
+            terms.extend(query::bigrams(word));
+        } else if word.len() > 1 && !word.bytes().all(|b| b.is_ascii_digit()) {
+            terms.push(word.clone());
+        }
+        if terms.len() >= query::MAX_QUERY_TERMS {
+            terms.truncate(query::MAX_QUERY_TERMS);
+            break;
+        }
+    }
+    if terms.is_empty() {
+        return;
+    }
+    terms.sort_unstable();
+    terms.dedup();
+    for hit in hits {
+        let title = crate::content::utf8_prefix(&hit.title, SNIPPET_CHARS);
+        let snippet = crate::content::utf8_prefix(&hit.snippet, SNIPPET_CHARS);
+        let visible = format!("{title} {snippet}").to_lowercase();
+        let matched = terms
+            .iter()
+            .filter(|term| visible_match(&visible, term))
+            .count();
+        hit.score *= 1.0 + matched as f32 / terms.len() as f32;
+    }
+}
+
 // A hit can also enter through the ordinary word query. Require the
 // qualifier again before granting the exact-reference bonus.
 fn matches_reference(
@@ -1261,7 +1317,11 @@ fn matches_reference(
     }
     if names.contains(stem) {
         if stem.bytes().any(|c| !c.is_ascii_digit()) {
-            return true;
+            // Title and path must identify the same symbol. A type and its
+            // factory may differ only in their initial capitalization.
+            return title
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+                .any(|token| token == stem);
         }
         let path = url_words(path);
         return words
@@ -1282,11 +1342,11 @@ fn matches_reference(
 /// A standalone heading and matching file name identify the documented item
 /// more precisely than an incidental occurrence in a short member title.
 /// Plain phrases need all their words. Explicit symbols need a whole title token.
-fn rank_references(hits: &mut [Hit], words: &[String], identifiers: &HashSet<String>) {
+fn rank_references(hits: &mut [Hit], words: &[String], identifiers: &HashSet<String>, query: &str) {
     let identifier = &words[0];
     for hit in hits.iter_mut() {
-        let heading = hit
-            .title
+        let title = crate::content::utf8_prefix(&hit.title, SNIPPET_CHARS);
+        let heading = title
             .split(['—', '–', '-', '|'])
             .next()
             .unwrap_or("")
@@ -1300,11 +1360,21 @@ fn rank_references(hits: &mut [Hit], words: &[String], identifiers: &HashSet<Str
         let Some(stem) = Path::new(path).file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let stem = stem.to_ascii_lowercase();
-        if matches_reference(&hit.title, path, &stem, identifiers, words) {
+        if matches_reference(title, path, stem, identifiers, words) {
             hit.score *= TITLE_BOOST * PHRASE_BOOST;
-        } else if heading.eq_ignore_ascii_case(identifier) && stem == *identifier {
-            let title = hit.title.to_ascii_lowercase();
+        } else if let Some((code, _)) = title.strip_prefix('`').and_then(|s| s.split_once('`'))
+            && stem.bytes().any(|c| c.is_ascii_alphabetic())
+            && code
+                .trim_matches(['<', '>', '(', ')'])
+                .eq_ignore_ascii_case(stem)
+            && query
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+                .any(|word| word.trim_matches('.').eq_ignore_ascii_case(stem))
+        {
+            hit.score *= TITLE_BOOST;
+        } else if heading.eq_ignore_ascii_case(identifier) && stem.eq_ignore_ascii_case(identifier)
+        {
+            let title = title.to_ascii_lowercase();
             let tokens: HashSet<_> = title.split(|c: char| !c.is_ascii_alphanumeric()).collect();
             if words.iter().all(|term| tokens.contains(term.as_str())) {
                 hit.score *= TITLE_BOOST;
@@ -1796,6 +1866,42 @@ mod tests {
     }
 
     #[test]
+    fn a_named_method_outranks_mentions_in_a_mixed_question() {
+        let reference = "https://guide.example/ja/Archive/writeEntry";
+        let pages = [
+            page(
+                reference,
+                "Archive: writeEntry() メソッド",
+                "項目を書き込みます。",
+            ),
+            page(
+                "https://guide.example/ja/Archive/options",
+                "Archive options",
+                "writeEntry の options で指定できる設定。",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("writeEntry の options と設定", &pages).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
+    fn a_named_type_beats_a_method_with_different_case() {
+        let reference = "https://manual.example/CacheEntry";
+        let pages = [
+            page(
+                "https://manual.example/Reply/cacheEntry",
+                "Reply: cacheEntry() method",
+                "The reply provides cacheEntry retrieval options.",
+            ),
+            page(reference, "CacheEntry", "Retrieval depends on options."),
+        ];
+        let hits = LocalIndex::rank_snapshot("CacheEntry retrieval options", &pages).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
     fn both_reference_editions_survive_a_large_list_of_members() {
         let (_dir, index) = temp_index();
         for i in 0..64 {
@@ -1848,7 +1954,7 @@ mod tests {
             hit("buffer — A reusable type", "https://manual.example/member"),
             hit("buffered --- 別の型", url),
         ];
-        rank_references(&mut hits, &words, &HashSet::new());
+        rank_references(&mut hits, &words, &HashSet::new(), "buffer");
         assert_eq!(hits[0].score, hits[1].score);
         assert!(hits[1].score > hits[2].score);
         assert_eq!(hits[2].score, hits[3].score);
@@ -1914,6 +2020,49 @@ mod tests {
         index.commit().unwrap();
         let hits = index.search("dict get method", 5).unwrap();
         assert_eq!(hits[0].url, "https://b.example/phrase");
+    }
+
+    #[test]
+    fn the_lead_of_an_answer_can_outweigh_a_generic_heading() {
+        let reference = "https://manual.example/key";
+        let pages = [
+            page(
+                "https://manual.example/drive",
+                "Network drives",
+                "A network drive requires a password to access disk space.",
+            ),
+            page(
+                reference,
+                "Remote sync",
+                "Sync the network drive with your password.",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("How to sync a network drive with a password", &pages)
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
+    fn a_code_heading_beats_a_partial_name_in_another_heading() {
+        let reference = "https://manual.example/badge";
+        let pages = [
+            page(
+                "https://manual.example/status-badge",
+                "`<status-badge>` element",
+                "Use this element to show a status badge.",
+            ),
+            page(
+                reference,
+                "`<badge>` element",
+                "Use this element to show a badge with a status.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("How do I use the badge element to show status?", &pages)
+                .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, reference);
     }
 
     #[test]
