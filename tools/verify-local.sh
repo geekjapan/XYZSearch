@@ -14,6 +14,7 @@ fi
 if [[ "${FIREFOX_TEST:-0}" == 1 ]]; then
   (cd tools/page-renderer && npm test)
   cargo test --locked --test source_resolution rendered_noindex_is_not_cached -- --ignored
+  cargo test --locked --lib mcp::recent::policy_tests::access::rendered_routes_share_a_session -- --ignored --exact --nocapture
   cargo test --locked --test rendered_pages --test scrape_api -- --ignored --test-threads=1
   cargo test --locked --test access_pages -- --ignored --exact visibility_uses_computed_styles_without_rewriting_a_rendered_snapshot
 fi
