@@ -46,6 +46,23 @@ def public_document(markup):
     return root
 
 
+def restrict_products(row):
+    # Work on an isolated fragment so a nested card can still be a row itself.
+    if key := identity(row):
+        for child in list(row.iterdescendants()):
+            if identity(child) not in (0, key):
+                child.drop_tree()
+    return row
+
+
+def public_fragment(element):
+    fragment = str(element.html_content)
+    if not identity(element.attrib):
+        return fragment
+    node = html.fromstring(fragment, parser=html.HTMLParser(no_network=True))
+    return html.tostring(restrict_products(node), encoding="unicode")
+
+
 def compile_selector(syntax, expression, *, field=False):
     if not isinstance(expression, str) or not 1 <= len(expression.encode()) <= 512:
         raise ValueError
@@ -107,11 +124,7 @@ def extract(markup, syntax, selector, fields, validator, *, attributes, generate
     rows, learned = [], []
     adaptive = capture or model is not None
     for position, (original, prior, match) in enumerate(match_rows(document, matches, model or []), 1):
-        row = deepcopy(original)
-        if row is not None and adaptive and (key := identity(row)):
-            for child in list(row.iterdescendants()):
-                if identity(child) not in (0, key):
-                    child.drop_tree()
+        row = restrict_products(deepcopy(original)) if original is not None else None
         values, selectors, decisions, patterns = {}, {}, {}, []
         for i, (name, select) in enumerate(compiled.items()):
             saved = Shape(*prior["fields"][i]) if prior and prior["fields"][i] else None

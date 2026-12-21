@@ -82,7 +82,7 @@ def extract(html, syntax, selector, fields, schema, generate=False, attributes=N
         parser = strategy({"baseSelector": element.tag if syntax == "css" else ".",
                            "fields": specs,
                            "baseFields": [{"name": "", "type": "text"}]})
-        item = parser.extract("", str(element.html_content))[0]
+        item = parser.extract("", row_selectors.public_fragment(element))[0]
         values = {name: item.get(name) for name in fields}
         remaining -= len(json.dumps(values, ensure_ascii=False).encode())
         if remaining < 0:
