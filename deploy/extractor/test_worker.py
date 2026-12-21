@@ -58,6 +58,17 @@ class Extraction(unittest.TestCase):
         self.assertEqual(result["rows"][0]["values"], {"city": None})
         self.assertEqual(result["rows"][1]["values"], {"city": "東京"})
 
+    def test_plain_xpath_cannot_read_private_values_through_predicates(self):
+        args = dict(html="""<li><input value='private'><span data-token='secret'>Shown</span>
+                            <b data-field='price'>20</b></li>""",
+                    syntax="xpath", selector="//li", schema={})
+        result = self.extract(**args, fields={
+            "private": ".//span[../input[@value='private']]",
+            "token": ".//span[@data-token='secret']",
+            "price": ".//b[@data-field='price']",
+        })
+        self.assertEqual(result["rows"][0]["values"], {"private":None,"token":None,"price":"20"})
+
     def test_generated_paths_round_trip_in_the_same_row(self):
         html = """<ul><li><a href="/first">Tea</a><b>¥10</b><b>¥12</b></li>
                      <li><a href="/second">Coffee</a><b>¥22</b><b>¥23</b></li></ul>"""
