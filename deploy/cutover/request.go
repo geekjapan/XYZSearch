@@ -210,6 +210,9 @@ const (
 	rejectBody
 )
 
+// Only an unpinned request may go to the old server, even during an outage.
+func (p bodyPolicy) canFallback() bool { return p == allowLegacy }
+
 func (f fields) policy() bodyPolicy {
 	policy := allowLegacy
 	for key, value := range f {
@@ -270,12 +273,12 @@ func (p *proxy) stateless(r *http.Request, route string) decision {
 		return block(http.StatusUnprocessableEntity)
 	}
 	if reason := p.fallbackReason(r, route, f, len(body)); reason != "" {
-		if policy == requireXYZ {
+		if !policy.canFallback() {
 			return block(http.StatusUnprocessableEntity)
 		}
 		return decision{legacy, 0, reason}
 	}
-	if policy == allowLegacy && !p.ready(r.Context()) {
+	if policy.canFallback() && !p.ready(r.Context()) {
 		return decision{legacy, 0, reasonNotReady}
 	}
 	return decision{translated, 0, reasonTranslated}

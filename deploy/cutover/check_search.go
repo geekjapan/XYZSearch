@@ -6,6 +6,8 @@ import (
 	"unicode/utf8"
 )
 
+const compatible = "compatible"
+
 // Keep every value from a fixed vocabulary. No client strings belong in output.
 type searchReport struct {
 	Result string      `json:"result"`
@@ -31,9 +33,9 @@ func checkSearch(in io.Reader) searchReport {
 	}
 	reason, scope := f.validate("search")
 	if reason == "" {
-		return searchReport{"compatible", reasonTranslated, "search"}
+		return searchReport{compatible, reasonTranslated, "search"}
 	}
-	if policy == requireXYZ {
+	if !policy.canFallback() {
 		return searchReport{"blocked", reason, scope}
 	}
 	return searchReport{"legacy", reason, scope}

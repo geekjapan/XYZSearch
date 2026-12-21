@@ -113,7 +113,7 @@ func main() {
 				os.Exit(1)
 			}
 			report := checkSearch(os.Stdin)
-			if json.NewEncoder(os.Stdout).Encode(report) != nil || report.Result != "compatible" {
+			if json.NewEncoder(os.Stdout).Encode(report) != nil || report.Result != compatible {
 				os.Exit(1)
 			}
 			return
