@@ -156,7 +156,8 @@ def check():
     request("search", dict(defaults, sources=["web", "news"], scrapeOptions={}), status=422)
     for key in ("ignoreInvalidURLs", "asyncScraping", "highlights", "domainTools", "enrichment"):
         for value in (True, None, 0, "false"):
-            request("search", dict(query, **{key: value}), status=422)
+            error = request("search", dict(query, **{key: value}), status=422)["error"]
+            assert key in error and "scrape option" not in error.lower(), error
     for value in ("full", "Compact", None, False, {"compact": None}):
         request("search", dict(query, toolDetail=value), status=422)
     request("search", dict(query, alexandria=False), status=422)
@@ -196,7 +197,8 @@ def check():
     request("map", [public, 5, "", "include", False, False, "local", False, True, None, None],
             token="reader", status=422)
     for value in (True, None, 0, "false"):
-        request("map", dict(url=public, ignoreQueryParameters=value), token="reader", status=422)
+        error = request("map", dict(url=public, ignoreQueryParameters=value), token="reader", status=422)["error"]
+        assert "ignoreQueryParameters" in error and "scrape option" not in error.lower(), error
     duplicate = br'{"url":"https://example.org","ignoreQueryParameters":true,"ignoreQuery\u0050arameters":false}'
     assert request("map", duplicate, token="reader", status=422)["error"]
     request("crawl", dict(url=private), status=422)
