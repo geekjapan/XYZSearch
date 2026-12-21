@@ -55,6 +55,7 @@ fn snapshot(state: &AppState) -> Value {
         "now": now,
         "history": searcher.metrics.history.as_ref().and_then(|history| history.snapshot()),
         "indexes": indexes,
+        "crawl": crate::mcp::jobs::themes::dashboard::summary(now),
         "gateway": gateway::summary(now)
     })
 }

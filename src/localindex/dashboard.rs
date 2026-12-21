@@ -9,6 +9,7 @@ pub(crate) struct Inventory {
     documents: u64,
     languages: BTreeMap<&'static str, u64>,
     updated_at: Option<u64>,
+    due: Option<usize>,
     pub(crate) generation: Option<String>,
 }
 
@@ -24,11 +25,26 @@ fn language(raw: &[u8]) -> &'static str {
         .map_or("unknown", |known| known.id)
 }
 
+pub(crate) fn due(path: &Path, now: u64) -> Option<usize> {
+    use crate::crawler::metadata::{URL_META_FILE, UrlMetaStore};
+    if !path.join(URL_META_FILE).is_file() {
+        return None;
+    }
+    let store = UrlMetaStore::load(path).ok()?;
+    Some(
+        store
+            .entries()
+            .filter(|entry| entry.next_recrawl_at <= now)
+            .count(),
+    )
+}
+
 impl LocalIndex {
     pub(crate) fn dashboard(&self) -> Option<Inventory> {
         let searcher = self.reader.searcher();
         let mut result = Inventory {
             documents: searcher.num_docs(),
+            due: due(&self.path, crate::localindex::schedule::unix_now()),
             generation: self.generation.clone(),
             ..Default::default()
         };

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
 mod access;
+pub(crate) mod dashboard;
 mod generation;
 use crate::web::{AppState, crawl_api::CrawledPage};
 use axum::{
