@@ -2921,6 +2921,40 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
+    async fn local_diversity_keeps_both_editions_of_a_single_host() {
+        let (_directory, searcher) = with_local_index(Vec::new());
+        let index = searcher.local_index.get().unwrap();
+        for i in 0..12 {
+            index
+                .add(&crate::localindex::Page {
+                    url: &format!("https://manual.example/ja/shuttle/{i}"),
+                    title: &format!("Shuttle {i}"),
+                    body: "Shuttle",
+                    lang: "ja",
+                    snippet: "",
+                })
+                .unwrap();
+        }
+        let english = "https://manual.example/en/guide";
+        index
+            .add(&crate::localindex::Page {
+                url: english,
+                title: "User guide",
+                body: "A shuttle is used in weaving.",
+                lang: "en",
+                snippet: "",
+            })
+            .unwrap();
+        index.commit().unwrap();
+        let mut request = SearchRequest::new(query("shuttle", &searcher.registry));
+        request.mode = Some(SearchMode::LocalOnly);
+        request.max_results = Some(10);
+        let results = searcher.search(request).await.results;
+        assert!(results.iter().any(|hit| hit.url == english));
+        assert!(results.iter().any(|hit| hit.url.contains("/ja/")));
+    }
+
+    #[tokio::test]
     async fn local_only_diversifies_hosts_without_losing_later_matches() {
         let remote = FakeEngine::build("remote", &["general"], 1, false);
         let (_directory, searcher) = with_local_index(vec![remote.clone()]);
