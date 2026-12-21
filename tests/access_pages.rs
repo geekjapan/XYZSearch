@@ -84,6 +84,9 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route("/article", get(move || async move { html(ARTICLE) }))
         .route("/visibility", get(|| async { Html(VISIBILITY) }))
+        .route("/visibility-updated", get(|| async { Html(
+            VISIBILITY.replace("maskedexample", "maskedrevision")
+        ) }))
         .route("/layout", get(|| async { Html(
             r#"<style>.secret{display:none}.review{display:block!important}.away{position:absolute;left:-3500px}</style>
             <main><p class="secret">maskedexample css</p>
@@ -629,6 +632,18 @@ async fn visibility_keeps_the_served_body_separate_from_all_readable_outputs() {
     assert!(page["records"].to_string().contains("borrow"));
     assert!(!page.to_string().contains("maskedexample"));
     assert_eq!(page["visibility"], "html_only");
+    let (status, revised) = get_json(
+        &app,
+        &format!("/scrape?url={base}/visibility-updated&include_fingerprint=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+    assert!(revised.get("raw").is_none());
+    assert!(!revised.to_string().contains("maskedrevision"));
+    assert_ne!(page["digest"], revised["digest"]);
+    assert!(page["fingerprint"].is_string());
+    assert_eq!(page["fingerprint"], revised["fingerprint"]);
 }
 
 #[tokio::test]

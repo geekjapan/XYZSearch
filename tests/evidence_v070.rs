@@ -868,6 +868,10 @@ fn visibility_normalization_does_not_equate_different_symbols_or_joined_words() 
             VerificationStatus::ExactMatch | VerificationStatus::NormalizedMatch
         ));
     }
+    let joined = verify_quote("Rust ownership", "資料 Rust ow\u{200c}ner\u{200d}ship.");
+    assert_eq!(joined.status, VerificationStatus::NormalizedMatch);
+    assert_eq!(joined.matched_char_start, Some(3));
+    assert_eq!(joined.matched_char_end, Some(19));
     let check = verify_quote("Rust ownership", "資料 Rust owner\u{200b}ship.");
     assert_eq!(check.status, VerificationStatus::NormalizedMatch);
     assert_eq!(check.matched_char_start, Some(3));
