@@ -73,8 +73,8 @@ def parse(line, now):
     return stamp, backend, op, int(status), int(ms), reason or "unknown"
 
 
-def report(lines, checks=None):
-    now = int(time.time())
+def report(lines, checks=None, *, now=None):
+    now = int(time.time()) if now is None else now
     checks = checks if isinstance(checks, dict) else {}
     counts, old_by_cause = Counter(), Counter()
     first = last = None
@@ -118,6 +118,10 @@ def report(lines, checks=None):
 
     blockers = []
     elapsed = last - first if first is not None else 0
+    if last is None or now - last > DAY:
+        blockers.append('stale_report')
+    if first is None or checks.get('first_utc') != utc(first) or checks.get('last_utc') != utc(last):
+        blockers.append('different_observation_window')
     if elapsed < 7 * DAY:
         blockers.append('under_seven_days')
     cycle = checks.get('longest_cycle_seconds')
