@@ -91,7 +91,8 @@ fn build_gateway(path: &Path) {
         ("standby", "primary_unreachable", 0),
         ("none", "blocked", 0),
     ] {
-        let line = json!({"MESSAGE":format!("backend={backend} route=search status=200 ms=1 reason={reason}"),
+        let status = if backend == "none" { 403 } else { 200 };
+        let line = json!({"MESSAGE":format!("backend={backend} route=search status={status} ms=1 reason={reason}"),
             "__REALTIME_TIMESTAMP":((now-ago)*1000000).to_string(), "extra":"private-gateway"});
         writeln!(input, "{line}").unwrap();
     }
