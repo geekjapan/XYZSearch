@@ -53,7 +53,8 @@ def extract(html, syntax, selector, fields, schema, generate=False, attributes=N
         return row_selectors.extract(html, syntax, selector, fields, validator,
                                      attributes=attributes or {}, generate=generate,
                                      capture=capture, model=model)
-    document = Selector(html)
+    # A predicate can probe attributes even when the field only returns text.
+    document = Selector(root=row_selectors.public_document(html))
     if syntax == "css":
         elements = document.css(selector)
         strategy = JsonCssExtractionStrategy

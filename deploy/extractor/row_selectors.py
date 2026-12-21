@@ -10,7 +10,9 @@ from lxml.cssselect import CSSSelector
 from row_recovery import identity, match_rows, recover, shape, tag, value_kind
 
 PUBLIC = {"href", "src", "alt", "title", "lang", "datetime", "itemprop", "data-sku", "data-product-id"}
-STRUCTURAL = {"id", "class", "role"}
+# These support ordinary selectors, never attribute extraction or retention.
+STRUCTURAL = {"id", "class", "role", "aria-label", "itemtype", "itemscope", "rel", "scope",
+              "data-field", "data-type", "data-testid", "data-id", "data-role", "data-test"}
 PRIVATE = {"script", "style", "noscript", "template", "input", "textarea", "select", "option",
            "iframe", "object", "embed", "meta", "link", "base", "head"}
 HIDDEN = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
@@ -97,7 +99,7 @@ def extract(markup, syntax, selector, fields, validator, *, attributes, generate
         raise ValueError
     if any(not 1 <= len(name.encode()) <= 64 for name in fields):
         raise ValueError
-    if capture and model is not None or model is not None and not 1 <= len(model) <= 50:
+    if model is not None and (capture or not 1 <= len(model) <= 50):
         raise ValueError
     document = public_document(markup)
     matches = elements(compile_selector(syntax, selector), document)
