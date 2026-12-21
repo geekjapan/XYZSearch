@@ -947,18 +947,13 @@ impl LocalIndex {
         } else {
             None
         };
-        // Resolve a named reference before a per-host cap can drop an edition.
-        // As with link signals, page boundaries must not change the ranked set.
-        const REFERENCES: usize = 20;
         let references = self.uses_v4_tokenizers()
             && !options.loose
-            && (graph.is_some() || range.start < REFERENCES)
+            && range.start < CANDIDATES
             && trimmed.is_ascii()
             && is_plain_query(trimmed);
-        let (offset, count) = if graph.is_some() {
+        let (offset, count) = if graph.is_some() || references {
             (0, range.end.max(CANDIDATES))
-        } else if references {
-            (0, range.end.max(REFERENCES))
         } else {
             (range.start, limit)
         };
@@ -976,15 +971,14 @@ impl LocalIndex {
                 .map_err(|error| format!("doc: {error}"))?;
             hits.push(self.hit(&document, score));
         }
-        if references {
-            let end = hits.len().min(REFERENCES);
-            rank_references(&mut hits[..end], &words);
-        }
-        if let Some(graph) = &graph {
-            let end = hits.len().min(CANDIDATES);
-            graph.rerank(&mut hits[..end], &words);
-        }
         if graph.is_some() || references {
+            let end = hits.len().min(CANDIDATES);
+            if references {
+                rank_references(&mut hits[..end], &words);
+            }
+            if let Some(graph) = &graph {
+                graph.rerank(&mut hits[..end], &words);
+            }
             hits.truncate(range.end);
             hits.drain(..range.start.min(hits.len()));
         }
