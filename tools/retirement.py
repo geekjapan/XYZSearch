@@ -26,7 +26,7 @@ rollout_stage unknown_field unsupported_value unsupported_locale source_combinat
 LINE = re.compile(
     r'(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d )?'
     r'backend=(firecrawl|xyzsearch|standby|none) route=([a-z0-9_]+) '
-    r'status=([1-5][0-9]{2}) ms=(\d{1,10}) reason=([a-z_]+)', re.ASCII)
+    r'status=([1-5][0-9]{2}) ms=(\d{1,10})(?: reason=([a-z_]+))?', re.ASCII)
 CONFIRM = ('cycle_observed', 'coverage_verified', 'clients_verified', 'authority_verified',
            'required_scenarios_passed', 'external_fallback_verified', 'local_standby_verified',
            'results_collected')
@@ -39,6 +39,8 @@ def utc(second):
 
 
 def cause(reason):
+    if reason == "unknown":
+        return "unknown"
     if reason == 'not_ready':
         return 'outage'
     if reason in ('unverified_identity', 'rollout_stage'):
@@ -60,7 +62,7 @@ def parse(line, now):
     if not match:
         raise ValueError
     backend, op, status, ms, reason = match.groups()
-    if op not in OPERATIONS or reason not in REASONS:
+    if op not in OPERATIONS or (reason is not None and reason not in REASONS):
         raise ValueError
     raw = record['__REALTIME_TIMESTAMP']
     if not isinstance(raw, str) or not re.fullmatch(r'[0-9]{15,17}', raw):
@@ -68,7 +70,7 @@ def parse(line, now):
     stamp = int(raw) // 1000000
     if not 946684800 <= stamp <= now:
         raise ValueError
-    return stamp, backend, op, int(status), int(ms), reason
+    return stamp, backend, op, int(status), int(ms), reason or "unknown"
 
 
 def report(lines, checks=None):
@@ -103,6 +105,8 @@ def report(lines, checks=None):
         first = min(first, stamp) if first is not None else stamp
         last = max(last, stamp) if last is not None else stamp
         counts['requests'] += 1
+        if reason == 'unknown':
+            counts['missing_reason'] += 1
         if op == 'other':
             counts['unknown_operation'] += 1
         if backend == 'firecrawl':
@@ -121,7 +125,7 @@ def report(lines, checks=None):
         blockers.append('longest_cycle_seconds')
     if not dates or len(dates) != max(dates) - min(dates) + 1:
         blockers.append('missing_days')
-    if counts['bad'] or counts['unknown_operation']:
+    if counts['bad'] or counts['unknown_operation'] or counts['missing_reason']:
         blockers.append('unclassified')
     if old_by_cause or counts['blocked']:
         blockers.append('legacy_dependency_or_cycle')
@@ -133,7 +137,8 @@ def report(lines, checks=None):
     return dict(eligible=not blockers, blockers=blockers, requests=counts['requests'],
                 first_utc=utc(first) if first else None, last_utc=utc(last) if last else None,
                 elapsed_seconds=elapsed, unclassified=counts['bad'],
-                unknown_operation=counts['unknown_operation'], standby=counts['standby'],
+                unknown_operation=counts['unknown_operation'], missing_reason=counts['missing_reason'],
+                standby=counts['standby'],
                 old_dispatches=sum(old_by_cause.values()), old_by_cause=dict(old_by_cause),
                 blocked_handoffs=counts['blocked'], buckets=[buckets[k] for k in sorted(buckets)])
 
