@@ -169,12 +169,27 @@ test('scoped role references bind to the observed control, owner and document', 
         document.title = el.value;
         document.querySelector('#toggle').setAttribute('aria-label', 'Edit ' + el.value);
         document.querySelector('#branch').textContent = '入力した内容 ' + el.value;
+        el.value = '';
       };
     });
     const update = await request('interact', { id: page.id, accessibility: display, actions: [
       { type: 'write', target: { role: 'textbox', name: 'Search' }, text: 'echo-canary' },
     ] });
     assert.doesNotMatch(JSON.stringify(update), /canary/);
+    await pages.at(-1).locator('#query').evaluate(el => {
+      el.value = 'prior-canary';
+      const prior = el.value;
+      el.oninput = () => {
+        document.title = prior;
+        document.querySelector('#toggle').setAttribute('aria-label', 'Edit ' + prior);
+        document.querySelector('#branch').textContent = prior + ' ' + el.value;
+        el.value = '';
+      };
+    });
+    const next = await request('interact', { id: page.id, accessibility: { ...display, diff: true }, actions: [
+      { type: 'write', selector: '#query', text: 'second-canary' },
+    ] });
+    assert.doesNotMatch(JSON.stringify(next), /canary/);
     assert.doesNotMatch(JSON.stringify(await request('interact', { id: page.id })), /canary/);
     await request('close', { id: page.id });
   });
