@@ -106,12 +106,28 @@ pub(super) struct RankingSignals<'a> {
     recent: bool,
     focus: Vec<&'a str>,
     hints: RankingHints,
+    local_language: Option<&'a str>,
 }
 
 impl<'a> RankingSignals<'a> {
-    pub(super) fn new(understanding: Option<&'a QueryUnderstanding>) -> Self {
+    pub(super) fn new(
+        understanding: Option<&'a QueryUnderstanding>,
+        text: &str,
+        requested: Option<&'a str>,
+    ) -> Self {
+        let local_language = match requested {
+            Some("all") => None,
+            None | Some("auto") => {
+                let identifier = text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                (!identifier).then(|| query_language(text))
+            }
+            Some(tag) => tag.split('-').next(),
+        };
         let Some(query) = understanding else {
-            return Self::default();
+            return Self {
+                local_language,
+                ..Self::default()
+            };
         };
         let mut focus = query.important_terms(0.7);
         focus.extend(query.entities.iter().map(String::as_str));
@@ -121,6 +137,7 @@ impl<'a> RankingSignals<'a> {
             recent: query.freshness == Freshness::Recent,
             focus,
             hints: query.ranking_hints(),
+            local_language,
         }
     }
 }
@@ -346,7 +363,13 @@ pub(super) fn score_candidate(
     if authority_weight > 0.0 {
         score.authority = authority_weight * (authority(query, &result.url) - 0.5);
     }
-    let adjustment = page_language_adjustment(query, &result.url);
+    let adjustment = if result.engines == ["local_index"] {
+        signals
+            .local_language
+            .map_or(0.0, |wanted| page_language_score(wanted, &result.url))
+    } else {
+        page_language_adjustment(query, &result.url)
+    };
     let language = wikipedia_language_penalty(query, &result.url)
         + if adjustment > 0.0 {
             adjustment * rel
@@ -658,10 +681,13 @@ pub fn page_language(url: &str) -> Option<&'static str> {
 /// query's language is lifted a little, one in a third language pushed down.
 /// English pages are neutral (the usual fallback for documentation).
 pub(crate) fn page_language_adjustment(query: &str, url: &str) -> f64 {
+    page_language_score(query_language(query), url)
+}
+
+fn page_language_score(wanted: &str, url: &str) -> f64 {
     let Some(language) = page_language(url) else {
         return 0.0;
     };
-    let wanted = query_language(query);
     if language == wanted {
         if wanted == "en" { 0.0 } else { 0.3 }
     } else if language == "en" {
@@ -970,7 +996,7 @@ mod tests {
         };
         let text = r#"latest "rust release""#;
         let understanding = QueryUnderstanding::analyze(text);
-        let signals = RankingSignals::new(Some(&understanding));
+        let signals = RankingSignals::new(Some(&understanding), text, None);
         let score = |title: &str, signals: &RankingSignals| {
             let mut hit = SearchResult::new("https://a.test", title);
             hit.published_date = Some("2026-05-01".into());
@@ -1460,7 +1486,7 @@ mod tests {
     #[test]
     fn alias_credit_is_capped_per_concept_and_obeys_snippet_limit() {
         let query = QueryUnderstanding::analyze("ai");
-        let signals = RankingSignals::new(Some(&query));
+        let signals = RankingSignals::new(Some(&query), &query.normalized, None);
         let score = |title, body| text_match(title, body, &[], &signals);
         assert_eq!(score("Email", "html"), 0.0);
         assert_eq!(score("人工知能", ""), score("人工知能 인공지능", ""));

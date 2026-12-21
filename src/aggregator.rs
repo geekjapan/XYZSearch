@@ -672,6 +672,7 @@ impl Searcher {
         });
         container.set_domain_filter(&request.include_domains, &request.exclude_domains);
         container.set_explain(request.explain);
+        container.set_local_language(request.query.languages.first().map(String::as_str));
         container
     }
 

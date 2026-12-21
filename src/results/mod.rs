@@ -310,6 +310,7 @@ pub struct ResultContainer {
     source_ranks: Vec<Vec<SourceRank>>,
     dedup: DedupPolicy,
     explain: bool,
+    local_language: Option<String>,
     include_domains: Vec<String>,
     exclude_domains: Vec<String>,
     pub infoboxes: Vec<Infobox>,
@@ -554,6 +555,10 @@ impl ResultContainer {
         self.explain = explain;
     }
 
+    pub(crate) fn set_local_language(&mut self, language: Option<&str>) {
+        self.local_language = language.map(str::to_owned);
+    }
+
     /// Score and freeze the container (upstream close).
     ///
     /// This keeps the historical signature: the consensus and title/snippet
@@ -618,7 +623,8 @@ impl ResultContainer {
         self.infoboxes
             .sort_by_key(|infobox| infobox.img_src.is_none());
 
-        let signals = rank::RankingSignals::new(understanding);
+        let signals =
+            rank::RankingSignals::new(understanding, query_text, self.local_language.as_deref());
         let now = chrono::Utc::now();
         for (result, ranks) in self.main.iter_mut().zip(&self.source_ranks) {
             let mut weight = 1.0;
