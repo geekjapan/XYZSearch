@@ -124,7 +124,7 @@ fn response(uri: Uri) -> Response {
             ("x-robots-tag","max-snippet: 4")
         ],format!(r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:at="http://purl.org/atompub/tombstones/1.0">
             <entry xml:lang="ja"><id>urn:item:4</id><title>Rust 学習</title><link href="/shared"/>
-               <summary>先頭四字hidden-canary</summary><published>{today}</published></entry>
+               <summary>先頭四字hidden-canary</summary><published>{today}T09:00:00+09:00</published></entry>
             <at:deleted-entry ref="urn:item:5" when="{yesterday}T12:00:00Z"/>
             <entry xml:lang="en"><id>urn:item:5</id><title>Rust guide</title><link href="/shared"/>
                <published>{today}</published><updated>{today}T00:00:00Z</updated></entry>
@@ -490,6 +490,11 @@ async fn a_republished_translation_is_distinct_while_search_and_tracking_copies_
     assert_eq!(editions.len(), 2);
     let ja = editions.iter().find(|r| r["title"] == "Rust 学習").unwrap();
     assert_eq!(ja["snippet"], "先頭四字");
+    assert_eq!(
+        ja["feed_sources"][0]["published"],
+        format!("{}T00:00:00Z", ja["date"].as_str().unwrap())
+    );
+    assert_eq!(out["comparison"]["feed"]["feeds"][0]["deleted"], 0);
     let en = editions
         .iter()
         .find(|r| r["title"] == "Rust guide")
