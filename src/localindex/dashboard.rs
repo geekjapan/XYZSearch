@@ -42,9 +42,10 @@ pub(crate) fn due(path: &Path, now: u64) -> Option<usize> {
 impl LocalIndex {
     pub(crate) fn dashboard(&self) -> Option<Inventory> {
         let searcher = self.reader.searcher();
+        let now = crate::localindex::schedule::unix_now();
         let mut result = Inventory {
             documents: searcher.num_docs(),
-            due: due(&self.path, crate::localindex::schedule::unix_now()),
+            due: due(&self.path, now),
             generation: self.generation.clone(),
             ..Default::default()
         };
@@ -94,7 +95,7 @@ impl LocalIndex {
         if missing != 0 {
             *result.languages.entry("unknown").or_default() += missing;
         }
-        result.updated_at = (known_times && latest != 0).then_some(latest);
+        result.updated_at = (known_times && (1..=now).contains(&latest)).then_some(latest);
         Some(result)
     }
 }

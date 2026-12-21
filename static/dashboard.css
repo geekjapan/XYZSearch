@@ -132,3 +132,7 @@ code{font-size:12px;display:block;white-space:normal;overflow-wrap:anywhere}
   .day-value small{display:inline;margin-left:8px}
   .day-value{flex-wrap:wrap;gap:6px}
 }
+@media(max-width:360px){
+  .tile{padding:0 8px}
+  .tile h3{font-size:12px}
+}
