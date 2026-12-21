@@ -600,7 +600,7 @@ async fn a_throttled_site_slows_the_rest_of_the_crawl() {
     assert_eq!(status, StatusCode::OK, "{json}");
     let slow = page_at(&json, "/slow");
     assert_eq!(slow["status"], "error", "{json}");
-    assert_eq!(slow["error_kind"], "upstream", "{json}");
+    assert_eq!(slow["error_kind"], "rate_limited", "{json}");
     let deeper = page_at(&json, "/c2");
     assert_eq!(deeper["status"], "ok", "{json}");
     assert!(

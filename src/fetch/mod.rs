@@ -4,6 +4,7 @@
 //! [`deepseek`] is an optional external backend selected by `[fetch]`, so
 //! provider-specific code stays out of the MCP and search layers.
 
+mod access;
 pub mod cache;
 pub mod deepseek;
 mod direct;
@@ -11,6 +12,8 @@ mod language;
 pub mod pdf;
 mod render;
 
+pub use access::AccessIssue;
+pub(crate) use access::check_html;
 pub use cache::{PageCache, ServedPage, ServedPageBody};
 #[cfg(test)]
 pub(crate) use direct::test_public_client;
@@ -107,7 +110,7 @@ mod tests {
         );
         assert_eq!(
             classify_fetch_error("the page answered 403 Forbidden"),
-            "fetch_failed"
+            "access_denied"
         );
         assert_eq!(
             classify_fetch_error("the page took too long to load"),

@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-use super::AcceptLanguage;
 use super::cache::{CacheMetadata, CachePolicy, PageCache, ServedPage, ServedPageBody};
 use super::render::{InitialResponse, RenderInput};
+use super::{AcceptLanguage, AccessIssue};
 use crate::network::{CappedReadError, read_capped_body};
 
 /// Decoded body bytes read from one page at most.
@@ -78,7 +78,9 @@ fn sniff_meta_charset(body: &[u8]) -> Option<&'static encoding_rs::Encoding> {
 /// one of `too_large`, `robots_blocked`, `render_failed`, `extract_failed`,
 /// `fetch_failed` or `unknown`.
 pub fn classify_fetch_error(error: &str) -> &'static str {
-    if error.contains("decoded body limit") || error.contains("body limit") {
+    if let Some(issue) = AccessIssue::from_message(error) {
+        issue.kind()
+    } else if error.contains("decoded body limit") || error.contains("body limit") {
         "too_large"
     } else if error.contains("robots.txt") {
         "robots_blocked"
@@ -682,6 +684,7 @@ enum Validity {
 
 #[derive(Debug)]
 pub(crate) enum FetchError {
+    Access(AccessIssue),
     Upstream {
         status: reqwest::StatusCode,
         retry_hint: String,
@@ -704,12 +707,26 @@ impl From<&str> for FetchError {
 impl From<FetchError> for String {
     fn from(error: FetchError) -> Self {
         match error {
+            FetchError::Access(issue) => issue.to_string(),
             FetchError::Upstream { status, retry_hint } => {
-                format!("the page answered {status}{retry_hint}")
+                let answer = format!("the page answered {status}{retry_hint}");
+                if let Some(issue) = AccessIssue::for_status(status.as_u16()) {
+                    format!("{answer}. {issue}")
+                } else {
+                    answer
+                }
             }
             FetchError::Other(message) => message,
         }
     }
+}
+
+/// Keep the key locked until we know the rendered document is usable.
+struct PendingPage {
+    key: String,
+    page: ServedPage,
+    metadata: CacheMetadata,
+    _guard: super::cache::FetchGuard,
 }
 
 /// One answered page request, straight from its origin or the page cache.
@@ -717,6 +734,7 @@ struct Fetched {
     body: PageBody,
     http: Option<HttpMetadata>,
     initial_response: Option<InitialResponse>,
+    pending: Option<Box<PendingPage>>,
     /// A checked HTML HEAD response has no static body to fall back to.
     probe: bool,
     hops: u16,
@@ -1414,7 +1432,13 @@ impl PageReader {
             )
             .await
             {
-                Ok(rendered) => *content = rendered,
+                Ok(rendered) => {
+                    *content = super::check_html(url, rendered).await?;
+                    if let Some(pending) = fetched.pending.take() {
+                        fetched.generation =
+                            self.store_page(&pending.key, pending.page, pending.metadata);
+                    }
+                }
                 Err(error)
                     if self.renderer_fallback == crate::settings::PageRendererFallback::Static =>
                 {
@@ -1611,6 +1635,7 @@ impl PageReader {
                 body: page_body_from_served(&page, &metadata),
                 http: metadata.http,
                 initial_response: None,
+                pending: None,
                 probe: false,
                 hops: 0,
                 chain: Vec::new(),
@@ -1693,16 +1718,30 @@ impl PageReader {
             if !policy.prohibited {
                 let page = served_page_from_body(&fetched.body, fetched.fetched_at.clone())
                     .expect("body is cacheable");
-                fetched.generation = self.store_page(
-                    &key,
-                    page,
-                    CacheMetadata {
-                        http: fetched.http.clone(),
-                        policy,
-                        body_bytes,
-                        generation: Arc::new(()),
-                    },
-                );
+                let metadata = CacheMetadata {
+                    http: fetched.http.clone(),
+                    policy,
+                    body_bytes,
+                    generation: Arc::new(()),
+                };
+                if !self.renderer_command.is_empty()
+                    && matches!(
+                        fetched.body,
+                        PageBody::Text {
+                            html_media_type: Some(_),
+                            ..
+                        }
+                    )
+                {
+                    fetched.pending = Some(Box::new(PendingPage {
+                        key,
+                        page,
+                        metadata,
+                        _guard,
+                    }));
+                } else {
+                    fetched.generation = self.store_page(&key, page, metadata);
+                }
             }
         }
         Ok(fetched)
@@ -1766,7 +1805,7 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
-    ) -> Result<Opened, String> {
+    ) -> Result<Opened, FetchError> {
         let FetchValidators {
             conditional,
             cache_key,
@@ -1825,6 +1864,9 @@ impl PageReader {
             })?;
             let received_at = Instant::now();
             let status = received.status();
+            if AccessIssue::challenged(received.headers()) {
+                return Err(FetchError::Access(AccessIssue::Challenge));
+            }
             let policy = cache_policy(received.headers());
             let hop_expiry = self.expiry(received_at, policy.and_then(|policy| policy.max_age));
             let expires_at = earliest_expiry.map_or(hop_expiry, |at| at.min(hop_expiry));
@@ -2033,6 +2075,7 @@ impl PageReader {
             body,
             http: Some(http),
             initial_response: None,
+            pending: None,
             probe,
             hops: redirects,
             chain,
@@ -2135,7 +2178,10 @@ impl PageReader {
         } else if is_pdf {
             Err("the response is not a PDF document".into())
         } else if is_text {
-            let content = decode_text(&body, &content_type);
+            let mut content = decode_text(&body, &content_type);
+            if !probe && (html_media_type.is_some() || media_type == "text/plain") {
+                content = super::check_html(response.url(), content).await?;
+            }
             let initial_response = if automatic_get && unchanged_url {
                 InitialResponse::from_get(&response, &body, &content)
             } else {

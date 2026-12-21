@@ -139,7 +139,9 @@ pub fn error_kind(message: &str) -> &'static str {
     // Match only the phrases this pipeline writes itself — a wrapped
     // transport error can quote the request URL, and a path segment like
     // `robots.txt` or `redirect` must not be read as a block or a hop.
-    if message.contains("robots.txt asks") {
+    if let Some(issue) = crate::fetch::AccessIssue::from_message(message) {
+        issue.kind()
+    } else if message.contains("robots.txt asks") {
         "robots"
     } else if message.contains("non-public address") || message.contains("only public") {
         "ssrf"

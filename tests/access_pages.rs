@@ -16,7 +16,15 @@ use rustxng::{
     web::{AppState, router},
 };
 use serde_json::{Value, json};
-use std::{path::Path, process::Command, time::Duration};
+use std::{
+    path::Path,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use tower::ServiceExt;
 
 const ARTICLE: &str = r#"
@@ -28,11 +36,23 @@ const CHECK: &str =
 const LOGIN: &str =
     r#"<main>ログインしてください。blockedexample<form><input type="password"></form></main>"#;
 
-async fn fixture(index: &Path) -> (Router, String) {
+async fn fixture(index: &Path, js: bool) -> (Router, String, Arc<AtomicUsize>) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&hits);
+    let html = move |body: &'static str| {
+        Html(if js {
+            format!(
+                "<body>Loading<script>document.body.innerHTML={}</script>",
+                json!(body)
+            )
+        } else {
+            body.to_owned()
+        })
+    };
     let site = Router::new()
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
-        .route("/article", get(|| async { Html(ARTICLE) }))
-        .route("/check", get(|| async { Html(CHECK) }))
+        .route("/article", get(move || async move { html(ARTICLE) }))
+        .route("/check", get(move || async move { html(CHECK) }))
         .route(
             "/header",
             get(|| async {
@@ -42,9 +62,17 @@ async fn fixture(index: &Path) -> (Router, String) {
                 )
             }),
         )
-        .route("/members", get(|| async { Html(LOGIN) }))
+        .route("/members", get(move || async move { html(LOGIN) }))
         .route("/denied", get(|| async { StatusCode::FORBIDDEN }))
-        .route("/busy", get(|| async { StatusCode::TOO_MANY_REQUESTS }));
+        .route("/busy", get(|| async { StatusCode::TOO_MANY_REQUESTS }))
+        .layer(axum::middleware::from_fn(
+            move |request: Request<Body>, next: axum::middleware::Next| {
+                if request.uri().path() != "/robots.txt" {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                async move { next.run(request).await }
+            },
+        ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
@@ -62,9 +90,22 @@ async fn fixture(index: &Path) -> (Router, String) {
         &[("example.com".into(), address)],
     )
     .unwrap();
+    if js {
+        searcher.page_reader = searcher.page_reader.with_renderer(
+            vec![
+                "node".into(),
+                format!(
+                    "{}/tools/page-renderer/render.cjs",
+                    env!("CARGO_MANIFEST_DIR")
+                ),
+            ],
+            rustxng::settings::PageRendererFallback::None,
+        );
+    }
     (
         router(AppState::new(searcher)),
         format!("http://example.com:{}", address.port()),
+        hits,
     )
 }
 
@@ -107,6 +148,16 @@ async fn crawl(app: &Router, url: &str) -> (Value, Value) {
 
 #[test]
 fn scrape_and_crawl_only_accept_the_article() {
+    run_access_test(false);
+}
+
+#[test]
+#[ignore = "requires tools/page-renderer's Firefox installation"]
+fn js_scrape_and_crawl_only_accept_the_article() {
+    run_access_test(true);
+}
+
+fn run_access_test(js: bool) {
     // Tool permissions and job paths are process-wide.
     let root = tempfile::tempdir().unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
@@ -114,7 +165,7 @@ fn scrape_and_crawl_only_accept_the_article() {
         .env("XYZ_ALLOW_INDEX", "1")
         .env("XYZ_TOOLS", "full")
         .env("XYZ_JOB_DIR", root.path())
-        .env("XYZ_TEST_ACCESS", "1")
+        .env("XYZ_TEST_ACCESS", if js { "js" } else { "static" })
         .args(["--ignored", "--exact", "access_worker", "--nocapture"])
         .output()
         .unwrap();
@@ -131,7 +182,8 @@ fn scrape_and_crawl_only_accept_the_article() {
 async fn access_worker() {
     assert!(std::env::var_os("XYZ_TEST_ACCESS").is_some());
     let index = std::path::PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap()).join("index");
-    let (app, base) = fixture(&index).await;
+    let (app, base, hits) =
+        fixture(&index, std::env::var("XYZ_TEST_ACCESS").unwrap() == "js").await;
     let mut outcomes = vec![];
     for path in ["article", "check", "header", "members", "denied", "busy"] {
         let url = format!("{base}/{path}");
@@ -170,4 +222,50 @@ async fn access_worker() {
         leaked.len()
     );
     assert!(leaked.is_empty());
+    assert_eq!(hits.load(Ordering::Relaxed), 12);
+}
+
+#[tokio::test]
+#[ignore = "local release benchmark, see docs/access-pages.md"]
+async fn measure_access_scrapes() {
+    let root = tempfile::tempdir().unwrap();
+    let js = std::env::var_os("XYZ_TEST_JS").is_some();
+    let (app, base, hits) = fixture(root.path(), js).await;
+    let n = if js { 20 } else { 200 };
+    for path in ["article", "check"] {
+        let mut times = vec![];
+        let mut statuses = std::collections::BTreeMap::new();
+        let before = hits.load(Ordering::Relaxed);
+        for _ in 0..=n {
+            let args = json!({"url":format!("{base}/{path}"), "formats":["markdown"]});
+            let started = Instant::now();
+            let (status, page) = post(&app, "/v2/scrape", args).await;
+            times.push(started.elapsed().as_micros());
+            match (path, status.as_u16()) {
+                ("article", 200) => assert!(
+                    page["data"]["markdown"]
+                        .as_str()
+                        .unwrap()
+                        .contains("captchaexample")
+                ),
+                ("check", 200) => assert!(
+                    page["data"]["markdown"]
+                        .as_str()
+                        .unwrap()
+                        .contains("blockedexample")
+                ),
+                ("check", 422) => assert!(page["error"].as_str().unwrap().contains("challenge")),
+                _ => panic!("{path}: {status} {page}"),
+            }
+            *statuses.entry(status.as_u16()).or_insert(0) += 1;
+        }
+        times.remove(0);
+        times.sort_unstable();
+        let requests = hits.load(Ordering::Relaxed) - before;
+        println!(
+            "js={js} path={path} samples={n} p95_us={} requests_with_warmup={requests} statuses={statuses:?}",
+            times[n * 95 / 100 - 1]
+        );
+        assert_eq!(requests, n + 1);
+    }
 }

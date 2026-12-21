@@ -633,7 +633,12 @@ impl ScrapeResult {
     fn failed(url: &str, error: impl Into<FetchError>, started: Instant) -> Self {
         let error = error.into();
         let (kind, status) = match &error {
-            FetchError::Upstream { status, .. } => ("upstream", Some(*status)),
+            FetchError::Access(issue) => (issue.kind(), None),
+            FetchError::Upstream { status, .. } => (
+                crate::fetch::AccessIssue::for_status(status.as_u16())
+                    .map_or("upstream", |issue| issue.kind()),
+                Some(*status),
+            ),
             FetchError::Other(message) => (crate::crawl::error_kind(message), None),
         };
         log_scrape_failure(kind, status);

@@ -617,12 +617,13 @@ impl McpServer {
             // MCP errors are strings only — carry the classification the
             // HTTP envelope exposes so the caller can still branch on it.
             let kind = result.error_kind.unwrap_or("fetch");
-            return Err(format!(
-                "{} [{kind}]",
-                result
-                    .error
-                    .unwrap_or_else(|| "the page could not be scraped".into())
-            ));
+            let message = result
+                .error
+                .unwrap_or_else(|| "the page could not be scraped".into());
+            if crate::fetch::AccessIssue::from_message(&message).is_some() {
+                return Err(message);
+            }
+            return Err(format!("{message} [{kind}]"));
         }
         Self::scrape_output(result, budget, chunking).await
     }
