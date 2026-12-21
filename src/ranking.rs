@@ -233,6 +233,7 @@ mod tests {
     use crate::localindex::{LocalIndex, Page};
     fn page(url: &str) -> CrawledPage {
         CrawledPage {
+            body_source: None,
             visibility: None,
             url: url.into(),
             depth: 0,

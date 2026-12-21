@@ -200,6 +200,8 @@ pub(super) struct RenderInput {
     pub(super) content_type: &'static str,
     pub(super) html: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) needs_render: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) initial_response: Option<InitialResponse>,
     pub(super) max_bytes: usize,
 }
@@ -639,6 +641,7 @@ mod tests {
                 url: "https://example.org/".into(),
                 content_type: "text/html",
                 html: Some("<script></script>".into()),
+                needs_render: None,
                 initial_response: Some(InitialResponse { hsts: None }),
                 max_bytes: 1024,
             };

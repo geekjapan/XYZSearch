@@ -491,7 +491,7 @@ impl McpServer {
             x_robots_tag: page.header_directives().label(),
             http: page.http,
             body: page.html,
-            layout: page.layout,
+            selection: crate::content::Selection::browser(page.layout),
             last_modified: None,
             etag: None,
             link_header: None,

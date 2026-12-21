@@ -29,6 +29,8 @@ struct Resolution {
     discovery_url: Option<String>,
     source_url: Option<String>,
     source_kind: Option<SourceKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body_source: Option<crate::content::BodySource>,
     checked_at: String,
     retrieved_at: Option<String>,
     restrictions: Option<String>,
@@ -101,12 +103,13 @@ impl Resolution {
             }
             ServedBody::Markup {
                 body,
-                layout,
+                selection,
                 http,
                 x_robots_tag,
                 ..
             } => {
                 self.restrictions = x_robots_tag.clone();
+                self.body_source = selection.source;
                 let base = self
                     .source_url
                     .as_deref()
@@ -135,14 +138,11 @@ impl Resolution {
                 } else if matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "") {
                     self.source_kind = Some(SourceKind::Page);
                     let (text, rules, mut links) = off_thread(move || {
-                        let html = crate::content::parse_snapshot(&body, layout.as_ref())?.0;
-                        let rules = page_directives(&html, x_robots_tag.as_deref());
-                        let links = crate::content::source_links(&html, base.as_str(), rules);
-                        Ok((
-                            crate::content::main_text_limited(&html, limit),
-                            rules,
-                            links,
-                        ))
+                        let page = selection.parse(&body)?;
+                        let html = &page.html;
+                        let rules = page_directives(html, x_robots_tag.as_deref());
+                        let links = crate::content::source_links(html, base.as_str(), rules);
+                        Ok((page.text(limit), rules, links))
                     })
                     .await?;
                     self.restrictions = rules.label();
@@ -156,10 +156,13 @@ impl Resolution {
                         self.body(text, limit, self.truncated);
                     }
                 } else {
-                    self.source_kind = Some(match mime.as_str() {
-                        "text/markdown" | "text/x-markdown" => SourceKind::Markdown,
-                        _ => SourceKind::Distribution,
-                    });
+                    self.source_kind = Some(
+                        if self.body_source == Some(crate::content::BodySource::Markdown) {
+                            SourceKind::Markdown
+                        } else {
+                            SourceKind::Distribution
+                        },
+                    );
                     let document = off_thread(move || {
                         Ok(crate::content::render_document(&mime, &body, limit))
                     })

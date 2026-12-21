@@ -90,7 +90,8 @@ def render(page, env, metadata=None):
     if mode == "off":
         return html
     auto_snapshot = html is not None and mode == "auto"
-    if auto_snapshot:
+    # Older callers do not send Rust's decision about readable content.
+    if auto_snapshot and not page.get("needs_render"):
         if not re.search(r"<script\b", html, re.I):
             return html
         visible = re.sub(r"<(head|script|style|noscript)\b[^>]*>.*?</\1\s*>", "", html, flags=re.I | re.S)

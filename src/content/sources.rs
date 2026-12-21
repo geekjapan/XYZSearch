@@ -66,6 +66,8 @@ pub(crate) fn feed_kind(body: &str, mime: &str) -> Option<SourceKind> {
 /// Describe the actual bytes, not the format promised by a referring URL.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
 pub struct ReadProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_source: Option<super::BodySource>,
     pub source_url: String,
     pub source_kind: SourceKind,
     pub scope: SourceScope,
@@ -81,6 +83,7 @@ impl ReadProvenance {
     ) -> Option<Self> {
         let feed = feed_kind(body, mime);
         Some(Self {
+            body_source: None,
             source_url: source_url(url.as_str())?.into(),
             source_kind: feed.unwrap_or(match mime {
                 "text/markdown" | "text/x-markdown" => SourceKind::Markdown,

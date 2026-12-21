@@ -503,6 +503,8 @@ fn chunks_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 /// `status` and `error`, never a half-filled record.
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct ScrapeResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_source: Option<crate::content::BodySource>,
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http: Option<crate::fetch::HttpMetadata>,
@@ -818,7 +820,7 @@ pub(crate) async fn scrape_markup(
     let crate::fetch::ServedBody::Markup {
         http,
         body,
-        layout,
+        selection,
         x_robots_tag,
         last_modified,
         etag,
@@ -843,39 +845,41 @@ pub(crate) async fn scrape_markup(
     // extraction it runs off the async workers, which matters when a batch
     // scrapes several pages at once.
     crate::content::run_parser(move || {
-        let (document, visibility) = crate::content::parse_snapshot(&body, layout.as_ref())?;
+        let page = selection.parse(&body)?;
+        let document = &page.html;
         // Metadata and links resolve against the URL the page was served
         // from — or the `<base href>` it declares — so a redirect cannot
         // mislabel canonicals or relative hrefs.
-        let base = crate::content::document_base(&document, &owned_url);
-        let directives = crate::crawl::page_directives(&document, x_robots_tag.as_deref());
-        let alternatives = crate::content::source_links(&document, &owned_url, directives);
+        let base = crate::content::document_base(document, &owned_url);
+        let directives = crate::crawl::page_directives(document, x_robots_tag.as_deref());
+        let alternatives = crate::content::source_links(document, &owned_url, directives);
         let refresh = if directives.nofollow {
             None
         } else {
-            crate::content::meta_refresh_target(&document, base.as_ref())
+            crate::content::meta_refresh_target(document, base.as_ref())
         };
         let mut result = ScrapeResult {
             url: owned_url,
-            visibility: Some(visibility),
+            visibility: page.visibility,
+            body_source: selection.source,
             status: "ok",
             http,
-            title: crate::content::page_title(&document),
-            description: crate::content::meta_description(&document),
-            canonical: crate::content::canonical_url(&document, base.as_ref()),
-            image: crate::content::lead_image(&document, base.as_ref()),
-            language: crate::content::page_language(&document),
+            title: crate::content::page_title(document),
+            description: crate::content::meta_description(document),
+            canonical: crate::content::canonical_url(document, base.as_ref()),
+            image: crate::content::lead_image(document, base.as_ref()),
+            language: crate::content::page_language(document),
             last_modified,
             etag,
             digest: Some(digest),
-            author: crate::content::page_author(&document),
-            published: crate::content::page_published(&document),
-            modified: crate::content::page_modified(&document),
+            author: crate::content::page_author(document),
+            published: crate::content::page_published(document),
+            modified: crate::content::page_modified(document),
             feeds: crate::content::feed_links(&alternatives),
             alternatives,
             robots: directives.label(),
             alternates: {
-                let alternates = crate::content::language_alternates(&document, base.as_ref());
+                let alternates = crate::content::language_alternates(document, base.as_ref());
                 (!alternates.is_empty()).then_some(alternates)
             },
             next,
@@ -886,12 +890,11 @@ pub(crate) async fn scrape_markup(
         // across `max_chars` choices and two pages cannot collide by sharing
         // a prefix; the markdown field is then capped separately.
         if options.include_fingerprint {
-            let full = crate::content::main_text_limited(&document, usize::MAX);
+            let full = page.text(usize::MAX);
             result.fingerprint = Some(format!("{:016x}", crate::crawl::content_fingerprint(&full)));
         }
         if options.wants(Format::Markdown) || options.wants(Format::Chunks) {
-            let (capped, truncated) =
-                crate::content::main_markdown_limited(&document, base.as_ref(), options.max_chars);
+            let (capped, truncated) = page.markdown(base.as_ref(), options.max_chars);
             result.truncated |= truncated;
             if options.wants(Format::Chunks) {
                 result.chunks = Some(options.chunking.split(&capped));
@@ -908,7 +911,7 @@ pub(crate) async fn scrape_markup(
                         base.as_ref()
                             .map(|base| {
                                 crate::crawl::page_links_limited(
-                                    &document,
+                                    document,
                                     base,
                                     crate::crawl::MAX_PAGE_LINKS,
                                 )
@@ -917,9 +920,9 @@ pub(crate) async fn scrape_markup(
                     );
                 }
                 Format::Records => {
-                    result.records = Some(crate::extract::records_from_document(
+                    result.records = Some(crate::extract::records_from_page(
                         &result.url,
-                        &document,
+                        &page,
                         MAX_RECORDS,
                     ));
                 }

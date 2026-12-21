@@ -151,12 +151,18 @@ fn schema_fallback(document: &Html, facts: &mut Vec<Fact>) {
         let Ok(root) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
+        if crate::content::selection::restricted(&root) {
+            continue;
+        }
         let body = root.get("@graph").unwrap_or(&root);
         let nodes = body
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_else(|| std::slice::from_ref(body));
         for node in nodes.iter().take(32) {
+            if crate::content::selection::restricted(node) {
+                continue;
+            }
             if facts.len() >= max {
                 return;
             }
