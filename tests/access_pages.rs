@@ -12,7 +12,7 @@ use rustxng::{
     aggregator::Searcher,
     fetch::{PageCache, PageReader},
     localindex::LocalIndex,
-    settings::Settings,
+    settings::{AgentAccess, Settings},
     web::{AppState, router},
 };
 use serde_json::{Value, json};
@@ -172,6 +172,13 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
     settings.search.embedding_url.clear();
     settings.server.secret_key = "test".into();
     settings.mcp.auth_token = "test".into();
+    settings.mcp.agents.push(AgentAccess {
+        name: "reader".into(),
+        token: "reader".into(),
+        tools: vec!["scrape_page".into()],
+        fetch: true,
+        ..Default::default()
+    });
     let mut searcher = Searcher::new(settings).unwrap();
     searcher.page_reader = PageReader::new(
         &searcher.settings.outgoing,
@@ -199,21 +206,30 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
 }
 
 async fn post(app: &Router, path: &str, args: Value) -> (StatusCode, Value) {
+    post_as(app, "test", path, args).await
+}
+
+async fn post_as(app: &Router, token: &str, path: &str, args: Value) -> (StatusCode, Value) {
     let request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(args.to_string()))
         .unwrap();
-    request_json(app, request).await
+    request_json(app, token, request).await
 }
 
 async fn get_json(app: &Router, path: &str) -> (StatusCode, Value) {
-    request_json(app, Request::get(path).body(Body::empty()).unwrap()).await
+    request_json(app, "test", Request::get(path).body(Body::empty()).unwrap()).await
 }
 
-async fn request_json(app: &Router, mut request: Request<Body>) -> (StatusCode, Value) {
-    request
-        .headers_mut()
-        .insert(header::AUTHORIZATION, "Bearer test".parse().unwrap());
+async fn request_json(
+    app: &Router,
+    token: &str,
+    mut request: Request<Body>,
+) -> (StatusCode, Value) {
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let body = response.into_body().collect().await.unwrap().to_bytes();
@@ -511,7 +527,8 @@ async fn access_worker() {
     let reopened = fixture(&index, false).await;
     let url = format!("{}/article", reopened.base);
     for route in ["/v1/scrape", "/v2/scrape"] {
-        let (status, page) = post(&reopened.app, route, json!({"url": url, "waitFor": 0})).await;
+        let args = json!({"url": url, "waitFor": 0});
+        let (status, page) = post_as(&reopened.app, "reader", route, args).await;
         assert_eq!(status, StatusCode::OK, "{route}: {page}");
         assert!(
             page["data"]["markdown"]
@@ -521,6 +538,17 @@ async fn access_worker() {
         );
         let (status, error) = post(&reopened.app, route, json!({"url": url, "waitFor": 1})).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {error}");
+
+        let before = reopened.hits.load(Ordering::Relaxed);
+        let args = json!({"url": url, "formats": ["markdown", "screenshot"]});
+        let (status, error) = post_as(&reopened.app, "reader", route, args).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {error}");
+        assert_eq!(error["success"], false);
+        assert_eq!(
+            reopened.hits.load(Ordering::Relaxed) - before,
+            0,
+            "{route} fetched the article despite a denied screenshot"
+        );
     }
 
     for (query, count) in [
