@@ -174,6 +174,7 @@ class ScrapeResult:
     fingerprint: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     truncated_by_budget: bool = False
+    visibility: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -233,6 +234,7 @@ class CrawledPage:
     fingerprint: str | None = None
     elapsed_ms: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    visibility: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
