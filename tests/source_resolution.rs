@@ -22,6 +22,25 @@ use std::{
 };
 use tower::ServiceExt;
 
+const SOURCES: &str = r#"<head>
+    <base href="/records/">
+    <link rel="alternate" type="text/markdown; charset=UTF-8" href="/copy">
+    <link rel="alternate" type="application/rss+xml" href="/feed">
+    <link rel="alternate" type="application/atom+xml" href="/atom">
+    <link rel="alternate" type="application/pdf" href="paper.pdf">
+    <link rel="alternate" type="text/markdown" href="/copy#fragment">
+    <link rel="alternate nofollow" type="application/pdf" href="/excluded">
+    <link rel="alternate" type="application/pdf" href="http://127.0.0.1/invalid">
+    <link rel="alternate" type="application/pdf" href="https://other.example/foo?token=secret">
+    <link rel="alternate" type="application/pdf" href="https://user:password@other.example/foo">
+    </head><article>Publisher</article>"#;
+const RSS: &str = r#"<rss><channel><item><title>Overview</title>
+    <link>/post</link><description>summaryonly</description>
+    </item></channel></rss>"#;
+const ATOM: &str = r#"<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
+    <entry><title>Overview</title><link rel="self" href="/atom"/>
+    <link href="/post"/><summary>summaryonly</summary></entry></feed>"#;
+
 struct Site {
     app: Router,
     base: String,
@@ -49,6 +68,10 @@ async fn fixture(root: &Path) -> Site {
         .route("/copy", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")], "# authorizedcopy") }))
         .route("/bounce", get(|| async { Redirect::temporary("/check") }))
         .route("/published", get(|| async { Redirect::temporary("/copy") }))
+        .route("/sources", get(|| async { Html(SOURCES) }))
+        .route("/feed", get(|| async { Redirect::temporary("/rss") }))
+        .route("/rss", get(|| async { ([(header::CONTENT_TYPE, "application/rss+xml")], RSS) }))
+        .route("/atom", get(|| async { ([(header::CONTENT_TYPE, "application/xml")], ATOM) }))
         .layer(axum::middleware::from_fn(
             move |request: Request<Body>, next: axum::middleware::Next| {
                 if request.uri().path() != "/robots.txt" {
@@ -272,4 +295,68 @@ async fn resolution_worker() {
         index.document_count()
     );
     assert_eq!(hits, ["/published", "/copy"]);
+    check_advertised_sources(&site).await;
+}
+
+async fn check_advertised_sources(site: &Site) {
+    let base = &site.base;
+    let source = format!("{base}/sources");
+    for (tool, args) in [
+        ("map_site", json!({"url":source,"sitemap":"skip"})),
+        ("resolve_source", json!({"input":source})),
+    ] {
+        site.hits.lock().unwrap().clear();
+        let output = site.tool("direct", tool, args).await;
+        let doc = if tool == "map_site" {
+            &output["data"][0]
+        } else {
+            &output
+        };
+        let alternatives = &doc["alternatives"];
+        assert_eq!(alternatives.as_array().unwrap_or(&vec![]).len(), 4, "{doc}");
+        for (i, (path, kind)) in [
+            ("/copy", "markdown"),
+            ("/feed", "rss"),
+            ("/atom", "atom"),
+            ("/records/paper.pdf", "distribution"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(alternatives[i]["kind"], *kind);
+            assert_eq!(alternatives[i]["url"], format!("{base}{path}"));
+        }
+        assert!(!doc.to_string().contains("secret"));
+        assert_eq!(*site.hits.lock().unwrap(), ["/sources"]);
+    }
+    for (path, kind, hits) in [
+        ("feed", "rss", vec!["/feed", "/rss"]),
+        ("atom", "atom", vec!["/atom"]),
+    ] {
+        let input = format!("{base}/{path}");
+        for (tool, args) in [
+            (
+                "resolve_source",
+                json!({"input":source, "alternative_url":input}),
+            ),
+            ("get_feed", json!({"url":input})),
+        ] {
+            site.hits.lock().unwrap().clear();
+            let feed = site.tool("direct", tool, args).await;
+            assert_eq!(feed["scope"], "metadata", "{feed}");
+            assert_eq!(feed["source_url"], format!("{base}/{kind}"));
+            assert_eq!(feed["source_kind"], kind);
+            assert!(feed["retrieved_at"].is_string());
+            assert!(!feed.to_string().contains("summaryonly"));
+            assert!(feed["text"].is_null());
+            let rows = if tool == "get_feed" {
+                &feed["data"]
+            } else {
+                &feed["entries"]
+            };
+            assert_eq!(rows[0]["title"], "Overview");
+            assert_eq!(rows[0]["url"], format!("{base}/post"));
+            assert_eq!(*site.hits.lock().unwrap(), hits);
+        }
+    }
 }
