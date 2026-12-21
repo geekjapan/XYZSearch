@@ -1,5 +1,8 @@
 //! Instance wide counters, ported from `searx/metrics/`.
 
+pub(crate) mod history;
+
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -9,6 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug)]
 pub struct Metrics {
     started: Instant,
+    pub(crate) history: Option<Arc<history::History>>,
     pub searches: AtomicU64,
     pub engine_requests: AtomicU64,
     pub engine_errors: AtomicU64,
@@ -46,6 +50,7 @@ impl Metrics {
     pub fn new() -> Self {
         Self {
             started: Instant::now(),
+            history: None,
             searches: AtomicU64::new(0),
             engine_requests: AtomicU64::new(0),
             engine_errors: AtomicU64::new(0),
@@ -59,6 +64,21 @@ impl Metrics {
             search_duration_micros: AtomicU64::new(0),
             search_duration_count: AtomicU64::new(0),
             search_duration_buckets: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+
+    pub(crate) fn for_server(settings: &crate::settings::Settings) -> Self {
+        let enabled = settings.general.enable_metrics && !settings.mcp.auth_token.trim().is_empty();
+        Self {
+            history: enabled.then(|| Arc::new(history::History::new())),
+            ..Self::new()
+        }
+    }
+
+    pub(crate) fn for_agent(&self) -> Self {
+        Self {
+            history: self.history.clone(),
+            ..Self::new()
         }
     }
 

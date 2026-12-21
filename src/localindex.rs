@@ -1,6 +1,7 @@
 //! Local BM25 retrieval over crawled pages and imported Wikipedia articles.
 //! Word tokens support space-separated text; character bigrams support CJK.
 
+pub(crate) mod dashboard;
 pub(crate) mod files;
 mod lemma;
 pub mod maintenance;
