@@ -14,6 +14,7 @@ test('capture sessions', async t => {
   t.after(() => fs.rmSync(directory, { recursive: true }));
   process.env.XYZ_RENDER_DIR = directory;
   const guarded = [];
+  const paced = [];
   let responseHeaders;
   const article = 'An article rendered by JavaScript. '.repeat(12);
   const fixture = `<main></main><aside hidden>${article}</aside>
@@ -36,7 +37,7 @@ test('capture sessions', async t => {
     pageSemaphore: { getAvailablePermits: () => 1, acquire() {}, release() {} },
     InsecureConnectionError: class extends Error {},
     assertSafeTargetUrl(url) {
-      if (!['fixture.invalid', 'ads.fixture.invalid'].includes(new URL(url).hostname)) {
+      if (!['fixture.invalid', 'ads.fixture.invalid', 'paced.fixture.invalid'].includes(new URL(url).hostname)) {
         throw new InsecureConnectionError();
       }
     },
@@ -50,6 +51,13 @@ test('capture sessions', async t => {
       await context.route('**/*', (route, request) => {
         guarded.push(request.url());
         if (request.url().startsWith('https://ads.fixture.invalid/')) return route.abort();
+        if (request.url().startsWith('https://paced.fixture.invalid/')) paced.push(performance.now());
+        if (request.url().endsWith('/paced')) {
+          return route.fulfill({ status: 200, contentType: 'text/html', body: '<main>OK</main><script src="/app.js"></script>' });
+        }
+        if (request.url().endsWith('/later')) {
+          return route.fulfill({ status: 503, headers: { 'retry-after': '3600' } });
+        }
         if (request.url().endsWith('/restricted')) {
           return route.fulfill({ status: 200, contentType: 'text/html', body: fixture,
                                  headers: { 'X-Robots-Tag': 'nosnippet' } });
@@ -152,6 +160,18 @@ test('capture sessions', async t => {
     assert.deepEqual(guarded, []);
     await scrape('ready', { robotsPolicy: null }, 502);
     assert.deepEqual(guarded, []);
+  });
+
+  await t.test('resource starts observe the host delay and a long Retry-After defers later requests', async () => {
+    const origin = 'https://paced.fixture.invalid';
+    const robotsPolicy = { origin, rules: [], delayMs: 120 };
+    const request = (path, status) => scrape(path, { robotsPolicy, url: origin + '/' + path, actions: [] }, status);
+    await request('paced', 200);
+    assert.equal(paced.length, 2);
+    assert.ok(paced[1] - paced[0] >= 100, JSON.stringify(paced));
+    await request('later', 502);
+    await request('ready', 502);
+    assert.equal(paced.length, 3);
   });
 
   const token = '0123456789abcdef'.repeat(2);

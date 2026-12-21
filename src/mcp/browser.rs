@@ -193,6 +193,7 @@ fn control(
     element: scraper::ElementRef<'_>,
     base: Option<&reqwest::Url>,
     origin: &url::Origin,
+    follow: bool,
 ) -> Option<Control> {
     let mut path = Vec::new();
     let mut node = element;
@@ -212,7 +213,11 @@ fn control(
         .or_else(|| element.attr("name"))
         .map(|s| s.chars().take(120).collect())
         .unwrap_or_else(|| element.text().flat_map(str::chars).take(120).collect());
-    let same_origin_link = element.value().name() == "a"
+    let same_origin_link = follow
+        && element.value().name() == "a"
+        && !element
+            .attr("rel")
+            .is_some_and(crate::crawl::rel_forbids_following)
         && element.attr("download").is_none()
         && element.attr("onclick").is_none()
         && element
@@ -240,6 +245,8 @@ impl Document {
     fn snapshot(self) -> Snapshot {
         let document = scraper::Html::parse_document(&self.html);
         let base = crate::content::document_base(&document, &self.url);
+        let follow = !self.header_directives().nofollow
+            && !crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT).nofollow;
         let markdown = crate::content::main_markdown(&document, base.as_ref(), usize::MAX);
         let selector = scraper::Selector::parse("a[href],button,input:not([type=hidden]):not([type=file]),textarea,select,[role=button]").unwrap();
         let origin = reqwest::Url::parse(&self.url)
@@ -248,7 +255,7 @@ impl Document {
         let mut controls: Vec<_> = document
             .select(&selector)
             .take(41)
-            .filter_map(|el| control(el, base.as_ref(), &origin))
+            .filter_map(|el| control(el, base.as_ref(), &origin, follow))
             .collect();
         let truncated = markdown.chars().count() > DEFAULT_READ_CHARS || controls.len() > 40;
         controls.truncate(40);
@@ -279,7 +286,7 @@ impl McpServer {
             .as_deref()
             .ok_or("set XYZ_BROWSER_URL to enable browser sessions")?;
         if let Some(url) = payload["url"].as_str() {
-            self.pages.check_browser_target(url).await?;
+            payload["robotsPolicy"] = self.pages.browser_policy(url, false).await?;
         }
         payload["owner"] = json!(self.owner);
         let client = reqwest::Client::builder()

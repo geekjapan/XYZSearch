@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 /// One allow or disallow pattern.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct Rule {
     allow: bool,
     pattern: String,
@@ -216,6 +216,25 @@ impl Robots {
     pub fn crawl_delay(&self) -> Option<Duration> {
         self.delay
             .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
+    }
+
+    /// Only the selected product's normalized rules go to the isolated browser.
+    pub(crate) fn browser_policy(
+        &self,
+        origin: url::Origin,
+        document_only: bool,
+    ) -> serde_json::Value {
+        let delay_ms = self
+            .crawl_delay()
+            .unwrap_or_default()
+            .as_nanos()
+            .div_ceil(1_000_000);
+        serde_json::json!({
+            "origin": origin.ascii_serialization(),
+            "rules": self.rules,
+            "delayMs": delay_ms,
+            "documentOnly": document_only,
+        })
     }
 
     /// `Sitemap:` lines found in the file.
