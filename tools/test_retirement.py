@@ -61,6 +61,9 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(data['old_dispatches'], 1)
         self.assertEqual(data['old_by_cause'], {'unknown':1})
         self.assertEqual(data['missing_reason'], 1)
+        refused = report([event(old.replace('firecrawl', 'none'))])
+        self.assertEqual(refused['blocked_handoffs'], 0)
+        self.assertEqual(refused['missing_reason'], 1)
         self.assertEqual(data['unclassified'], 0)
         self.assertFalse(data['eligible'])
 
