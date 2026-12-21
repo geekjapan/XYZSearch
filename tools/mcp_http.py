@@ -3,7 +3,7 @@ import json
 from urllib.request import Request, build_opener, ProxyHandler
 
 
-def mcp_client(origin, token):
+def mcp_client(origin, token, *, required=None):
     opener = build_opener(ProxyHandler({}))
     headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json",
                "MCP-Protocol-Version": "2025-06-18",
@@ -32,7 +32,9 @@ def mcp_client(origin, token):
                             clientInfo={"name":"xyzsearch-check", "version":"1"}))
     send("notifications/initialized", {})
     names = {t["name"] for t in send("tools/list", {})["tools"]}
-    assert {"search","crawl_site","deep_research","read_page","extract_rows"} <= names
+    if required is None:
+        required = {"search","crawl_site","deep_research","read_page","extract_rows"}
+    assert required <= names
 
     def call(name, **arguments):
         reply = send("tools/call", dict(name=name, arguments=arguments))
