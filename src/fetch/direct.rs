@@ -732,11 +732,12 @@ fn page_body_from_served(page: &ServedPage, metadata: &CacheMetadata) -> PageBod
         "application/xhtml+xml" => Some("application/xhtml+xml"),
         _ => None,
     };
+    let url = reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs");
     match &page.body {
         ServedPageBody::Text(content) => PageBody::Text {
-            url: reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs"),
+            selection: crate::content::Selection::response(&page.media_type, &url, content),
+            url,
             content: content.clone(),
-            selection: Default::default(),
             html_media_type,
             media_type: page.media_type.clone(),
             x_robots_tag: page.x_robots_tag.clone(),
@@ -749,7 +750,7 @@ fn page_body_from_served(page: &ServedPage, metadata: &CacheMetadata) -> PageBod
         ServedPageBody::Pdf(bytes) => PageBody::Pdf {
             bytes: bytes.clone(),
             x_robots_tag: page.x_robots_tag.clone(),
-            url: reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs"),
+            url,
             last_modified: page.last_modified.clone(),
             etag: page.etag.clone(),
             cache_policy: metadata.policy,
@@ -1608,35 +1609,27 @@ impl PageReader {
             url,
             content,
             html_media_type,
-            media_type,
             cache_policy,
             selection,
             x_robots_tag,
             ..
         } = &mut fetched.body
         {
-            *selection = crate::content::Selection::response(media_type, url, content);
             let Some(media_type) = html_media_type else {
                 return Ok(None);
             };
             let automatic = matches!(self.render_route, super::render::Route::Prefixes(_));
-            if !fetched.probe && (automatic || self.renderer_command.is_empty()) {
-                let raw = std::mem::take(content);
-                let base = url.clone();
-                let (raw, chosen) = crate::content::run_parser(move || {
-                    let chosen = crate::content::selection::automatic(&base, &raw)?;
-                    Ok::<_, String>((raw, chosen))
-                })
-                .await??;
-                *content = raw;
-                if let Some(chosen) = chosen {
-                    *selection = chosen;
-                    if let Some(pending) = fetched.pending.take() {
-                        fetched.generation =
-                            self.store_page(&pending.key, pending.page, pending.metadata);
-                    }
-                    return Ok(None);
+            if !fetched.probe
+                && (automatic || self.renderer_command.is_empty())
+                && let Some(chosen) =
+                    crate::content::selection::select(url, content, automatic).await?
+            {
+                *selection = chosen;
+                if let Some(pending) = fetched.pending.take() {
+                    fetched.generation =
+                        self.store_page(&pending.key, pending.page, pending.metadata);
                 }
+                return Ok(None);
             }
             if self.renderer_command.is_empty() {
                 return Ok(None);
@@ -2512,9 +2505,13 @@ impl PageReader {
                 None
             };
             let mut page = fetched(PageBody::Text {
+                selection: crate::content::Selection::response(
+                    media_type,
+                    response.url(),
+                    &content,
+                ),
                 url: response.url().clone(),
                 content,
-                selection: Default::default(),
                 html_media_type,
                 media_type: media_type.to_string(),
                 x_robots_tag,

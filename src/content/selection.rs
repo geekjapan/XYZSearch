@@ -132,12 +132,30 @@ fn direct_markdown(media_type: &str, url: &Url, body: &str) -> bool {
 }
 
 /// `None` asks the caller to use its already authorized browser, if any.
-pub(crate) fn automatic(url: &Url, raw: &str) -> Result<Option<Selection>, String> {
+pub(crate) async fn select(
+    url: &Url,
+    raw: &mut String,
+    can_render: bool,
+) -> Result<Option<Selection>, String> {
     static SCRIPT: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new("(?i)<script\\b").unwrap());
-    if !SCRIPT.is_match(raw) {
+    static DATA: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new("(?i)application/(ld\\+)?json").unwrap());
+    if !SCRIPT.is_match(raw) || (!can_render && !DATA.is_match(raw)) {
         return Ok(Some(Selection::html()));
     }
+    let content = std::mem::take(raw);
+    let url = url.clone();
+    let (content, chosen) = super::run_parser(move || {
+        let chosen = automatic(&url, &content)?;
+        Ok::<_, String>((content, chosen))
+    })
+    .await??;
+    *raw = content;
+    Ok(chosen)
+}
+
+fn automatic(url: &Url, raw: &str) -> Result<Option<Selection>, String> {
     let html = super::parse_html(raw)?;
     if sufficient(&html) {
         return Ok(Some(Selection::html()));

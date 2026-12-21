@@ -111,11 +111,28 @@ impl Evidence<'_> {
         })
     }
 
-    fn read(&self, kind: BodySource, data: &Value, budget: &mut JsonScripts) -> Option<Selection> {
+    fn read(
+        &self,
+        kind: BodySource,
+        data: &Value,
+        budget: &mut JsonScripts,
+        selected: &mut Option<Selection>,
+    ) -> Option<()> {
         use BodySource::*;
         if restricted(data) {
             return None;
         }
+        let mut consider = |node: &Value| {
+            let candidate = self.verify(node, kind)?;
+            if let Some(current) = selected.as_ref() {
+                if current.article != candidate.article {
+                    return None;
+                }
+            } else {
+                *selected = Some(candidate);
+            }
+            Some(())
+        };
         match kind {
             JsonLd => {
                 let items = data.get("@graph").unwrap_or(data);
@@ -123,7 +140,19 @@ impl Evidence<'_> {
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_else(|| std::slice::from_ref(items));
-                nodes.iter().take(32).find_map(|n| self.verify(n, kind))
+                if nodes.len() > 32 {
+                    return None;
+                }
+                for node in nodes.iter().filter(|node| article_type(node)) {
+                    if node
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .is_some_and(|url| same_page(self.url, url))
+                    {
+                        consider(node)?;
+                    }
+                }
+                Some(())
             }
             NextJs => {
                 let props = data.get("props")?;
@@ -131,11 +160,11 @@ impl Evidence<'_> {
                 if restricted(props) || restricted(page) {
                     return None;
                 }
-                self.verify(page.get("article")?, kind)
+                consider(page.get("article")?)
             }
             Nuxt => {
                 let article = nuxt_article(data)?;
-                self.verify(&article, kind)
+                consider(&article)
             }
             SvelteKit => {
                 if data.get("status")? != 200 {
@@ -145,7 +174,7 @@ impl Evidence<'_> {
                 if restricted(&page) {
                     return None;
                 }
-                self.verify(page.get("article")?, kind)
+                consider(page.get("article")?)
             }
             _ => None,
         }
@@ -222,11 +251,16 @@ pub(super) fn article(html: &Html, url: &Url) -> Option<Selection> {
         return None;
     }
     let selector = Selector::parse("script[type]").ok()?;
-    let mut scripts: Vec<_> = html
-        .select(&selector)
-        .take(MAX_SCRIPTS)
-        .filter_map(|el| script_kind(el, url).map(|kind| (kind, el)))
-        .collect();
+    let mut scripts = Vec::new();
+    for (index, el) in html.select(&selector).enumerate() {
+        if index >= MAX_SCRIPTS || Instant::now() >= budget.deadline {
+            return None;
+        }
+        if let Some(kind) = script_kind(el, url) {
+            scripts.push((kind, el));
+        }
+    }
+    let mut selected = None;
     scripts.sort_by_key(|(kind, _)| *kind != BodySource::JsonLd);
     for (kind, el) in scripts {
         if Instant::now() >= budget.deadline {
@@ -234,11 +268,9 @@ pub(super) fn article(html: &Html, url: &Url) -> Option<Selection> {
         }
         let text = el.text().next()?;
         let data = budget.parse(text)?;
-        if let Some(page) = evidence.read(kind, &data, &mut budget) {
-            return (Instant::now() < budget.deadline).then_some(page);
-        }
+        evidence.read(kind, &data, &mut budget, &mut selected)?;
     }
-    None
+    selected.filter(|_| Instant::now() < budget.deadline)
 }
 
 fn script_kind(el: ElementRef<'_>, url: &Url) -> Option<BodySource> {
