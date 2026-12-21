@@ -145,8 +145,12 @@ impl InitialResponse {
         }
 
         let headers = response.headers();
-        // Automatic decompression removes Content-Length. Require the original
-        // length and refuse any headers whose semantics we cannot preserve.
+        // Reqwest removes Content-Length when decoding. HTTP/2 delimits the
+        // stream independently, and read_capped_body has already read it to EOF.
+        let length_matches = match headers.get(CONTENT_LENGTH) {
+            Some(length) => length.to_str().ok()?.parse::<usize>().ok()? == body.len(),
+            None => response.version() == reqwest::Version::HTTP_2,
+        };
         if headers.len() != headers.keys_len()
             || !headers.keys().all(|name| {
                 matches!(
@@ -154,13 +158,7 @@ impl InitialResponse {
                     "date" | "content-type" | "content-length" | "strict-transport-security"
                 )
             })
-            || headers
-                .get(CONTENT_LENGTH)?
-                .to_str()
-                .ok()?
-                .parse::<usize>()
-                .ok()?
-                != body.len()
+            || !length_matches
         {
             return None;
         }
