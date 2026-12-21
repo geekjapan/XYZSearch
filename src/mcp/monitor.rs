@@ -354,7 +354,8 @@ enum Observation {
 }
 
 async fn observe(reader: &crate::fetch::PageReader, url: &str) -> Result<Observation, String> {
-    let (page, _) = crate::web::crawl_api::job_page(reader, url, 0, vec![], &[]).await?;
+    let (page, _, _) =
+        crate::web::crawl_api::job_page(reader, url, 0, Default::default(), &[]).await?;
     let rules = page.directives();
     if rules.noindex {
         return Ok(Observation::Withdrawn);

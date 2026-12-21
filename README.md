@@ -120,7 +120,7 @@ AGPL-3.0-or-later. Based on [RustXNG/RustXNG v1.0.0 at aa38231](https://github.c
 
 `/themes` で複数のテーマを管理できます。設定ファイルの `[mcp]` に `auth_token` を設定し、画面で同じ値を入力します。Composeでは XYZ_MCP_TOKEN を使用します。登録にはトークンが必要です。実行には XYZ_ALLOW_FETCH=1 と XYZ_ALLOW_INDEX=1 も設定します。再巡回間隔が正の場合、サーバーは毎分、実行期限が来たテーマを確認します。
 
-テーマ巡回では、タイトルまたは本文にキーワードがあるページを登録します。起点と関連ページから同一サイトのリンクと、リンク文字列またはURLにキーワードを含む外部リンクをたどります。除外ドメインとホストごとの上限を設定できます。`crawl_theme` と `search_theme` は登録したテーマ名を受け取ります。1回の実行上限は100件で、大規模な索引作成には rustxng-index を使用します。
+テーマ巡回では、タイトルまたは本文にキーワードがあるページを登録します。起点と関連ページから同一サイトのリンクと、リンク文字列またはパスにキーワードを含む外部リンクをたどります。除外ドメインとホストごとの上限を設定できます。`crawl_theme` と `search_theme` は登録したテーマ名を受け取ります。1回の実行上限は100件で、大規模な索引作成には rustxng-index を使用します。[テーマ巡回の探索と終了条件](docs/theme-discovery.md) と [Rust・MDN の日英資料と計測](docs/manuals.md) を参照してください。
 
 - [CSS・XPathによる表の抽出とJSON Schema検証](docs/extraction.md)
 - [メディア・サイトマップ・フィード・類似検索](docs/media.md)

@@ -25,6 +25,9 @@ use serde::Deserialize;
 use tokio::time::Instant;
 use url::Url;
 
+mod theme_links;
+pub(crate) use theme_links::{JobScope, ThemeData};
+
 use super::AppState;
 use super::extract_api::{error, flag_enabled, url_argument};
 use super::limiter::ClientAddr;
@@ -253,7 +256,7 @@ struct CrawlBounds {
     /// Also queue the URLs the site's sitemaps declare — a pure link walk
     /// cannot reach orphan pages nothing links to.
     include_sitemap: bool,
-    topic: Vec<String>,
+    topic: JobScope,
 }
 
 /// One page's outcome: the serialisable entry plus the links the page
@@ -262,6 +265,7 @@ struct CrawlBounds {
 struct PageOutcome {
     page: CrawledPage,
     followable: Vec<String>,
+    theme: ThemeData,
 }
 
 /// `redirects` stays out of the answer when the page was served directly.
@@ -284,6 +288,7 @@ impl PageOutcome {
                 ..CrawledPage::default()
             },
             followable: Vec::new(),
+            theme: ThemeData::default(),
         }
     }
 }
@@ -388,6 +393,7 @@ struct Dissected {
     prev: Option<String>,
     links: Vec<String>,
     followable: Vec<String>,
+    theme: ThemeData,
     alternates: Option<std::collections::BTreeMap<String, String>>,
     language: Option<String>,
     description: Option<String>,
@@ -416,7 +422,7 @@ fn dissect(
     x_robots_tag: Option<&str>,
     link_header: Option<&str>,
     content: ContentOptions,
-    topic: &[String],
+    topic: &JobScope,
 ) -> Result<Dissected, String> {
     let ContentOptions {
         layout,
@@ -468,6 +474,7 @@ fn dissect(
             prev,
             links: Vec::new(),
             followable: Vec::new(),
+            theme: ThemeData::default(),
             alternates: {
                 let alternates = crate::content::language_alternates(&document, None);
                 (!alternates.is_empty()).then_some(alternates)
@@ -498,54 +505,43 @@ fn dissect(
     // meaningful frontier is the target, which the walk re-checks for
     // origin and paths at admission like any discovered link.
     let refresh = crate::content::meta_refresh_target(&document, Some(&base));
-    let mut followable: Vec<_> = if forbidden {
+    let themed = !topic.keywords.is_empty();
+    let theme = ThemeData {
+        text: if themed && !directives.noindex {
+            full_text.chars().take(MAX_PAGE_CHARS).collect()
+        } else {
+            String::new()
+        },
+        sitemaps: if themed
+            && !forbidden
+            && !directives.noindex
+            && topic.restrict_css.is_none()
+            && refresh.is_none()
+        {
+            crate::crawl::html_sitemap_links(&document, &base)
+        } else {
+            Vec::new()
+        },
+    };
+    let followable = if forbidden || (refresh.is_some() && topic.restrict_css.is_some()) {
         Vec::new()
     } else if let Some(target) = refresh {
         // Normalise like the anchor candidates: `seen`/`frontier` dedupe on
         // the raw string, and an unnormalised refresh target would slip
         // past an identical anchor link and fetch the page twice.
-        crate::crawl::normalize_url(&target).into_iter().collect()
+        crate::crawl::normalize_url(&target)
+            .filter(|link| Url::parse(link).is_ok_and(|u| crate::crawl::same_origin(boundary, &u)))
+            .into_iter()
+            .collect()
+    } else if themed {
+        topic.links(&document, &base, boundary)
     } else {
+        // An off-origin <base> cannot move an ordinary walk to a new site.
         crate::crawl::crawlable_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS)
-    }
-    .into_iter()
-    // An off-origin `<base href>` or refresh target can only ever resolve
-    // to pages the walk itself refuses to fetch ("redirect left the
-    // crawl's origin") — drop them here instead of spending page slots
-    // on guaranteed error entries.
-    .filter(|link| {
-        Url::parse(link)
-            .map(|url| crate::crawl::same_origin(boundary, &url))
-            .unwrap_or(false)
-    })
-    .collect();
-    // Only explicitly themed walks may discover other origins.
-    if !forbidden && !topic.is_empty() {
-        for a in document
-            .select(&scraper::Selector::parse("a[href]").unwrap())
-            .take(crate::crawl::MAX_PAGE_LINKS)
-        {
-            if crate::content::advertised_kind(a).is_some()
-                || a.value()
-                    .attr("rel")
-                    .is_some_and(crate::crawl::rel_forbids_following)
-            {
-                continue;
-            }
-            let Ok(target) = base.join(a.value().attr("href").unwrap_or("")) else {
-                continue;
-            };
-            if crate::crawl::same_origin(boundary, &target) {
-                continue;
-            }
-            let label = format!("{} {}", a.text().collect::<String>(), target).to_lowercase();
-            if topic.iter().any(|word| label.contains(word)) {
-                if let Some(url) = crate::crawl::normalize_url(target.as_str()) {
-                    followable.push(url)
-                }
-            }
-        }
-    }
+            .into_iter()
+            .filter(|link| Url::parse(link).is_ok_and(|u| crate::crawl::same_origin(boundary, &u)))
+            .collect()
+    };
     Ok(Dissected {
         visibility,
         chunks: chunking.map(|chunking| chunking.split(&markdown)),
@@ -561,6 +557,7 @@ fn dissect(
         prev,
         links,
         followable,
+        theme,
         alternates: {
             let alternates = crate::content::language_alternates(&document, Some(&base));
             (!alternates.is_empty()).then_some(alternates)
@@ -623,6 +620,14 @@ async fn fetch_page(
         let digest = crate::crawl::body_digest(&bytes);
         return match PdfContent::extract(bytes, max_chars, bounds.chunking).await {
             Ok(content) => PageOutcome {
+                theme: ThemeData {
+                    text: if bounds.topic.keywords.is_empty() {
+                        String::new()
+                    } else {
+                        content.markdown.clone()
+                    },
+                    ..Default::default()
+                },
                 page: CrawledPage {
                     url: page_url,
                     depth,
@@ -730,6 +735,7 @@ async fn fetch_page(
             records: bounds.include_records.then_some(parts.records),
         },
         followable: parts.followable,
+        theme: parts.theme,
     }
 }
 
@@ -1038,7 +1044,7 @@ pub async fn crawl(
         include,
         exclude,
         language,
-        topic: vec![],
+        topic: JobScope::default(),
         include_sitemap: flag_enabled(&params.include_sitemap),
     };
     match crawl_site(&state.searcher.page_reader, &seed, &bounds, CRAWL_DEADLINE).await {
@@ -1148,7 +1154,7 @@ mod tests {
             include: path_patterns(Some("^/docs"), "include_paths").unwrap(),
             exclude: path_patterns(Some("private"), "exclude_paths").unwrap(),
             language: crate::fetch::AcceptLanguage::default(),
-            topic: vec![],
+            topic: JobScope::default(),
             include_sitemap: false,
         };
         assert!(admitted("https://example.com/docs/a", &bounds));
@@ -1165,7 +1171,7 @@ mod tests {
             include: Vec::new(),
             exclude: Vec::new(),
             language: crate::fetch::AcceptLanguage::default(),
-            topic: vec![],
+            topic: JobScope::default(),
             include_sitemap: false,
         };
         assert!(admitted("https://example.com/anything", &open));
@@ -1199,7 +1205,7 @@ mod tests {
             include: Vec::new(),
             exclude: Vec::new(),
             language: crate::fetch::AcceptLanguage::default(),
-            topic: vec![],
+            topic: JobScope::default(),
             include_sitemap: false,
         };
         let seed = format!("http://example.test:{}/", address.port());
@@ -1272,9 +1278,9 @@ pub(crate) async fn job_page(
     reader: &PageReader,
     url: &str,
     depth: usize,
-    topic: Vec<String>,
+    topic: JobScope,
     prefixes: &[String],
-) -> Result<(CrawledPage, Vec<String>), String> {
+) -> Result<(CrawledPage, Vec<String>, ThemeData), String> {
     let boundary = Url::parse(url).map_err(|e| e.to_string())?;
     let bounds = CrawlBounds {
         depth,
@@ -1311,12 +1317,69 @@ pub(crate) async fn job_page(
             ..CrawledPage::default()
         };
     }
-    Ok((page, result.followable))
+    let theme = if page.directives().noindex {
+        ThemeData::default()
+    } else {
+        result.theme
+    };
+    Ok((page, result.followable, theme))
 }
 
 #[cfg(test)]
 mod discovery {
     use super::*;
+    #[test]
+    fn topic_links_respect_dom_limits_and_do_not_count_link_targets_as_text() {
+        let html = r#"<head><link rel="sitemap" href="/public.xml">
+            <link rel="sitemap nofollow" href="/secret.xml"></head>
+            <nav><a href="/unused">Rust navigation</a></nav>
+            <main><p>This is the actual article.</p>
+            <a href="/inside?part=1">Details</a>
+            <a href="https://other.test/gapterm">Rust</a>
+            <a href="/excluded" rel="ugc">Rust</a>
+            <a href="https://other.test/skip" rel="nofollow">Rust</a>
+            <a href="https://other.test/unrelated">Other</a></main>"#;
+        let url = "https://docs.test/";
+        let read = |css: Option<&str>, robots| {
+            dissect(
+                html,
+                url,
+                &Url::parse(url).unwrap(),
+                robots,
+                None,
+                ContentOptions {
+                    layout: None,
+                    max_chars: 100,
+                    include_records: false,
+                    chunking: None,
+                },
+                &JobScope {
+                    keywords: vec!["rust".into()],
+                    restrict_css: css.map(str::to_string),
+                },
+            )
+            .unwrap()
+        };
+        let selected = read(Some("main"), None);
+        assert_eq!(
+            selected.followable,
+            [
+                "https://other.test/gapterm",
+                "https://docs.test/inside?part=1"
+            ]
+        );
+        assert!(!selected.theme.text.contains("gapterm"));
+        assert!(selected.theme.sitemaps.is_empty());
+        assert!(read(Some(".missing"), None).followable.is_empty());
+        assert!(read(Some("main"), Some("nofollow")).followable.is_empty());
+        assert_eq!(
+            read(None, None).theme.sitemaps,
+            ["https://docs.test/public.xml"]
+        );
+        assert!(read(None, Some("nofollow")).theme.sitemaps.is_empty());
+        assert!(read(None, Some("noindex")).theme.text.is_empty());
+    }
+
     #[test]
     fn only_themed_walks_follow_relevant_external_anchors() {
         let html = r#"<a href="https://other.test/python">Python</a>
@@ -1336,7 +1399,10 @@ mod discovery {
                     include_records: false,
                     chunking: None,
                 },
-                topic,
+                &JobScope {
+                    keywords: topic.to_vec(),
+                    ..Default::default()
+                },
             )
             .unwrap()
             .followable

@@ -566,9 +566,10 @@ pub fn html_sitemap_links(html: &Html, base: &Url) -> Vec<String> {
         .filter_map(|element| {
             let link = element.value();
             let rel = link.attr("rel")?;
-            if !rel
-                .split_whitespace()
-                .any(|token| token.eq_ignore_ascii_case("sitemap"))
+            if rel_forbids_following(rel)
+                || !rel
+                    .split_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("sitemap"))
             {
                 return None;
             }
