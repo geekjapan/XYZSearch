@@ -161,6 +161,12 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
 
     let mut settings = Settings::defaults();
     settings.engines.clear();
+    if std::env::var("XYZ_TEST_VECTOR_MODE").as_deref() == Ok("configured") {
+        let mut engine =
+            rustxng::settings::EngineConfig::new("mwmbl", "mwmbl", "mwm", &["general"]);
+        engine.base_url = Some(format!("http://{address}/api/v1"));
+        settings.engines.push(engine);
+    }
     settings.search.wikipedia_index_path.clear();
     settings.search.local_index_path = index.display().to_string();
     settings.search.embedding_url.clear();
@@ -297,16 +303,21 @@ async fn raw_reads_and_extraction_do_not_publish_or_cache_confirmation_screens()
 
 #[tokio::test]
 async fn scrape_and_crawl_only_accept_the_article() {
-    run_access_test(false).await;
+    run_access_test(false, false).await;
+}
+
+#[tokio::test]
+async fn local_only_never_sends_embeddings_on_crawl_or_query() {
+    run_access_test(false, true).await;
 }
 
 #[tokio::test]
 #[ignore = "requires tools/page-renderer's Firefox installation"]
 async fn js_scrape_and_crawl_only_accept_the_article() {
-    run_access_test(true).await;
+    run_access_test(true, false).await;
 }
 
-async fn run_access_test(js: bool) {
+async fn run_access_test(js: bool, local: bool) {
     // An unexpected embedding, delete or LLM call is an observable failure,
     // even if a later operation would have repaired the lexical index.
     let (calls, mut recorded) = tokio::sync::mpsc::unbounded_channel();
@@ -331,6 +342,10 @@ async fn run_access_test(js: bool) {
         .env("XYZ_EMBED_MODEL", "fixture")
         .env_remove("XYZ_WEBHOOK_URL")
         .env("XYZ_JOB_DIR", root.path())
+        .env(
+            "XYZ_TEST_VECTOR_MODE",
+            if local { "local" } else { "configured" },
+        )
         .env("XYZ_TEST_ACCESS", if js { "js" } else { "static" })
         .args(["--ignored", "--exact", "access_worker", "--nocapture"])
         .output()
@@ -342,6 +357,13 @@ async fn run_access_test(js: bool) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    if local {
+        assert!(
+            recorded.try_recv().is_err(),
+            "local-only sent an embedding or Qdrant request"
+        );
+        return;
+    }
     for expected in ["captchaexample", "savedarticle"] {
         let (path, request) = recorded.try_recv().unwrap();
         assert_eq!(path, "/embeddings");
@@ -413,6 +435,20 @@ async fn access_worker() {
     let db = LocalIndex::open(&index).unwrap();
     assert_eq!(db.search("savedarticle", 10).unwrap().len(), 1);
     assert_eq!(db.search("captchaexample", 10).unwrap().len(), 1);
+    let local = std::env::var("XYZ_TEST_VECTOR_MODE").as_deref() == Ok("local");
+    let args = if local {
+        json!({"query":"savedarticle"})
+    } else {
+        json!({"query":"savedarticle","mode":"local"})
+    };
+    let semantic = tool(&app, "semantic_search", args).await;
+    assert!(
+        semantic["warning"]
+            .as_str()
+            .unwrap()
+            .starts_with("Keyword results only.")
+    );
+    assert_eq!(semantic["results"][0]["url"], url);
     let leaked = db.search("blockedexample", 10).unwrap();
     assert_eq!(
         outcomes,

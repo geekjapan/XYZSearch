@@ -363,9 +363,10 @@ impl Checkpoint {
         let reader = server.pages.clone();
         let index_path = server.searcher.settings.search.local_index_path.clone();
         let refresh = self.index.then(|| server.searcher.clone());
+        let remote_vectors = !server.searcher.is_local_only() && !super::vectors::offline_enabled();
         tokio::spawn(async move {
             let (_permit, _guard) = (permit, guard);
-            let result = self.run(&folder, &reader, index_path).await;
+            let result = self.run(&folder, &reader, index_path, remote_vectors).await;
             // A delayed reader can still show a withdrawn excerpt. A job may
             // also have created the first index since the server started.
             let refreshed = if let Some(searcher) = refresh {
@@ -412,6 +413,7 @@ impl Checkpoint {
         folder: &Path,
         reader: &crate::fetch::PageReader,
         index_path: String,
+        remote_vectors: bool,
     ) -> Result<(), String> {
         self.progress.status = Phase::Running;
         if let Some(theme) = &self.theme {
@@ -532,10 +534,11 @@ impl Checkpoint {
                 drop(_guard);
                 indexed = added && relevant;
                 self.progress.indexed += usize::from(indexed);
-                if (added
-                    || for_vectors.status != "ok"
-                    || directives.noindex
-                    || directives.max_snippet.is_some())
+                if remote_vectors
+                    && (added
+                        || for_vectors.status != "ok"
+                        || directives.noindex
+                        || directives.max_snippet.is_some())
                     && let Err(error) = super::vectors::sync(&url, &for_vectors, added).await
                 {
                     self.progress.message = format!("Vector update failed: {error}");

@@ -131,13 +131,13 @@ async fn interrupted_theme_reaches_the_same_goal_and_keeps_unvisited_pages() {
                 }
             };
             let saved = tokio::select! {
-                result = job.run(&folder, &reader, index.clone()) => panic!("did not checkpoint: {result:?}"),
+                result = job.run(&folder, &reader, index.clone(), false) => panic!("did not checkpoint: {result:?}"),
                 saved = persisted => saved,
             };
             assert_eq!(saved.listings.len(), 1);
             job = saved;
         }
-        job.run(&folder, &reader, index).await.unwrap();
+        job.run(&folder, &reader, index, false).await.unwrap();
         let report = job.progress.exploration.unwrap();
         assert_eq!(
             report.reason.as_deref(),

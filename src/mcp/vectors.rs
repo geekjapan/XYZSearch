@@ -8,6 +8,18 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 
 const CANDIDATES: usize = 40;
 
+pub(super) fn offline_enabled() -> bool {
+    [
+        "XYZ_VECTOR_SCOPE",
+        "XYZ_VECTOR_GENERATION",
+        "XYZ_VECTOR_PYTHON",
+        "XYZ_VECTOR_MODELS",
+        "XYZ_VECTOR_MODEL",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+}
+
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 struct Document {
     url: String,
@@ -33,6 +45,9 @@ struct Matches {
 #[serde(deny_unknown_fields)]
 struct Find {
     query: String,
+    /// Use "local" to disable any external embedding endpoint.
+    #[serde(default)]
+    mode: String,
     #[serde(default = "default_limit")]
     #[schemars(range(min = 1, max = 10))]
     limit: usize,
@@ -283,10 +298,19 @@ impl McpServer {
             return Err("Provide a nonempty query up to 16384 bytes and a limit of 1 to 10".into());
         }
         let path = self.searcher.settings.search.local_index_path.clone();
-        let vectors = match Vectors::configured() {
-            Ok(Some(store)) => store.query(&a.query).await,
-            Ok(None) => Err("Set XYZ_QDRANT_URL to enable semantic search".into()),
-            Err(e) => Err(e),
+        let local_only = match a.mode.as_str() {
+            "" => self.searcher.is_local_only(),
+            "local" | "local_only" => true,
+            _ => return Err("semantic_search mode must be local or empty".into()),
+        };
+        let vectors = if local_only || offline_enabled() {
+            Err("Local vector generation not configured.".into())
+        } else {
+            match Vectors::configured() {
+                Ok(Some(store)) => store.query(&a.query).await,
+                Ok(None) => Err("Set XYZ_QDRANT_URL to enable semantic search".into()),
+                Err(e) => Err(e),
+            }
         };
         let hits = tokio::task::spawn_blocking(move || {
             let db = LocalIndex::open(Path::new(&path))?;
