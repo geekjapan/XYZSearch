@@ -70,11 +70,7 @@ func (patterns operationPatterns) match(method, raw string) string {
 	return ""
 }
 
-func operation(r *http.Request) string {
-	return operationForReason(r, "")
-}
-
-func operationForReason(r *http.Request, reason routeReason) string {
+func operation(r *http.Request, reason routeReason) string {
 	raw := r.URL.EscapedPath()
 	if name := stateless[raw]; r.Method == http.MethodPost && name != "" {
 		return name

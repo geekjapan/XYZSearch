@@ -110,7 +110,7 @@ func TestOperationNamesContainNoRequestValues(t *testing.T) {
 		{"POST", "/v2/unknown/private-id", "other"},
 	} {
 		r, _ := http.NewRequest(tc.method, tc.uri, nil)
-		if got := operation(r); got != tc.op {
+		if got := operation(r, reasonNative); got != tc.op {
 			t.Errorf("%s %s got %v, want %v", tc.method, tc.uri, got, tc.op)
 		}
 	}
