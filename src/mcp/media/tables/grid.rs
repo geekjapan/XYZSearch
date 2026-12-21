@@ -16,6 +16,31 @@ struct Column {
     row_header: Option<String>,
 }
 
+/// Defer typing until even a trailing row header is known. At most one
+/// bounded row is pending, and the column paths remain in the grid.
+struct PendingCell {
+    column: usize,
+    rowspan: usize,
+    colspan: usize,
+    raw: String,
+    header: bool,
+    header_count: usize,
+    skip_inference: bool,
+}
+
+impl PendingCell {
+    fn render(self, columns: &[Column], row_headers: &[&str]) -> Value {
+        let headers = &columns[self.column].headers[..self.header_count];
+        let labels = headers
+            .iter()
+            .map(String::as_str)
+            .chain(row_headers.iter().copied());
+        let (kind, value, unit) = numbers::typed(&self.raw, labels, self.skip_inference);
+        json!({"column":self.column,"rowspan":self.rowspan,"colspan":self.colspan,
+        "header":self.header,"headers":headers,"raw":self.raw,"kind":kind,"value":value,"unit":unit})
+    }
+}
+
 /// Process one HTML row group at a time. Spans carry positions, not copies
 /// of the data, and never cross a thead/tbody/tfoot boundary.
 #[derive(Default)]
@@ -67,7 +92,7 @@ impl Grid {
         if visible {
             self.in_data = !header_row;
         }
-        let mut output = Vec::new();
+        let mut pending = Vec::new();
         let mut present = false;
         let mut column = 0;
         for cell in cells() {
@@ -104,29 +129,17 @@ impl Grid {
                 )?;
                 let column_header = matches!(cell.attr("scope"), Some("col" | "colgroup"))
                     || header_row && !matches!(cell.attr("scope"), Some("row" | "rowgroup"));
-                if emit {
-                    // A data cell spanning different columns has no single inferred
-                    // header. Explicit HTML references must also never be guessed.
-                    let headers = if cell.attr("headers").is_none()
-                        && occupied.iter().all(|c| c.headers == occupied[0].headers)
-                    {
-                        occupied[0].headers.as_slice()
-                    } else {
-                        &[]
-                    };
-                    let (kind, value, unit) = numbers::typed(
-                        &raw,
-                        headers,
-                        header
-                            || cell.attr("headers").is_some()
-                            || colspan > 1
-                            || cell.descendent_elements().any(|el| {
-                                matches!(el.value().name(), "sup" | "sub" | "del" | "s" | "strike")
-                            }),
-                    );
-                    output.push(json!({"column":column,"rowspan":rowspan,"colspan":colspan,
-                    "header":header,"headers":headers,"raw":raw,"kind":kind,"value":value,"unit":unit}));
-                }
+                // Capture the common column path before appending this cell's
+                // own heading. Explicit references are never guessed.
+                let explicit = cell.attr("headers").is_some();
+                let header_count = if emit
+                    && !explicit
+                    && occupied.iter().all(|c| c.headers == occupied[0].headers)
+                {
+                    occupied[0].headers.len()
+                } else {
+                    0
+                };
                 if column_header && !raw.is_empty() {
                     for col in occupied {
                         if col.headers.len() >= LEVELS {
@@ -135,7 +148,23 @@ impl Grid {
                         col.headers.push(raw.clone());
                     }
                 } else if header && !raw.is_empty() {
-                    occupied[0].row_header = Some(raw);
+                    occupied[0].row_header = Some(raw.clone());
+                }
+                if emit {
+                    pending.push(PendingCell {
+                        column,
+                        rowspan,
+                        colspan,
+                        raw,
+                        header,
+                        header_count,
+                        skip_inference: header
+                            || explicit
+                            || colspan > 1
+                            || cell.descendent_elements().any(|el| {
+                                matches!(el.value().name(), "sup" | "sub" | "del" | "s" | "strike")
+                            }),
+                    });
                 }
             }
             column += colspan;
@@ -150,7 +179,11 @@ impl Grid {
             .columns
             .iter()
             .filter(|c| c.until > row_index)
-            .filter_map(|c| c.row_header.as_ref())
+            .filter_map(|c| c.row_header.as_deref())
+            .collect();
+        let output: Vec<_> = pending
+            .into_iter()
+            .map(|cell| cell.render(&self.columns, &row_headers))
             .collect();
         Ok(Some(
             json!({"table_index":table_index,"caption":caption,"row_index":row_index,

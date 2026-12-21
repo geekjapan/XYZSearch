@@ -74,6 +74,12 @@ impl Site {
                 <a href="http://blocked.example/excluded">Rust excluded</a>
                 <a href="http://another.example/useful">Rust related</a>
                 <a rel="nofollow" href="/ignored">Rust ignored</a></article>"#) }))
+            .route("/visibility", get(|| async { Html(r#"<main>Rust collection
+                <a hidden href="http://extras.example/hidden">Rust</a>
+                <a href="http://extras.example/masked">Site <span hidden>Rust</span></a>
+                <a href="http://extras.example/visible"><b>Rust</b> guide</a>
+                </main>"#) }))
+            .route("/visible", get(|| async { Html("<article>Rust guide about borrowing</article>") }))
             .route("/article",get(move||{
                 let remove=removed.load(Ordering::SeqCst);
                 async move { if remove {Html("<meta name='robots' content='noindex'><article>Rust withdrawncanary</article>")}
@@ -149,7 +155,10 @@ impl Site {
         let mut searcher = Searcher::new(settings).unwrap();
         searcher.page_reader = PageReader::new(
             &searcher.settings.outgoing,
-            &[("example.com".into(), address)],
+            &[
+                ("example.com".into(), address),
+                ("extras.example".into(), address),
+            ],
         )
         .unwrap();
         std::fs::write(
@@ -294,6 +303,7 @@ async fn scoped_worker() {
     revoke_during_fetch(&site, &root, &rust, &initial["job_id"], &partial).await;
     withdraw_and_restrict(&site, &root, rust, &partial).await;
     recrawl_converged_sources(&site).await;
+    check_visible_theme_requests(&site).await;
 }
 
 async fn published_search_with_writes_disabled(site: &Site, root: &Path, selected: Value) {
@@ -839,4 +849,23 @@ async fn recrawl_converged_sources(site: &Site) {
         let other = site.find("reader", "unrelated", "stalemarker").await;
         assert_eq!(other["results"][0]["url"], format!("{}/b", site.base));
     }
+}
+
+async fn check_visible_theme_requests(site: &Site) {
+    site.save(json!({
+        "name":"visibility", "seeds":[format!("{}/visibility",site.base)], "keywords":["Rust"],
+        "restrict_css":"main", "max_depth":1,"max_pages":4,"per_host":4,
+        "access":{"managers":["writer"],"readers":["reader"],"origins":["http://extras.example"]}
+    }))
+    .await;
+    site.hits.lock().unwrap().clear();
+    let job = site
+        .tool("writer", "crawl_theme", json!({"name":"visibility"}))
+        .await;
+    let status = site.wait("writer", &job["job_id"]).await;
+    let requests = site.hits.lock().unwrap().clone();
+    println!("theme visibility requests={requests:?}");
+    assert_eq!(requests, ["/visibility", "/visible"]);
+    assert_eq!(status["status"], "completed", "{status}");
+    assert_eq!(status["processed"], 2);
 }
