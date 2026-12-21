@@ -1,0 +1,32 @@
+{
+  "mdn_en": {
+    "repo": "mdn/content",
+    "sha": "3e7da1d2a751f3295e23ba1f394eea58da14a189",
+    "committed_at": "2026-12-21T02:49:12Z",
+    "archive_sha256": "ce33e249d976e692bd852e3ef8093a70871f5ee056ddcc91ccba3fe0c6b92131"
+  },
+  "mdn_ja": {
+    "repo": "mdn/translated-content",
+    "sha": "afdb69d19f0df10f73c9667af149993a38436a74",
+    "committed_at": "2026-12-21T04:07:59Z",
+    "archive_sha256": "4474e4c492a9422280fc8dbf92c770bbb694ff691bb3e6c6060adf0848c5f5c0"
+  },
+  "rust_book": {
+    "repo": "rust-lang/book",
+    "sha": "c976903459e37407cfa6964530ea3469957b3549",
+    "committed_at": "2026-11-25T19:57:13Z",
+    "archive_sha256": "4f385dc23554f78228904047a250e96133d82dd031e09a010fe6c0238aba5b03"
+  },
+  "rust_ja": {
+    "repo": "rust-lang-ja/book-ja",
+    "sha": "5092e5395bf32a65b277c3b1cc1a81ba288c7d46",
+    "committed_at": "2026-02-15T13:00:05Z",
+    "archive_sha256": "7777be4de1a57d01a8c41960693784433cc3198403fab3c4486dcbc86eea7830"
+  },
+  "rust_site": {
+    "repo": "rust-lang/www.rust-lang.org",
+    "sha": "4625b4c7d072e3a00b28c74370f3b1022565ca00",
+    "committed_at": "2026-12-16T05:12:21Z",
+    "archive_sha256": "d92509711312e14bc690e57e632dc21fc44d7620c3eb88b7b0cba9c2c8639bd0"
+  }
+}
