@@ -471,36 +471,60 @@ async fn nofollow_blocks_refresh_and_map_discovery_without_hiding_the_page() {
 }
 
 #[tokio::test]
-async fn revalidation_applies_new_robots_headers_to_the_cached_body() {
-    let site = Router::new().route(
-        "/doc",
-        get(|headers: axum::http::HeaderMap| async move {
-            if headers.contains_key(header::IF_NONE_MATCH) {
-                (
-                    StatusCode::NOT_MODIFIED,
-                    [("x-robots-tag", "none"), ("cache-control", "max-age=60")],
-                    "",
-                )
-            } else {
-                (
-                    StatusCode::OK,
-                    [("etag", "\"1\""), ("cache-control", "max-age=0")],
-                    "article",
-                )
-            }
-        }),
-    );
-    let address = serve(site).await;
-    let app = app(&[("example.com".into(), address)]);
-    let url = format!("http://example.com:{}/doc", address.port());
-    for label in [
-        Value::Null,
-        json!("noindex,nofollow"),
-        json!("noindex,nofollow"),
+async fn revalidation_retains_nofollow_but_discards_noindex_bodies_and_validators() {
+    for (rules, expected, hits) in [
+        ("nofollow", "nofollow", vec![false, true]),
+        ("none", "noindex,nofollow", vec![false, true, false]),
     ] {
-        let (status, result) = get_response(app.clone(), "/scrape", &url).await;
-        assert_eq!(status, StatusCode::OK, "{result}");
-        assert_eq!(result["robots"], label, "{result}");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        let site = Router::new().route(
+            "/doc",
+            get(move |headers: axum::http::HeaderMap| {
+                let conditional = headers.contains_key(header::IF_NONE_MATCH);
+                let mut log = recorded.lock().unwrap();
+                let initial = log.is_empty();
+                log.push(conditional);
+                async move {
+                    if initial {
+                        (
+                            StatusCode::OK,
+                            [("etag", "\"1\""), ("cache-control", "max-age=0")],
+                            "article",
+                        )
+                    } else {
+                        let (status, body) = if conditional {
+                            (StatusCode::NOT_MODIFIED, "")
+                        } else {
+                            (StatusCode::OK, "fresh")
+                        };
+                        (
+                            status,
+                            [("x-robots-tag", rules), ("cache-control", "max-age=60")],
+                            body,
+                        )
+                    }
+                }
+            }),
+        );
+        let address = serve(site).await;
+        let app = app(&[("example.com".into(), address)]);
+        let url = format!("http://example.com:{}/doc", address.port());
+        for (i, label) in [Value::Null, json!(expected), json!(expected)]
+            .iter()
+            .enumerate()
+        {
+            let (status, result) = get_response(app.clone(), "/scrape", &url).await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            assert_eq!(&result["robots"], label, "{result}");
+            let body = if i == 2 && rules == "none" {
+                "fresh"
+            } else {
+                "article"
+            };
+            assert_eq!(result["markdown"], body, "{result}");
+        }
+        assert_eq!(*requests.lock().unwrap(), hits);
     }
 }
 

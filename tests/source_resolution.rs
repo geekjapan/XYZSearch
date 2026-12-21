@@ -43,6 +43,7 @@ const ATOM: &str = r#"<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/A
 
 struct Site {
     app: Router,
+    reader: PageReader,
     base: String,
     hits: Arc<Mutex<Vec<String>>>,
 }
@@ -59,7 +60,9 @@ async fn fixture(root: &Path) -> Site {
             "/page",
             get(|| async { Html("<article>originalsource</article>") }),
         )
-        .route("/noindex", get(|| async { Html("<meta name=robots content=noindex><article>ephemeralsource</article>") }))
+        .route("/noindex", get(|| async { Html("<meta name=robots content=noindex><title>ephemeralsource</title><article>ephemeralsource</article>") }))
+        .route("/header-private", get(|| async { ([("x-robots-tag", "noindex")], "ephemeralsource") }))
+        .route("/to-private", get(|| async { Redirect::temporary("/noindex") }))
         .route("/nofollow", get(|| async { ([("x-robots-tag", "nofollow")], Html("<link rel=alternate href=/copy type=text/markdown><article>nofollowsource</article>")) }))
         .route("/nosnippet", get(|| async { ([("x-robots-tag", "nosnippet")], Html("<article>privatesnippet</article>")) }))
         .route("/login", get(|| async { Html("<form><input type=password>blockedbody</form>") }))
@@ -115,6 +118,7 @@ async fn fixture(root: &Path) -> Site {
     )
     .unwrap();
     Site {
+        reader: searcher.page_reader.clone(),
         app: router(AppState::new(searcher)),
         base,
         hits,
@@ -141,11 +145,21 @@ impl Site {
 async fn source_resolution() {
     // Tool profiles, direct fetch permission and job paths are process-wide.
     let root = tempfile::tempdir().unwrap();
+    let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let vectors = Router::new().fallback(move |uri: axum::http::Uri| {
+        tx.send(uri.path().to_string()).unwrap();
+        async { axum::Json(json!({})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, vectors).await.unwrap() });
     let output = tokio::process::Command::new(std::env::current_exe().unwrap())
         .env("XYZ_ALLOW_FETCH", "1")
         .env("XYZ_ALLOW_INDEX", "1")
         .env("XYZ_TOOLS", "full")
-        .env_remove("XYZ_QDRANT_URL")
+        .env("XYZ_QDRANT_URL", &server)
+        .env("XYZ_LLM_URL", &server)
+        .env("XYZ_EMBED_MODEL", "fixture")
         .env_remove("XYZ_WEBHOOK_URL")
         .env("XYZ_JOB_DIR", root.path())
         .args(["--ignored", "--exact", "resolution_worker", "--nocapture"])
@@ -158,6 +172,9 @@ async fn source_resolution() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // Only withdraw a stale vector, never send the page for embedding.
+    assert!(calls.try_recv().unwrap().ends_with("/points/delete"));
+    assert!(calls.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -296,6 +313,7 @@ async fn resolution_worker() {
     );
     assert_eq!(hits, ["/published", "/copy"]);
     check_advertised_sources(&site).await;
+    check_retention(&site, &root.path().join("index")).await;
 }
 
 async fn check_advertised_sources(site: &Site) {
@@ -358,5 +376,97 @@ async fn check_advertised_sources(site: &Site) {
             assert_eq!(rows[0]["url"], format!("{base}/post"));
             assert_eq!(*site.hits.lock().unwrap(), hits);
         }
+    }
+}
+
+async fn check_retention(site: &Site, index_path: &Path) {
+    let url = format!("{}/noindex", site.base);
+    let jobs = std::path::PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap());
+    LocalIndex::open_for_write(index_path)
+        .unwrap()
+        .upsert_page(&Page {
+            url: &url,
+            title: "previousentry",
+            body: "previousentry",
+            lang: "en",
+            snippet: "",
+        })
+        .unwrap();
+    for write in [true, false] {
+        let job = site
+            .tool(
+                "direct",
+                "crawl_site",
+                json!({"url":url,"max_pages":1,"index":write}),
+            )
+            .await;
+        let id = job["job_id"].as_str().unwrap();
+        let args = json!({"job_id":id});
+        for _ in 0..500 {
+            let status = site.tool("direct", "get_job_status", args.clone()).await;
+            if !matches!(status["status"].as_str(), Some("running" | "queued")) {
+                assert_eq!(status["status"], "completed", "{status}");
+                assert_eq!(status["indexed"], 0);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let result = site.tool("direct", "get_job_results", args).await;
+        let page = &result["page"];
+        assert_eq!(page["robots"], "noindex");
+        let job_folder = jobs.join(id);
+        let data = std::fs::read_to_string(job_folder.join("0")).unwrap();
+        let state: Value =
+            serde_json::from_slice(&std::fs::read(job_folder.join("state")).unwrap()).unwrap();
+        println!(
+            "noindex job write={write} stored-body={} digests={}",
+            page["markdown"].is_string(),
+            state["bodies"].as_object().unwrap().len()
+        );
+        assert!(
+            page["markdown"].is_null() && page["digest"].is_null() && page["fingerprint"].is_null(),
+            "{page}"
+        );
+        assert!(!data.contains("ephemeralsource"));
+        assert_eq!(state["frontier"], json!([]));
+        assert_eq!(state["bodies"], json!({}));
+        let index = LocalIndex::open(index_path).unwrap();
+        assert_eq!(index.document_count(), 1);
+        assert!(!index.has_url(&url));
+    }
+    let watch = site
+        .tool(
+            "direct",
+            "monitor_create",
+            json!({"urls":[url],"interval_seconds":60}),
+        )
+        .await;
+    let id = watch["monitor_id"].as_str().unwrap();
+    let report = site
+        .tool("direct", "monitor_check", json!({"monitor_id":id}))
+        .await;
+    let data = std::fs::read_to_string(jobs.join("monitors").join(id).join("state")).unwrap();
+    let state: Value = serde_json::from_str(&data).unwrap();
+    assert!(!data.contains("ephemeralsource"));
+    assert_eq!(state["pages"], json!({}));
+    assert_eq!(report["urls"], json!([]));
+    assert_eq!(report["active"], false);
+    assert!(report["next_check"].is_null());
+}
+
+#[tokio::test]
+async fn each_explicit_noindex_read_is_fresh() {
+    let root = tempfile::tempdir().unwrap();
+    let site = fixture(root.path()).await;
+    for path in ["/noindex", "/header-private", "/to-private"] {
+        site.hits.lock().unwrap().clear();
+        let url = format!("{}{path}", site.base);
+        for _ in 0..2 {
+            let page = site.reader.read(&url, 4000).await.unwrap();
+            assert!(page.text.contains("ephemeralsource"));
+        }
+        let hits = site.hits.lock().unwrap().clone();
+        assert_eq!(hits.iter().filter(|p| *p == path).count(), 2, "{hits:?}");
+        assert!(site.reader.page_cache().is_empty());
     }
 }
