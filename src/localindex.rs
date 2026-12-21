@@ -1694,6 +1694,101 @@ mod tests {
     }
 
     #[test]
+    fn a_short_topic_in_the_title_can_have_a_more_informative_lead() {
+        let reference = "https://example.test/rollover";
+        let pages = [
+            page(
+                "https://example.test/log",
+                "ログ管理 設定",
+                "記録の閲覧。既定の保存場所を設定できます。",
+            ),
+            page(
+                reference,
+                "記録の整理",
+                "ログ管理で保存場所の設定と使用量を確認します。",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("ログ管理 保存場所 使用量 設定", &pages).unwrap();
+        assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
+    fn a_version_is_stronger_than_its_digits_in_unrelated_places() {
+        let reference = "https://example.test/releases";
+        let pages = [
+            page(
+                "https://example.test/3/tracing",
+                "Bridge tracing",
+                "Change 3 fixed 8 bugs.",
+            ),
+            page(
+                reference,
+                "Bridge changes",
+                "The tracing option was added in 3.8.",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("Bridge 3.8 tracing", &pages).unwrap();
+        assert_eq!(hits[0].url, reference, "{hits:?}");
+    }
+
+    #[test]
+    fn an_unrelated_compound_cannot_stand_in_for_a_named_symbol() {
+        let pages = [
+            page(
+                "https://guide.example/cache_all_items",
+                "cache_all_items",
+                "Cache every item.",
+            ),
+            page(
+                "https://guide.example/cache_items",
+                "cache_items",
+                "Cache selected results.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("cache_items の timeout で結果の再利用を有効にする", &pages)
+                .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].url.ends_with("cache_items"));
+    }
+
+    #[test]
+    fn an_adjacent_member_name_beats_a_later_context_word() {
+        let pages = [
+            page(
+                "https://guide.example/TraceStore/status",
+                "TraceStore: status()",
+                "Inspect status.",
+            ),
+            page(
+                "https://guide.example/TraceStore/read",
+                "TraceStore: read()",
+                "Load trace data.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("TraceStore read when status changes", &pages).unwrap();
+        assert!(hits[0].url.ends_with("/read"), "{hits:?}");
+    }
+
+    #[test]
+    fn matching_all_bigrams_is_not_a_complete_word_in_the_snippet() {
+        let article = |url, snippet| Page {
+            snippet,
+            ..page(url, "通信", "通信 ネットワーク 設定")
+        };
+        let pages = [
+            article(
+                "https://docs.example/general",
+                "通信 ネット通販 アートワーク 設定",
+            ),
+            article("https://docs.example/network", "通信 ネットワーク 設定"),
+        ];
+        let hits = LocalIndex::rank_snapshot("通信 ネットワーク 設定", &pages).unwrap();
+        assert!(hits[0].url.ends_with("/network"));
+    }
+
+    #[test]
     fn comparing_members_of_a_named_type_surfaces_both_members() {
         let pages = [
             page(
