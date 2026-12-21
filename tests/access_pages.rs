@@ -26,6 +26,30 @@ use std::{
 };
 use tower::ServiceExt;
 
+const VISIBILITY: &str = include_str!("fixtures/extraction/visibility.html");
+const EXPECTED: &[&str] = &[
+    "Rust ownership gives each value one owner.",
+    "語句の解説。",
+    "U+200B",
+    "👩‍💻",
+    "✈️",
+    "می‌روم",
+    "क्षि",
+    "é",
+    "press Enter.",
+    "Visible override",
+    "Normal flow",
+    "Positioned text",
+    "名前",
+    "Version history",
+    "Current release",
+    r#"let z = "\u{200b}";"#,
+    "    assert!(x < 3);",
+    "x+1",
+    "borrow",
+    "OK",
+];
+
 const ARTICLE: &str = r#"
     <title>CAPTCHA の仕組み</title>
     <article><p>captchaexample explains what "Verify you are human" means.</p></article>
@@ -59,6 +83,7 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
     let site = Router::new()
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route("/article", get(move || async move { html(ARTICLE) }))
+        .route("/visibility", get(|| async { Html(VISIBILITY) }))
         .route("/check", get(move || async move { html(CHECK) }))
         .route(
             "/markdown",
@@ -499,5 +524,76 @@ async fn measure_access_scrapes() {
             times[n * 95 / 100 - 1]
         );
         assert_eq!(requests, n + 1);
+    }
+}
+
+#[test]
+fn visibility_preserves_prose_code_and_math_in_both_formats() {
+    use rustxng::content::{main_markdown, main_text, parse_html};
+    let page = parse_html(VISIBILITY).unwrap();
+    for text in [main_text(&page), main_markdown(&page, None, usize::MAX)] {
+        assert_eq!(missing(&text), 0);
+        assert!(!text.contains("maskedexample"));
+        assert!(!text.contains("Accessible label"));
+        assert!(!text.contains('\u{200b}'));
+    }
+}
+
+fn missing(text: &str) -> usize {
+    EXPECTED
+        .iter()
+        .filter(|expected| !text.contains(**expected))
+        .count()
+}
+
+#[tokio::test]
+#[ignore = "release benchmark for the local visibility fixture"]
+async fn measure_visibility() {
+    use rustxng::content::{main_markdown, parse_html};
+    let root = tempfile::tempdir().unwrap();
+    let js = std::env::var_os("XYZ_TEST_JS").is_some();
+    let Fixture {
+        app, base, hits, ..
+    } = fixture(root.path(), js).await;
+    let n = if js { 5 } else { 250 };
+    let mut scrape = Vec::new();
+    let mut extraction = Vec::new();
+    let args = json!({"url":format!("{base}/visibility"), "formats":["markdown"]});
+    for i in 0..=n {
+        let started = Instant::now();
+        let document = parse_html(VISIBILITY).unwrap();
+        let markdown = main_markdown(&document, None, usize::MAX);
+        extraction.push(started.elapsed().as_micros());
+        let started = Instant::now();
+        let (status, page) = post(&app, "/v2/scrape", args.clone()).await;
+        scrape.push(started.elapsed().as_micros());
+        assert_eq!(status, StatusCode::OK);
+        let output = page["data"]["markdown"].as_str().unwrap();
+        assert!(output.contains("visibleexample"));
+        for text in [markdown.as_str(), output] {
+            if i == 0 {
+                println!(
+                    "missing={} excluded_hits={}",
+                    missing(text),
+                    text.matches("maskedexample").count()
+                );
+            } else {
+                assert_eq!(missing(text), missing(output));
+                assert_eq!(
+                    text.matches("maskedexample").count(),
+                    output.matches("maskedexample").count()
+                );
+            }
+        }
+    }
+    assert_eq!(hits.load(Ordering::Relaxed), n + 1);
+    for (name, mut times) in [("parse_markdown", extraction), ("scrape", scrape)] {
+        times.remove(0);
+        times.sort_unstable();
+        println!(
+            "js={js} name={name} samples={n} p50_us={} p95_us={} page_requests={n}",
+            times[n / 2],
+            times[(n * 95).div_ceil(100) - 1]
+        );
     }
 }
