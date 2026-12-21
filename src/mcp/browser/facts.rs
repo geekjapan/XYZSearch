@@ -139,16 +139,18 @@ fn schema_fallback(document: &Html, facts: &mut Vec<Fact>) {
     }
     let blocks = Selector::parse("script[type='application/ld+json']").unwrap();
     let max = facts.len() + 32;
+    let mut scripts = crate::content::selection::JsonScripts::new();
     for script in document
         .select(&blocks)
         .take(8)
         .filter(|el| crate::content::visibility::displayed(*el))
     {
-        let raw = script.text().collect::<String>();
-        if raw.len() > 128 * 1024 {
-            continue;
-        }
-        let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+        let Some(root) = script
+            .text()
+            .next()
+            .filter(|text| text.len() <= 128 * 1024)
+            .and_then(|text| scripts.parse(text))
+        else {
             continue;
         };
         if crate::content::selection::restricted(&root) {
@@ -175,7 +177,7 @@ fn schema_fallback(document: &Html, facts: &mut Vec<Fact>) {
             if names && let Some(value) = node["name"].as_str() {
                 facts.extend(fact(Kind::Product, value));
             }
-            if prices {
+            if prices && !crate::content::selection::restricted(&node["offers"]) {
                 match &node["offers"]["price"] {
                     Value::String(value) => facts.extend(fact(Kind::Price, value)),
                     Value::Number(value) => facts.extend(fact(Kind::Price, &value.to_string())),

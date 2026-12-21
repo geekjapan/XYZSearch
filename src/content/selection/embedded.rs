@@ -14,7 +14,6 @@ use crate::content::{normalise, readable, readable_text, visibility};
 const MAX_SCRIPT: usize = 256 * 1024;
 const MAX_TOTAL: usize = 512 * 1024;
 const MAX_NODES: usize = 8192;
-const MAX_DEPTH: usize = 24;
 const MAX_SCRIPTS: usize = 32;
 const MAX_TIME: Duration = Duration::from_millis(50);
 
@@ -37,34 +36,41 @@ pub(crate) fn restricted(value: &Value) -> bool {
             .is_some_and(|v| matches!(v.as_str(), Some("private" | "draft" | "restricted")))
 }
 
-fn within_bounds(value: &Value, depth: usize, remaining: &mut usize) -> bool {
-    if *remaining == 0 || depth > MAX_DEPTH {
-        return false;
-    }
-    *remaining -= 1;
-    match value {
-        Value::Array(a) => a.iter().all(|v| within_bounds(v, depth + 1, remaining)),
-        Value::Object(o) => o.values().all(|v| within_bounds(v, depth + 1, remaining)),
-        _ => true,
-    }
+pub(crate) fn article_type(value: &Value) -> bool {
+    matches!(
+        value.get("@type").and_then(Value::as_str),
+        Some("Article" | "TechArticle" | "NewsArticle" | "BlogPosting" | "ScholarlyArticle")
+    )
 }
 
-struct Budget {
+pub(crate) struct JsonScripts {
     bytes: usize,
     nodes: usize,
     deadline: Instant,
 }
 
-impl Budget {
-    fn parse(&mut self, text: &str) -> Option<Value> {
+impl JsonScripts {
+    pub(crate) fn new() -> Self {
+        Self {
+            bytes: MAX_TOTAL,
+            nodes: MAX_NODES,
+            deadline: Instant::now() + MAX_TIME,
+        }
+    }
+
+    pub(crate) fn parse(&mut self, text: &str) -> Option<Value> {
         self.bytes = self.bytes.checked_sub(text.len())?;
         if text.len() > MAX_SCRIPT || Instant::now() >= self.deadline {
             return None;
         }
-        let value = serde_json::from_str(text).ok()?;
-        (within_bounds(&value, 0, &mut self.nodes) && Instant::now() < self.deadline)
-            .then_some(value)
+        crate::content::document::embedded_json(text, &mut self.nodes, self.deadline)
     }
+}
+
+fn same_page(url: &Url, value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 4096
+        && url.join(value).is_ok_and(|target| target == *url)
 }
 
 struct Evidence<'a> {
@@ -75,15 +81,11 @@ struct Evidence<'a> {
 
 impl Evidence<'_> {
     fn verify(&self, node: &Value, source: BodySource) -> Option<Selection> {
-        if restricted(node) || self.url.join(node.get("url")?.as_str()?).ok()? != *self.url {
+        if restricted(node) || !same_page(self.url, node.get("url")?.as_str()?) {
             return None;
         }
         let (title, body) = if source == BodySource::JsonLd {
-            if !matches!(
-                node.get("@type")?.as_str()?,
-                "Article" | "TechArticle" | "NewsArticle" | "BlogPosting" | "ScholarlyArticle"
-            ) || node.get("isAccessibleForFree")? != true
-            {
+            if !article_type(node) || node.get("isAccessibleForFree")? != true {
                 return None;
             }
             ("headline", "articleBody")
@@ -109,7 +111,7 @@ impl Evidence<'_> {
         })
     }
 
-    fn read(&self, kind: BodySource, data: &Value, budget: &mut Budget) -> Option<Selection> {
+    fn read(&self, kind: BodySource, data: &Value, budget: &mut JsonScripts) -> Option<Selection> {
         use BodySource::*;
         if restricted(data) {
             return None;
@@ -157,31 +159,37 @@ fn nuxt_article(data: &Value) -> Option<Value> {
         let at = |v: &Value| table.get(usize::try_from(v.as_u64()?).ok()?);
         let root = table.first()?;
         let page = at(root.get("data")?)?;
-        let article = at(page.get("article")?)?.as_object()?;
-        let mut fields = serde_json::Map::new();
-        for key in [
-            "url",
-            "title",
-            "body",
-            "visibility",
-            "status",
-            "isAccessibleForFree",
-            "isPublic",
-            "requiresLogin",
-            "requiresAuth",
-            "isPrivate",
-            "paywalled",
-            "private",
-        ] {
-            let Some(index) = article.get(key) else {
-                continue;
-            };
-            let value = at(index)?;
-            if !value.is_array() && !value.is_object() {
+        let scalar_fields = |node: &Value| {
+            let mut fields = serde_json::Map::new();
+            for key in [
+                "url",
+                "title",
+                "body",
+                "visibility",
+                "status",
+                "isAccessibleForFree",
+                "isPublic",
+                "requiresLogin",
+                "requiresAuth",
+                "isPrivate",
+                "paywalled",
+                "private",
+            ] {
+                let Some(index) = node.get(key) else {
+                    continue;
+                };
+                let value = at(index)?;
+                if value.is_array() || value.is_object() {
+                    return None;
+                }
                 fields.insert(key.to_owned(), value.clone());
             }
+            Some(Value::Object(fields))
+        };
+        if restricted(&scalar_fields(root)?) || restricted(&scalar_fields(page)?) {
+            return None;
         }
-        Some(Value::Object(fields))
+        scalar_fields(at(page.get("article")?)?)
     } else {
         let page = data.get("data")?;
         if restricted(page) {
@@ -192,13 +200,12 @@ fn nuxt_article(data: &Value) -> Option<Value> {
 }
 
 pub(super) fn article(html: &Html, url: &Url) -> Option<Selection> {
-    let mut budget = Budget {
-        bytes: MAX_TOTAL,
-        nodes: MAX_NODES,
-        deadline: Instant::now() + MAX_TIME,
-    };
+    let mut budget = JsonScripts::new();
+    let region =
+        crate::content::main_container(html).or_else(|| crate::content::body_element(html))?;
     let first = |css: &str| {
-        html.select(&Selector::parse(css).ok()?)
+        region
+            .select(&Selector::parse(css).ok()?)
             .take(64)
             .find(|el| readable(*el))
             .map(readable_text)
@@ -251,7 +258,7 @@ fn script_kind(el: ElementRef<'_>, url: &Url) -> Option<BodySource> {
         "application/json" if el.attr("id") == Some("__NUXT_DATA__") => Some(BodySource::Nuxt),
         "application/json"
             if el.attr("data-sveltekit-fetched").is_some()
-                && url.join(el.attr("data-url")?).ok()? == *url =>
+                && same_page(url, el.attr("data-url")?) =>
         {
             Some(BodySource::SvelteKit)
         }

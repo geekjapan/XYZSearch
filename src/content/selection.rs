@@ -5,14 +5,14 @@
 use std::sync::LazyLock;
 
 use rmcp::schemars::{self, JsonSchema};
-use scraper::{ElementRef, Html, Selector};
+use scraper::{ElementRef, Html};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::{Layout, Visibility};
 
 mod embedded;
-pub(crate) use embedded::restricted;
+pub(crate) use embedded::{JsonScripts, article_type, restricted};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -146,15 +146,15 @@ pub(crate) fn automatic(url: &Url, raw: &str) -> Result<Option<Selection>, Strin
 }
 
 fn sufficient(html: &Html) -> bool {
-    let text = super::main_text_limited(html, 4096);
-    let chars = text.chars().filter(|c| !c.is_whitespace()).count();
-    if chars >= 200 {
-        return true;
-    }
-    static BODY: LazyLock<Selector> = LazyLock::new(|| Selector::parse("body").unwrap());
-    let Some(body) = html.select(&BODY).next() else {
+    let Some(body) = super::main_container(html).or_else(|| super::body_element(html)) else {
         return false;
     };
+    let text = super::readable_text(body);
+    let chars = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .take(200)
+        .count();
     let mut sections = 0;
     let mut headings = 0;
     let mut paragraphs = 0;
@@ -164,22 +164,39 @@ fn sufficient(html: &Html) -> bool {
     let mut links = 0;
     let mut table_rows = 0;
     let mut code = false;
+    let mut example = false;
     let mut product = false;
     let mut price = false;
+    let mut priced_row = false;
     for element in super::field_nodes(body)
         .take(4096)
         .filter_map(ElementRef::wrap)
     {
         let class = |name| element.value().classes().any(|item| item == name);
+        let has_number = || {
+            super::field_nodes(element)
+                .take(128)
+                .filter_map(|node| node.value().as_text())
+                .any(|text| text.chars().take(512).any(|c| c.is_ascii_digit()))
+        };
         match element.value().name() {
             "article" => cards += 1,
             "section" => sections += 1,
             "h1" | "h2" | "h3" => headings += 1,
             "p" => paragraphs += 1,
-            "pre" | "code" => code = true,
+            "pre" | "code" => {
+                code = true;
+                example |= super::field_nodes(element)
+                    .take(128)
+                    .filter_map(|node| node.value().as_text())
+                    .any(|text| !text.trim().is_empty());
+            }
             "li" => items += 1,
             "a" if element.attr("href").is_some() => links += 1,
-            "tr" => table_rows += 1,
+            "tr" => {
+                table_rows += 1;
+                priced_row |= has_number();
+            }
             _ => {}
         }
         replies += usize::from(class("reply") || class("comment") || class("post"));
@@ -190,13 +207,15 @@ fn sufficient(html: &Html) -> bool {
             || element
                 .attr("itemtype")
                 .is_some_and(|t| t.ends_with("/Product"));
-        price |= class("price") || element.attr("itemprop") == Some("price");
+        if class("price") || element.attr("itemprop") == Some("price") {
+            price |= has_number();
+        }
     }
     if product {
-        return headings > 0 && (price || table_rows >= 2);
+        return headings > 0 && (price || (table_rows >= 2 && priced_row));
     }
     if code {
-        return chars >= 24 && headings > 0;
+        return example && chars >= 24 && headings > 0;
     }
     if replies > 0 {
         return replies >= 2 && chars >= 40;
@@ -210,7 +229,7 @@ fn sufficient(html: &Html) -> bool {
     if sections >= 2 {
         return headings >= 2 && paragraphs >= 2 && chars >= 50;
     }
-    paragraphs > 0 && headings > 0 && chars >= 64
+    chars >= 200 || (paragraphs > 0 && headings > 0 && chars >= 64)
 }
 
 #[cfg(test)]

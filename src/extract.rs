@@ -692,6 +692,39 @@ impl<'b> Fields<'b> {
                 true
             }
             serde_json::Value::Object(_) if crate::content::selection::restricted(value) => true,
+            serde_json::Value::Object(_)
+                if crate::content::selection::article_type(value)
+                    || value.get("articleBody").is_some() =>
+            {
+                for name in [
+                    "@type",
+                    "@id",
+                    "url",
+                    "headline",
+                    "name",
+                    "datePublished",
+                    "dateModified",
+                    "inLanguage",
+                    "author",
+                    "publisher",
+                ] {
+                    let Some(field) = value.get(name) else {
+                        continue;
+                    };
+                    let dot = if path.is_empty() { "" } else { "." };
+                    if field.is_string() && !self.flatten_under(&[dot, name], field, path, depth) {
+                        return false;
+                    }
+                    if matches!(name, "author" | "publisher")
+                        && !crate::content::selection::restricted(field)
+                        && let Some(byline) = field.get("name").filter(|v| v.is_string())
+                        && !self.flatten_under(&[dot, name, ".name"], byline, path, depth)
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
             serde_json::Value::Object(map) => map.iter().all(|(key, value)| {
                 if matches!(
                     key.as_str(),
@@ -773,17 +806,20 @@ fn jsonld_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> V
         return Vec::new();
     };
     let mut records = Vec::new();
-    for (index, element) in document.select(&selector).enumerate() {
+    let mut scripts = crate::content::selection::JsonScripts::new();
+    for (index, element) in document.select(&selector).take(32).enumerate() {
         if records.len() >= limit || budget.bytes.get() == 0 {
             break;
         }
         if !crate::content::visibility::displayed(element) {
             continue;
         }
-        let raw = element.text().collect::<String>();
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        let Some(value) = element.text().next().and_then(|raw| scripts.parse(raw)) else {
             continue;
         };
+        if crate::content::selection::restricted(&value) {
+            continue;
+        }
         // A graph container holds several records; anything else is one record.
         if let Some(graph) = value.get("@graph").and_then(|g| g.as_array()) {
             for (position, item) in graph.iter().enumerate() {
