@@ -126,6 +126,7 @@ struct Article {
     #[serde(skip_serializing_if = "Option::is_none")]
     details: Option<Details>,
     date: String,
+    source_dates: BTreeMap<Source, String>,
     url: String,
     title: String,
     snippet: String,
@@ -448,8 +449,9 @@ impl McpServer {
                     _ if social::classify(url).is_some() => Evidence::UrlOnly,
                     _ => Evidence::SearchSnippet,
                 };
-                let mut incoming = Article {
+                let incoming = Article {
                     date: date.to_string(),
+                    source_dates: BTreeMap::new(),
                     url: url.clone(),
                     title: if source == X {
                         hit.title.clone()
@@ -463,19 +465,27 @@ impl McpServer {
                 };
                 let article = match articles.entry(dedup_key(url)) {
                     std::collections::btree_map::Entry::Vacant(entry) => entry.insert(incoming),
-                    std::collections::btree_map::Entry::Occupied(mut entry) => {
-                        if source.provider().is_some() && entry.get().details.is_none() {
-                            incoming.engagement = std::mem::take(&mut entry.get_mut().engagement);
-                            entry.insert(incoming);
+                    std::collections::btree_map::Entry::Occupied(entry) => {
+                        let current = entry.into_mut();
+                        if source.provider().is_some() && current.details.is_none() {
+                            current.evidence = incoming.evidence;
+                            current.details = incoming.details;
+                            current.url = incoming.url;
+                            current.title = incoming.title;
+                            current.snippet = incoming.snippet;
                         }
-                        entry.into_mut()
+                        current
                     }
                 };
                 if article.engagement.contains_key(&source) {
                     continue;
                 }
-                if date.to_string() < article.date {
-                    article.date = date.to_string()
+                let source_date = article
+                    .source_dates
+                    .entry(source)
+                    .or_insert_with(|| date.to_string());
+                if *source_date < article.date {
+                    article.date.clone_from(source_date);
                 }
                 let dates = observed.get_or_insert(Window {
                     start: date,

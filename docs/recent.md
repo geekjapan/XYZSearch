@@ -111,7 +111,7 @@ For a successfully retrieved video, the server calls [captions.list](https://dev
 
 ## Coverage and outcomes
 
-`comparison.<source>.articles` counts the distinct dated sample, never the total number of posts. A shared URL counts once per source and once in the timeline on its earliest observed date. Metrics retain their native units. Missing metrics are unknown. Fewer than two observed dates sets `insufficient_period` to true.
+`comparison.<source>.articles` counts the distinct dated sample, never the total number of posts. A shared URL counts once per source and once in the timeline on its earliest observed date. Read `timeline[].source_dates` to distinguish the date supplied by a web engine from the publication date returned by the official API. A later API match supplies the citation and content without moving the first observation. Metrics retain their native units. Missing metrics are unknown. Fewer than two observed dates sets `insufficient_period` to true.
 
 - `effective_start` and `effective_end` give the applied UTC date filter on a successful search. A 30-day request to X uses seven UTC dates and reports `recent_window_only`.
 - `observed_start` and `observed_end` cover the dated sample actually returned. `outside_window` and `undated_excluded` count excluded results. Unobserved dates have unknown activity.

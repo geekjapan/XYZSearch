@@ -424,3 +424,50 @@ async fn accessible_replies_survive_deleted_parents_without_preserving_their_ide
     assert!(!out.to_string().contains("removed123"));
     assert!(!out.to_string().contains("Removed text"));
 }
+
+#[tokio::test]
+async fn a_shared_post_keeps_the_earliest_observation_and_attributed_publication_date() {
+    let today = Utc::now().date_naive();
+    let previous = today.pred_opt().unwrap();
+    let (mut server, requests) = fixture(move |uri, _| match uri.path() {
+        "/oauth.reddit.com/search" => axum::Json(listing(vec![post("ab123")])).into_response(),
+        "/yacysearch.json" => axum::Json(json!({"channels":[{"items":[{
+            "link":"https://redd.it/ab123","title":"Earlier discovery of sample post",
+            "description":"Public search snippet","pubDate":format!("{previous}T17:00:00Z")
+        }]}]}))
+        .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    })
+    .await;
+    let mut engine = crate::settings::EngineConfig::new("web", "yacy", "ya", &["general"]);
+    engine.base_url = server.providers.origin.clone();
+    let mut settings = (*server.searcher.settings).clone();
+    settings.engines = vec![engine];
+    server.searcher = Arc::new(Searcher::new(settings).unwrap());
+    let client = connect(server).await;
+    let out = call(
+        &client,
+        "get_timeline",
+        json!({"mode":"external","query":"sample","sources":["web","reddit"],"days":3}),
+    )
+    .await;
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        out["comparison"]["web"]["observed_start"],
+        previous.to_string()
+    );
+    assert_eq!(
+        out["comparison"]["reddit"]["observed_start"],
+        today.to_string()
+    );
+    assert_eq!(out["timeline"].as_array().unwrap().len(), 1);
+    let article = &out["timeline"][0];
+    assert_eq!(article["date"], previous.to_string());
+    assert_eq!(article["source_dates"]["web"], previous.to_string());
+    assert_eq!(article["source_dates"]["reddit"], today.to_string());
+    assert_eq!(article["details"]["provider"], "reddit");
+    assert_eq!(article["title"], "Sample post ab123");
+    assert_eq!(article["engagement"]["reddit"]["score"], 15);
+    assert_eq!(out["trends"][previous.to_string()], 1);
+    assert!(out["trends"].get(today.to_string()).is_none());
+}
