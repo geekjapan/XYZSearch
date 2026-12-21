@@ -393,7 +393,7 @@ fn first_numeric_discrepancy<'a>(
 
 /// `1,234.50` -> `1234.5` so equal numbers compare equal across formats.
 /// Textual normalization preserves precision and the sign of negative values.
-fn canonical_number(raw: &str) -> String {
+pub(super) fn canonical_number(raw: &str) -> String {
     let (sign, digits) = match raw.chars().next() {
         Some('-') => ("-", &raw[1..]),
         // U+2212, the typographic minus many pages use.
