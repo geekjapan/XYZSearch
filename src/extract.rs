@@ -49,6 +49,36 @@ const MAX_JSON_DEPTH: usize = 32;
 /// tables and lists are read once per level, so size alone is no bound.
 const MAX_EXTRACTION_WORK: usize = 32 * 1024 * 1024;
 
+/// A candidate is an untrusted reference, never evidence that a read is allowed.
+#[derive(Clone, Debug, serde::Serialize, JsonSchema)]
+pub struct SourceLink {
+    pub url: String,
+    pub kind: SourceKind,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    Local,
+    Page,
+    Markdown,
+    Distribution,
+}
+
+/// Reject unusable references before displaying them. DNS, robots and every
+/// redirect are checked by the reader only when the caller selects the URL.
+pub(crate) fn source_url(input: &str) -> Option<reqwest::Url> {
+    if input.len() > 4096 || !input.contains("://") || input.chars().any(char::is_control) {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(input).ok()?;
+    if !crate::fetch::is_fetchable(&url) || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    url.set_fragment(None);
+    (url.as_str().len() <= 4096).then_some(url)
+}
+
 /// Where one URL in a `/map` answer came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]

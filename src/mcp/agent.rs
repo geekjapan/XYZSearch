@@ -170,6 +170,7 @@ impl McpServer {
             + Self::extraction_router()
             + Self::firecrawl_router()
             + Self::recent_router()
+            + Self::source_router()
             + Self::vector_router();
         for tool in router.list_all() {
             let name = tool.name.as_ref();
@@ -192,7 +193,11 @@ impl McpServer {
                         || name.starts_with("search")
                         || matches!(
                             name,
-                            "read_page" | "multi_search" | "find_similar" | "search_suggest"
+                            "read_page"
+                                | "resolve_source"
+                                | "multi_search"
+                                | "find_similar"
+                                | "search_suggest"
                         )
                 }
                 "crawler" => {
@@ -214,7 +219,10 @@ impl McpServer {
                         || name.contains("job")
                         || matches!(name, "get_links" | "get_metadata" | "read_passages")
                         || name.starts_with("extract")
-                        || matches!(name, "map_site" | "extract" | "read_page")
+                        || matches!(
+                            name,
+                            "map_site" | "extract" | "read_page" | "resolve_source"
+                        )
                 }
                 "research" => {
                     name.contains("research")
@@ -226,7 +234,11 @@ impl McpServer {
                         || name.starts_with("search")
                         || matches!(
                             name,
-                            "read_page" | "multi_search" | "find_similar" | "search_suggest"
+                            "read_page"
+                                | "resolve_source"
+                                | "multi_search"
+                                | "find_similar"
+                                | "search_suggest"
                         )
                 }
                 "custom" => std::env::var("XYZ_CUSTOM_TOOLS")
