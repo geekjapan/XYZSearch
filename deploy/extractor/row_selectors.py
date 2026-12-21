@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from lxml import etree, html
 from lxml.cssselect import CSSSelector
 
-from row_recovery import Shape, identity, match_rows, product, recover, shape, tag, value_kind
+from row_recovery import Shape, field_role, identity, match_rows, product, recover, shape, tag, value_kind
 
 PUBLIC = {"href", "src", "alt", "title", "lang", "datetime", "itemprop", "data-sku", "data-product-id"}
 # These support ordinary selectors, never attribute extraction or retention.
@@ -144,6 +144,8 @@ def extract(markup, syntax, selector, fields, validator, *, attributes, generate
                 reason = "missing"
             elif saved and value is not None and product(node) != saved.product:
                 value, reason = None, "identity_mismatch"
+            elif saved and value is not None and saved.role and field_role(node) not in (0, saved.role):
+                value, reason = None, "role_mismatch"
             elif saved and value is not None and value_kind(value) != saved.kind:
                 value, reason = None, "type_mismatch"
             if value is not None and generate:
