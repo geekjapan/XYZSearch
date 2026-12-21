@@ -16,6 +16,9 @@ pub struct Readiness {
     pub engines: usize,
     /// Whether a local index is available.
     pub local_index: bool,
+    /// Content identifier of the generation actually serving queries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
     /// Why the instance cannot search. Empty when `ready` is true.
     pub reasons: Vec<String>,
     /// Configured sources that are broken, whether or not others can answer.
@@ -55,6 +58,7 @@ impl Readiness {
             ready,
             engines,
             local_index,
+            generation: None,
             reasons,
             degraded: Vec::new(),
         }
@@ -104,6 +108,7 @@ mod tests {
                 ready: true,
                 engines: 1,
                 local_index: false,
+                generation: None,
                 reasons: Vec::new(),
                 degraded: Vec::new()
             }

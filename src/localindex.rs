@@ -6,6 +6,7 @@ mod lemma;
 pub mod maintenance;
 mod mixed_script;
 mod query;
+mod release;
 pub mod schedule;
 pub mod schema;
 pub mod tokenizer;
@@ -94,6 +95,7 @@ const RECENCY_HALF_DAYS: f32 = 30.0;
 
 /// An opened local index.
 pub struct LocalIndex {
+    generation: Option<String>,
     path: PathBuf,
     index: Index,
     graph: crate::ranking::Cache,
@@ -159,7 +161,15 @@ impl LocalIndex {
     /// Open the index for reading. Safe to call from any number of processes,
     /// including while a crawl is writing.
     pub fn open(path: &Path) -> Result<Self, String> {
+        if release::managed(path)? {
+            return release::open(path);
+        }
         Self::open_inner(path, false, false)
+    }
+
+    /// Identifier of the verified release backing this reader, if managed.
+    pub fn generation(&self) -> Option<&str> {
+        self.generation.as_deref()
     }
 
     /// Open the index for writing. Only one process may hold this at a time.
@@ -174,6 +184,10 @@ impl LocalIndex {
     fn open_inner(path: &Path, writable: bool, create: bool) -> Result<Self, String> {
         let path = maintenance::resolve(path)?;
         let path = path.as_path();
+        let immutable = release::sealed(path);
+        if writable && (immutable || release::managed(path)?) {
+            return Err("published index generations are read-only".into());
+        }
         let operation_lock = writable
             .then(|| maintenance::lock_operation(path))
             .transpose()?;
@@ -208,7 +222,11 @@ impl LocalIndex {
         }
         let reader = index
             .reader_builder()
-            .reload_policy(ReloadPolicy::OnCommitWithDelay)
+            .reload_policy(if immutable {
+                ReloadPolicy::Manual
+            } else {
+                ReloadPolicy::OnCommitWithDelay
+            })
             .try_into()
             .map_err(|error| format!("reader: {error}"))?;
         let writer = writable.then(|| new_writer(&index)).transpose()?;
@@ -217,6 +235,7 @@ impl LocalIndex {
             IndexMeta::current(&index, indexed_now()).save(path)?;
         }
         Ok(Self {
+            generation: None,
             path: path.to_path_buf(),
             index,
             graph: crate::ranking::Cache::new(path),

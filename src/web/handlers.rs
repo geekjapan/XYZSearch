@@ -1546,7 +1546,7 @@ pub async fn healthz() -> Response {
 pub async fn readyz(State(state): State<AppState>) -> Response {
     // The CLI (`--check-config`) evaluates the same structure, so the endpoint
     // and the startup check cannot disagree about what "ready" means.
-    let readiness = crate::diagnostics::Readiness::evaluate(
+    let mut readiness = crate::diagnostics::Readiness::evaluate(
         state.settings(),
         state.searcher.registry.len(),
         Some(state.searcher.has_open_index()),
@@ -1556,6 +1556,11 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
         state.searcher.local_index.is_some(),
         state.searcher.wiki_index.is_some(),
     );
+    readiness.generation = state
+        .searcher
+        .local_index
+        .get()
+        .and_then(|index| index.generation().map(str::to_owned));
     let status = if readiness.ready {
         StatusCode::OK
     } else {
@@ -1895,6 +1900,7 @@ mod tests {
             ready: true,
             engines: 1,
             local_index: false,
+            generation: None,
             reasons: Vec::new(),
             degraded: Vec::new(),
         };
