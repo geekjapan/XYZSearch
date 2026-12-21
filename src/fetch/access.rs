@@ -44,6 +44,13 @@ impl AccessIssue {
         }
     }
 
+    pub(crate) fn for_navigation(status: u16, challenged: bool) -> Option<Self> {
+        if challenged {
+            return Some(Self::Challenge);
+        }
+        Self::for_status(status)
+    }
+
     /// A provider can challenge a 2xx body or an error response.
     pub fn challenged(headers: &reqwest::header::HeaderMap) -> bool {
         headers.get_all("cf-mitigated").iter().any(|value| {

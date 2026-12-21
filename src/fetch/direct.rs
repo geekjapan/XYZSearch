@@ -1432,7 +1432,8 @@ impl PageReader {
             )
             .await
             {
-                Ok(rendered) => {
+                Ok(super::render::Output::Blocked(issue)) => return Err(FetchError::Access(issue)),
+                Ok(super::render::Output::Html(rendered)) => {
                     *content = super::check_html(url, rendered).await?;
                     if let Some(pending) = fetched.pending.take() {
                         fetched.generation =
@@ -2729,7 +2730,9 @@ mod tests {
                     if url.ends_with("failure") {
                         return Json(json!({"success":false}));
                     }
-                    Json(json!({"success":true,"data":{"rawHtml":"<p>generated</p>","metadata":{"url":url,"statusCode":200}}}))
+                    let status = if url.ends_with("limited") { 429 } else { 200 };
+                    let body = if url.ends_with("gate") { "<p>Verify you are human</p>" } else { "<p>generated</p>" };
+                    Json(json!({"success":true,"data":{"rawHtml":body,"metadata":{"url":url,"statusCode":status}}}))
                 }
             }))
             .fallback({
@@ -2759,7 +2762,7 @@ mod tests {
         let log = String::from_utf8_lossy(&child.stdout);
         assert!(child.status.success() && log.contains("1 passed"), "{log}");
         assert_eq!(loads.load(SeqCst), 2);
-        assert_eq!(renders.load(SeqCst), 3);
+        assert_eq!(renders.load(SeqCst), 5);
     }
 
     #[tokio::test]
@@ -2807,6 +2810,13 @@ mod tests {
             .unwrap();
         assert_eq!(page.text.as_ref(), "static");
 
+        for (path, kind) in [("gate", "challenge"), ("limited", "rate_limited")] {
+            let url = format!("http://example.org/js/{path}");
+            let error = reader.read(&url, 100).await.unwrap_err();
+            assert_eq!(classify_fetch_error(&error), kind, "{error}");
+            let key = PageCache::key(&url.parse().unwrap(), None);
+            assert!(reader.page_cache().get_stale(&key).is_none());
+        }
         let page = reader
             .read("http://example.org/js/failure", 100)
             .await

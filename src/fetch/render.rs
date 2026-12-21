@@ -106,6 +106,10 @@ enum Message {
     Html {
         body: String,
     },
+    Blocked {
+        status_code: u16,
+        challenged: bool,
+    },
     Error {
         message: String,
     },
@@ -205,12 +209,17 @@ impl RenderInput {
     }
 }
 
+pub(super) enum Output {
+    Html(String),
+    Blocked(super::AccessIssue),
+}
+
 pub(super) async fn render(
     client: &reqwest::Client,
     command: &[String],
     page: RenderInput,
     language: &AcceptLanguage,
-) -> Result<String, String> {
+) -> Result<Output, String> {
     let client = client.clone();
     let command = command.to_vec();
     let language = language.clone();
@@ -235,7 +244,7 @@ async fn run(
     page: RenderInput,
     language: AcceptLanguage,
     cancelled: &mut tokio::sync::oneshot::Receiver<()>,
-) -> Result<String, String> {
+) -> Result<Output, String> {
     let max_bytes = page.max_bytes;
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let mut process = tokio::process::Command::new(&command[0]);
@@ -297,7 +306,17 @@ async fn run(
                             super::direct::body_limit_label(max_bytes)
                         ));
                     }
-                    break String::from_utf8(bytes).map_err(|_| "rendered HTML is not UTF-8")?;
+                    let html =
+                        String::from_utf8(bytes).map_err(|_| "rendered HTML is not UTF-8")?;
+                    break Output::Html(html);
+                }
+                Message::Blocked {
+                    status_code,
+                    challenged,
+                } => {
+                    let issue = super::AccessIssue::for_navigation(status_code, challenged)
+                        .ok_or("invalid renderer access status")?;
+                    break Output::Blocked(issue);
                 }
                 Message::Error { message } => {
                     let message: String = message.chars().take(1024).collect();

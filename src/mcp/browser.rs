@@ -4,6 +4,7 @@
 pub(super) mod facts;
 
 use super::*;
+use crate::fetch::AccessIssue;
 use scraper::Element;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -127,6 +128,13 @@ struct ActionScrape {
     #[serde(default)]
     #[schemars(length(max = 12))]
     actions: Vec<Action>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentUnavailable {
+    status_code: u16,
+    challenged: bool,
 }
 
 #[derive(Deserialize)]
@@ -280,29 +288,60 @@ impl McpServer {
             .send()
             .await
             .map_err(|_| "browser unavailable or timed out")?;
-        if !response.status().is_success() {
-            return Err(format!("browser operation failed ({})", response.status()));
+        let status = response.status();
+        if !status.is_success() && status != reqwest::StatusCode::BAD_GATEWAY {
+            return Err(format!("browser operation failed ({status})"));
         }
+        let limit = if status.is_success() { 4_100_000 } else { 1024 };
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
             .map_err(|_| "incomplete browser response")?
         {
-            if body.len() + chunk.len() > 4_100_000 {
+            if body.len() + chunk.len() > limit {
                 return Err("browser response too large".into());
             }
             body.extend_from_slice(&chunk);
+        }
+        if !status.is_success() {
+            if let Ok(reply) = serde_json::from_slice::<DocumentUnavailable>(&body)
+                && let Some(issue) =
+                    AccessIssue::for_navigation(reply.status_code, reply.challenged)
+            {
+                return Err(issue.to_string());
+            }
+            return Err(format!("browser operation failed ({status})"));
         }
         serde_json::from_slice(&body).map_err(|_| "invalid browser response".into())
     }
 
     async fn browser_document(&self, operation: &str, payload: Value) -> Result<Document, String> {
-        let document: Document = self.browser_call(operation, payload).await?;
-        if document.html.len() > 2_000_000 {
-            return Err("browser document exceeds 2 MB".into());
+        let mut document: Document = self.browser_call(operation, payload).await?;
+        let checked = async {
+            if document.html.len() > 2_000_000 {
+                return Err("browser document exceeds 2 MB".to_string());
+            }
+            self.pages.check_browser_target(&document.url).await?;
+            if let Some(issue) = document
+                .http
+                .as_ref()
+                .and_then(|http| AccessIssue::for_status(http.status_code))
+            {
+                return Err(issue.to_string());
+            }
+            let url = reqwest::Url::parse(&document.url).map_err(|_| "invalid browser URL")?;
+            let html = std::mem::take(&mut document.html);
+            document.html = crate::fetch::check_html(&url, html).await?;
+            Ok(())
         }
-        self.pages.check_browser_target(&document.url).await?;
+        .await;
+        if checked.is_err() && operation != "scrape" && check_id(&document.id).is_ok() {
+            let _ = self
+                .browser_call::<Closed>("close", json!({"id":document.id}))
+                .await;
+        }
+        checked?;
         Ok(document)
     }
 
@@ -399,7 +438,10 @@ impl McpServer {
         let page = self
             .browser_document("scrape", json!({"url":args.url,"actions":actions}))
             .await
-            .inspect_err(|_| crate::web::scrape_api::log_scrape_failure("browser", None))?;
+            .inspect_err(|message| {
+                let kind = AccessIssue::from_message(message).map_or("browser", AccessIssue::kind);
+                crate::web::scrape_api::log_scrape_failure(kind, None);
+            })?;
         let served = crate::fetch::ServedBody::Markup {
             http: page.http,
             body: page.html,
@@ -466,6 +508,17 @@ mod tests {
             assert_eq!(body["id"], ID);
         } else {
             assert_eq!(body["url"], url);
+        }
+        if body["actions"][0]["milliseconds"] == 75 {
+            return axum::Json(json!({
+                "url":url, "title":"Waited", "html":"<main>人間であることを確認してください。</main>", "id":ID
+            }));
+        }
+        if body["actions"][0]["milliseconds"] == 80 {
+            return axum::Json(json!({
+                "url":url, "title":"Waited", "html":"<main>Private</main>", "id":ID,
+                "http":{"status_code":403}
+            }));
         }
         let text = match op.as_str() {
             "create" => "Ready",
@@ -566,6 +619,22 @@ mod tests {
             "button"
         );
         let actions = json!([{"type":"click","selector":"button"}]);
+        for (milliseconds, kind) in [(75, "challenge"), (80, "access_denied")] {
+            let wait = json!([{"type":"wait","milliseconds":milliseconds}]);
+            for (name, args) in [
+                (
+                    "scrape_page",
+                    json!({"url":url,"formats":"raw","actions":wait}),
+                ),
+                ("interact", json!({"session_id":ID,"actions":wait})),
+            ] {
+                let reply = call(name, args).await;
+                assert_eq!(reply.is_error, Some(true), "{reply:?}");
+                let message = &reply.content[0].as_text().unwrap().text;
+                assert!(message.ends_with(&format!("[{kind}]")), "{message}");
+                assert!(!message.contains("人間") && !message.contains("Private"));
+            }
+        }
         let log = tempfile::NamedTempFile::new().unwrap();
         let _guard = tracing::subscriber::set_default(
             tracing_subscriber::fmt()

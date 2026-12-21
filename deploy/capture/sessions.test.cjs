@@ -51,6 +51,15 @@ test('capture sessions', async t => {
         guarded.push(request.url());
         if (request.url().startsWith('https://ads.fixture.invalid/')) return route.abort();
         if (request.url().endsWith('/redirect')) return route.fulfill({ status: 302, headers: { location: '/ready' } });
+        if (request.url().endsWith('/challenge')) {
+          return route.fulfill({ status: 200, headers: { 'cf-mitigated': 'challenge' }, contentType: 'text/html', body: fixture });
+        }
+        if (request.url().endsWith('/next')) {
+          return route.fulfill({ status: 200, contentType: 'text/html',
+                                 body: "<script>setTimeout(() => location.replace('/challenge'), 15)</script>" });
+        }
+        if (request.url().endsWith('/forbidden')) return route.fulfill({ status: 403, contentType: 'text/html', body: fixture });
+        if (request.url().endsWith('/limited')) return route.fulfill({ status: 429, contentType: 'text/html', body: fixture });
         if (request.url().endsWith('/error')) return route.fulfill({ status: 503, contentType: 'text/html', body: fixture });
         if (request.url().endsWith('/no-content')) return route.fulfill({ status: 204 });
         if (request.url().endsWith('/pending')) return;
@@ -87,6 +96,18 @@ test('capture sessions', async t => {
     const moved = await scrape('navigate', { renderOnly: false });
     assert.equal(moved.url, 'https://fixture.invalid/other');
     assert.equal(moved.http, undefined);
+  });
+
+  await t.test('blocked navigations report the document status without returning a snapshot', async () => {
+    for (const [path, statusCode, challenged] of [
+      ['challenge', 200, true], ['forbidden', 403, false], ['limited', 429, false], ['next', 200, true],
+    ]) {
+      guarded.length = 0;
+      const reply = await scrape(path, { renderOnly: path !== 'next' }, 502);
+      assert.deepEqual(reply, { error: 'Document unavailable', statusCode, challenged });
+      assert.equal(guarded.length, path === 'next' ? 2 : 1);
+      assert.equal(browser.contexts().length, 0);
+    }
   });
 
   const token = '0123456789abcdef'.repeat(2);
