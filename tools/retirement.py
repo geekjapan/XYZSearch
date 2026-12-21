@@ -1,0 +1,156 @@
+"""Summarize the cutover unit's JSON journal without storing raw log lines.
+
+Only fixed categories, UTC times, integer duration totals and counts leave the
+parser. This is an advisory check. It cannot stop or reconfigure a service.
+"""
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import sys
+import time
+
+DAY = 86400
+OPERATIONS = set("""
+search map scrape scrape_v1 mcp other
+crawl crawl_status crawl_cancel batch batch_status batch_cancel
+browser browser_close browser_execute interact interact_close interact_execute
+extract agent
+""".split())
+REASONS = set("""
+blocked native primary_unreachable translated legacy_only noncanonical content unverified_identity
+rollout_stage unknown_field unsupported_value unsupported_locale source_combination not_ready cycle
+""".split())
+LINE = re.compile(
+    r'(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d )?'
+    r'backend=(firecrawl|xyzsearch|standby|none) route=([a-z0-9_]+) '
+    r'status=([1-5][0-9]{2}) ms=(\d{1,10}) reason=([a-z_]+)', re.ASCII)
+CONFIRM = ('cycle_observed', 'coverage_verified', 'clients_verified', 'authority_verified',
+           'required_scenarios_passed', 'external_fallback_verified', 'local_standby_verified',
+           'results_collected')
+ZERO = ('pending_jobs', 'live_sessions', 'outstanding_results', 'required_gaps',
+        'legacy_attempts_under_isolation', 'duplicate_submissions', 'credential_leaks')
+
+
+def utc(second):
+    return datetime.fromtimestamp(second, timezone.utc).isoformat().replace('+00:00','Z')
+
+
+def cause(reason):
+    if reason == 'not_ready':
+        return 'outage'
+    if reason in ('unverified_identity', 'rollout_stage'):
+        return 'rollout'
+    return 'unsupported'
+
+
+def parse(line, now):
+    if len(line) > 65536:
+        raise ValueError
+    record = json.loads(line)
+    message = record['MESSAGE']
+    if not isinstance(message, str):
+        raise ValueError
+    if 'backend=' not in message and record.get('_COMM') == 'systemd':
+        # Startup/shutdown messages are not requests.
+        return None
+    match = LINE.fullmatch(message)
+    if not match:
+        raise ValueError
+    backend, op, status, ms, reason = match.groups()
+    if op not in OPERATIONS or reason not in REASONS:
+        raise ValueError
+    raw = record['__REALTIME_TIMESTAMP']
+    if not isinstance(raw, str) or not re.fullmatch(r'[0-9]{15,17}', raw):
+        raise ValueError
+    stamp = int(raw) // 1000000
+    if not 946684800 <= stamp <= now:
+        raise ValueError
+    return stamp, backend, op, int(status), int(ms), reason
+
+
+def report(lines, checks=None):
+    now = int(time.time())
+    checks = checks if isinstance(checks, dict) else {}
+    counts, old_by_cause = Counter(), Counter()
+    first = last = None
+    dates, buckets = set(), {}
+    for line in lines:
+        try:
+            row = parse(line, now)
+        except (KeyError, TypeError, ValueError, RecursionError):
+            counts['bad'] += 1
+            continue
+        if row is None:
+            continue
+        stamp, backend, op, status, ms, reason = row
+        day = stamp // DAY
+        key = (day, backend, op, reason)
+        if key not in buckets:
+            # Hard bound even when a long, malformed export is supplied.
+            if len(buckets) >= 50000:
+                counts['bad'] += 1
+                continue
+            buckets[key] = dict(day=utc(stamp)[:10], backend=backend, operation=op,
+                                reason=reason, successes=0, failures=0, ms_sum=0, ms_max=0)
+        bucket = buckets[key]
+        bucket['successes' if 200 <= status < 300 else 'failures'] += 1
+        bucket['ms_sum'] += ms
+        bucket['ms_max'] = max(bucket['ms_max'], ms)
+        dates.add(day)
+        first = min(first, stamp) if first is not None else stamp
+        last = max(last, stamp) if last is not None else stamp
+        counts['requests'] += 1
+        if op == 'other':
+            counts['unknown_operation'] += 1
+        if backend == 'firecrawl':
+            old_by_cause[cause(reason)] += 1
+        if backend == 'standby':
+            counts['standby'] += 1
+        if backend == 'none' and reason != 'blocked':
+            counts['blocked'] += 1
+
+    blockers = []
+    elapsed = last - first if first is not None else 0
+    if elapsed < 7 * DAY:
+        blockers.append('under_seven_days')
+    cycle = checks.get('longest_cycle_seconds')
+    if type(cycle) is not int or not 0 < cycle <= elapsed:
+        blockers.append('longest_cycle_seconds')
+    if not dates or len(dates) != max(dates) - min(dates) + 1:
+        blockers.append('missing_days')
+    if counts['bad'] or counts['unknown_operation']:
+        blockers.append('unclassified')
+    if old_by_cause or counts['blocked']:
+        blockers.append('legacy_dependency_or_cycle')
+    blockers.extend(k for k in CONFIRM if checks.get(k) is not True)
+    blockers.extend(k for k in ZERO if type(checks.get(k)) is not int or checks[k] != 0)
+    recovery = checks.get('rollback_seconds')
+    if type(recovery) not in (float, int) or not 0 <= recovery <= 300:
+        blockers.append('rollback_seconds')
+    return dict(eligible=not blockers, blockers=blockers, requests=counts['requests'],
+                first_utc=utc(first) if first else None, last_utc=utc(last) if last else None,
+                elapsed_seconds=elapsed, unclassified=counts['bad'],
+                unknown_operation=counts['unknown_operation'], standby=counts['standby'],
+                old_dispatches=sum(old_by_cause.values()), old_by_cause=dict(old_by_cause),
+                blocked_handoffs=counts['blocked'], buckets=[buckets[k] for k in sorted(buckets)])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--checks', type=Path, help='operator attestations for this exact export')
+    parser.add_argument('--require-eligible', action='store_true')
+    args = parser.parse_args()
+    try:
+        checks = json.loads(args.checks.read_text()) if args.checks else None
+    except (ValueError, RecursionError, OSError):
+        parser.error('cannot read attestation')
+    result = report(sys.stdin, checks)
+    print(json.dumps(result, sort_keys=True, indent=2))
+    return int(args.require_eligible and not result['eligible'])
+
+
+if __name__ == '__main__':
+    sys.exit(main())
