@@ -6,7 +6,21 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+mod offline;
+
 const CANDIDATES: usize = 40;
+
+pub(super) fn offline_enabled() -> bool {
+    [
+        "XYZ_VECTOR_SCOPE",
+        "XYZ_VECTOR_GENERATION",
+        "XYZ_VECTOR_PYTHON",
+        "XYZ_VECTOR_MODELS",
+        "XYZ_VECTOR_MODEL",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+}
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 struct Document {
@@ -26,6 +40,8 @@ struct Ranked {
 struct Matches {
     results: Vec<Ranked>,
     warning: Option<String>,
+    /// Actual retrieval method after any fallback.
+    ranking: &'static str,
     notice: &'static str,
 }
 
@@ -33,6 +49,20 @@ struct Matches {
 #[serde(deny_unknown_fields)]
 struct Find {
     query: String,
+    /// Use "local" to disable any external embedding endpoint.
+    #[serde(default)]
+    mode: String,
+    /// Exact name of the server's configured offline theme.
+    theme: Option<String>,
+    /// Same language preference as local keyword search, for example "ja-JP".
+    #[serde(default)]
+    language: String,
+    /// Force keyword retrieval within the same local scope.
+    #[serde(default)]
+    keywords_only: bool,
+    /// Local vector worker budget, including queue and startup time.
+    #[schemars(range(min = 1, max = 10000))]
+    timeout_ms: Option<u64>,
     #[serde(default = "default_limit")]
     #[schemars(range(min = 1, max = 10))]
     limit: usize,
@@ -262,6 +292,11 @@ fn combine(
     results.sort_by(|a, b| b.score.total_cmp(&a.score));
     results.truncate(limit);
     Ok(Matches {
+        ranking: if warning.is_some() {
+            "keyword"
+        } else {
+            "qdrant_rrf"
+        },
         results,
         warning,
         notice: UNTRUSTED,
@@ -283,17 +318,40 @@ impl McpServer {
             return Err("Provide a nonempty query up to 16384 bytes and a limit of 1 to 10".into());
         }
         let path = self.searcher.settings.search.local_index_path.clone();
-        let vectors = match Vectors::configured() {
-            Ok(Some(store)) => store.query(&a.query).await,
-            Ok(None) => Err("Set XYZ_QDRANT_URL to enable semantic search".into()),
-            Err(e) => Err(e),
+        let local_only = match a.mode.as_str() {
+            "" => self.searcher.is_local_only(),
+            "local" | "local_only" => true,
+            _ => return Err("semantic_search mode must be local or empty".into()),
         };
-        let hits = tokio::task::spawn_blocking(move || {
+        if !matches!(a.timeout_ms, None | Some(1..=10_000)) {
+            return Err("timeout_ms must be between 1 and 10000".into());
+        }
+        if offline_enabled() {
+            let hits = offline::search(self, a).await?;
+            self.remember(hits.results.iter().map(|h| h.document.url.clone()));
+            return Ok(Json(hits));
+        }
+        if a.theme.is_some() {
+            return Err("Requested vector scope is unavailable".into());
+        }
+        let vectors = if local_only || a.keywords_only {
+            Err("Local vector generation not configured.".into())
+        } else {
+            match Vectors::configured() {
+                Ok(Some(store)) => store.query(&a.query).await,
+                Ok(None) => Err("Set XYZ_QDRANT_URL to enable semantic search".into()),
+                Err(e) => Err(e),
+            }
+        };
+        let mut hits = tokio::task::spawn_blocking(move || {
             let db = LocalIndex::open(Path::new(&path))?;
             combine(&db, &a.query, vectors, a.limit)
         })
         .await
         .map_err(|e| e.to_string())??;
+        if a.keywords_only {
+            hits.warning = None;
+        }
         self.remember(hits.results.iter().map(|h| h.document.url.clone()));
         Ok(Json(hits))
     }

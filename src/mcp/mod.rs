@@ -480,6 +480,9 @@ impl McpServer {
         if access.is_none() && server.searcher.settings.mcp.auth_token.trim().is_empty() {
             server.providers.restrict(&[], false);
             server.rule_access = false;
+            if vectors::offline_enabled() {
+                server.tool_router.remove_route("semantic_search");
+            }
         }
         server.pages = Arc::new(if access.is_some() {
             server.pages.isolated_page_cache()

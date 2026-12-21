@@ -499,7 +499,61 @@ pub(super) struct CachedVectors {
     store: Arc<VectorStore>,
 }
 
+fn offline_input(hit: &Hit) -> String {
+    let title = hit.title.chars().take(200).collect::<String>();
+    let snippet = hit.snippet.chars().take(300).collect::<String>();
+    format!("{title}\n{snippet}")
+}
+
 impl LocalIndex {
+    /// Stream a single committed v4 snapshot to the offline embedding builder.
+    /// Never substitute the body for an intentionally missing excerpt.
+    pub fn export_vector_inputs(&self, mut out: impl io::Write) -> Result<(), String> {
+        let v4 = self.fields.v4.ok_or("vector-inputs requires RustXNG v4")?;
+        self.visit_documents(|url, document| {
+            let hit = self.hit(document, 0.0);
+            let input = offline_input(&hit);
+            let lang = document
+                .get_first(self.fields.lang)
+                .and_then(|v| v.as_str())
+                .ok_or("missing language")?;
+            let hash = document
+                .get_first(v4.content_hash)
+                .and_then(|v| v.as_u64())
+                .ok_or("missing v4 content hash")?;
+            let row = serde_json::json!({
+                "url": url, "lang": lang, "hash": hash,
+                "fingerprint": input_fingerprint(&input), "input": input,
+            });
+            serde_json::to_writer(&mut out, &row).map_err(|e| e.to_string())?;
+            out.write_all(b"\n").map_err(|e| e.to_string())
+        })
+    }
+
+    /// Check both the current indexed body and the permitted text. A policy
+    /// change alone can invalidate a vector without changing the content hash.
+    pub fn live_vector_hit(
+        &self,
+        url: &str,
+        lang: &str,
+        hash: u64,
+        fingerprint: u64,
+    ) -> Result<Option<Hit>, String> {
+        let Some(v4) = self.fields.v4 else {
+            return Ok(None);
+        };
+        let Some(doc) = self.stored_document(url)? else {
+            return Ok(None);
+        };
+        if doc.get_first(v4.content_hash).and_then(|v| v.as_u64()) != Some(hash)
+            || doc.get_first(self.fields.lang).and_then(|v| v.as_str()) != Some(lang)
+        {
+            return Ok(None);
+        }
+        let hit = self.hit(&doc, 0.0);
+        Ok((input_fingerprint(&offline_input(&hit)) == fingerprint).then_some(hit))
+    }
+
     /// The current vectors, reread only after the file was replaced.
     fn vectors(&self) -> Result<Option<Arc<VectorStore>>, String> {
         let mut cached = self.vectors.lock().map_err(|_| "vector cache poisoned")?;
@@ -653,6 +707,78 @@ impl LocalIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_input_obeys_current_snippet_policy_even_when_body_is_unchanged() {
+        use crate::{crawl::Directives, localindex::Page};
+        let dir = tempfile::tempdir().unwrap();
+        let db = LocalIndex::open_for_write(dir.path()).unwrap();
+        let page = Page {
+            url: "https://manual.example/guide",
+            title: "Guide",
+            body: "abc protected text",
+            lang: "en",
+            snippet: "",
+        };
+        let mut previous = None;
+        for limit in [3, 0] {
+            db.add_with_directives(
+                &page,
+                None,
+                Directives {
+                    max_snippet: Some(limit),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            db.commit().unwrap();
+            let mut jsonl = Vec::new();
+            db.export_vector_inputs(&mut jsonl).unwrap();
+            let row: serde_json::Value = serde_json::from_slice(&jsonl).unwrap();
+            assert_eq!(row["url"], page.url);
+            assert_eq!(row["lang"], "en");
+            assert_eq!(row["hash"], db.content_hash(page.url).unwrap().unwrap());
+            assert_eq!(
+                row["input"],
+                if limit == 3 { "Guide\nabc" } else { "Guide\n" }
+            );
+            assert!(!String::from_utf8(jsonl).unwrap().contains("protected"));
+            let hash = row["hash"].as_u64().unwrap();
+            let input = row["fingerprint"].as_u64().unwrap();
+            assert!(
+                db.live_vector_hit(page.url, "en", hash, input)
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                db.live_vector_hit(page.url, "ja", hash, input)
+                    .unwrap()
+                    .is_none()
+            );
+            if let Some(old) = previous {
+                assert!(
+                    db.live_vector_hit(page.url, "en", hash, old)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            previous = Some(input);
+        }
+        db.add_with_directives(
+            &page,
+            None,
+            Directives {
+                noindex: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.commit().unwrap();
+        let mut jsonl = Vec::new();
+        db.export_vector_inputs(&mut jsonl).unwrap();
+        assert!(jsonl.is_empty());
+        assert!(!db.has_url(page.url));
+    }
 
     #[test]
     fn decoder_rejects_duplicate_urls_and_invalid_unit_norms() {
