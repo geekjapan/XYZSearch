@@ -107,22 +107,18 @@ impl LocalIndex {
         // by a member written as a separate word.
         let mixed = super::has_cjk(text);
         let terms = words.iter().filter(|word| context_word(word));
-        let Some(name) = terms
-            .clone()
-            .find(|word| mixed || identifiers.iter().any(|id| id.eq_ignore_ascii_case(word)))
-        else {
+        let is_identifier = |word: &str| identifiers.iter().any(|id| id.eq_ignore_ascii_case(word));
+        let Some(name) = terms.clone().find(|word| mixed || is_identifier(word)) else {
             return Ok(identifiers);
         };
-        // With a broad category, a passing mention in the body is too weak.
-        let fields = [
-            (self.fields.title, TITLE_BOOST),
-            (self.fields.url_text, URL_BOOST),
-            (self.fields.body, 1.0),
-        ];
-        let fields = if broad(name)? {
-            &fields[..2]
+        let fields: &[_] = if is_identifier(name) {
+            &[
+                (self.fields.title, TITLE_BOOST),
+                (self.fields.url_text, URL_BOOST),
+                (self.fields.body, 1.0),
+            ]
         } else {
-            &fields[..]
+            &[(self.fields.url_text, URL_BOOST)]
         };
         let context: Vec<_> = terms
             .filter(|word| *word != name)
@@ -156,17 +152,18 @@ fn visible_match(text: &str, term: &str) -> bool {
     })
 }
 
-// The tokenizer splits release numbers and decimal values at each dot.
-pub(super) fn dotted_number(text: &str) -> Option<&str> {
-    let mut numbers = text
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+fn dotted_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
         .map(|word| word.trim_matches('.'))
-        .filter(|word| {
-            word.contains('.')
-                && word
-                    .split('.')
-                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-        });
+}
+
+pub(super) fn dotted_number(text: &str) -> Option<&str> {
+    let mut numbers = dotted_tokens(text).filter(|word| {
+        word.contains('.')
+            && word
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    });
     let number = numbers.next()?;
     numbers.next().is_none().then_some(number)
 }
@@ -199,7 +196,7 @@ pub(super) fn boost_visible_terms(hits: &mut [Hit], words: &[String], decimal: O
     }
     terms.sort_unstable();
     terms.dedup();
-    let names = terms.iter().filter(|term| term.is_ascii()).count();
+    let ascii_terms = terms.iter().filter(|term| term.is_ascii()).count();
     let mut counts = vec![0usize; terms.len()];
     let mut matches = Vec::with_capacity(hits.len());
     for hit in hits.iter_mut() {
@@ -207,22 +204,23 @@ pub(super) fn boost_visible_terms(hits: &mut [Hit], words: &[String], decimal: O
         let snippet = crate::content::utf8_prefix(&hit.snippet, SNIPPET_CHARS);
         let title = title.to_lowercase();
         let snippet = snippet.to_lowercase();
-        let mut heading = 0;
+        let mut title_matches = 0;
         let mut visible = Vec::new();
         for (i, term) in terms.iter().enumerate() {
             if heading_match(&title, term) {
-                heading += 1;
+                title_matches += 1;
             } else if !visible_match(&snippet, term) {
                 continue;
             }
             counts[i] += 1;
             visible.push(i);
         }
+        let number_in_title = decimal.is_some_and(|n| dotted_tokens(&title).any(|t| t == n));
         if let Some(number) = decimal
             && visible.len() >= 2
             && visible.iter().filter(|&&i| terms[i].is_ascii()).count()
-                >= super::required_matches(names)
-            && (visible_match(&title, number) || visible_match(&snippet, number))
+                >= super::required_matches(ascii_terms)
+            && (number_in_title || dotted_tokens(&snippet).any(|t| t == number))
         {
             hit.score *= TITLE_BOOST * PHRASE_BOOST;
         }
@@ -232,16 +230,12 @@ pub(super) fn boost_visible_terms(hits: &mut [Hit], words: &[String], decimal: O
         {
             hit.score *= PHRASE_BOOST;
         }
-        matches.push((
-            heading == terms.len() && decimal.is_none_or(|n| visible_match(&title, n)),
-            visible,
-        ));
+        let full_title = title_matches == terms.len() && (decimal.is_none() || number_in_title);
+        matches.push((full_title, visible));
     }
-    // Compare the frequency of distinct names. Without two names, a rare
-    // ending split into several CJK bigrams can outweigh the topic.
     let weights: Vec<_> = counts
         .into_iter()
-        .map(|n| match (names, n) {
+        .map(|n| match (ascii_terms, n) {
             (0 | 1, _) => 1.0,
             (_, 0) => 0.0,
             _ => 1.0 / (n as f32).sqrt(),
@@ -251,9 +245,9 @@ pub(super) fn boost_visible_terms(hits: &mut [Hit], words: &[String], decimal: O
     if total == 0.0 {
         return;
     }
-    for (hit, (heading, visible)) in hits.iter_mut().zip(matches) {
+    for (hit, (full_title, visible)) in hits.iter_mut().zip(matches) {
         hit.score *= 1.0 + visible.iter().map(|&i| weights[i]).sum::<f32>() / total;
-        if heading && terms.len() > 1 {
+        if full_title && terms.len() > 1 {
             hit.score *= TITLE_BOOST;
         }
     }

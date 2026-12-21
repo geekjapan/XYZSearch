@@ -2497,14 +2497,15 @@ mod tests {
             "Cargo build",
             "A guide to dependency downloads.",
         )];
-        let hits = LocalIndex::rank_snapshot("cargo build 木星 地質 探査", &pages).unwrap();
-        assert!(hits.is_empty(), "{hits:?}");
-        assert_eq!(
-            LocalIndex::rank_snapshot("cargo build", &pages)
-                .unwrap()
-                .len(),
-            1
-        );
+        for query in [
+            "cargo build 木星 地質 探査",
+            "cargo build JupiterOrbit 木星 地質 探査",
+        ] {
+            let hits = LocalIndex::rank_snapshot(query, &pages).unwrap();
+            assert!(hits.is_empty(), "{query}: {hits:?}");
+        }
+        let hits = LocalIndex::rank_snapshot("cargo build", &pages).unwrap();
+        assert_eq!(hits.len(), 1);
     }
 
     #[test]
