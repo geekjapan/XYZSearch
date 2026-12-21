@@ -102,7 +102,7 @@ stdio 対応クライアントの設定例です。作業ディレクトリで�
 
 [Docker ComposeとFirecrawlの導入手順](docs/deploy.md)に Streamable HTTP と任意の Ollama 設定があります。実装中の項目は [GitHub Issues](https://github.com/geekjapan/XYZSearch/issues) を参照してください。
 
-既存の Tailscale 接続先を維持したまま Azure の XYZSearch を使うには、[段階的な切り替えと復旧手順](docs/azure-cutover.md)を参照してください。
+既存の Tailscale 接続先を維持したまま Azure の XYZSearch を使うには、[段階的な切り替えと復旧手順](docs/azure-cutover.md)を参照してください。[日英1,012件の実機試験](docs/azure-bilingual-results.md)では、検索順位、旧機との取得速度、障害時の転送先を確認できます。
 
 ## ローカル検証
 

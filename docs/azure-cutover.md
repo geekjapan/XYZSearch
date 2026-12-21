@@ -2,6 +2,8 @@
 
 既存クライアントは Tailscale 内の `http://firecrawl:3002` を使う。旧機の Tailscale Serve がループバックのゲートウェイに渡し、ゲートウェイが HTTP 要求ごとに転送先を決める。新規の AI エージェントは同じホストの `/agents/agent/mcp` を使う。Azure の公開ポートを追加する必要はない。
 
+[初回の切り替え](azure-cutover-results.md)と[日英索引の拡充後の実測](azure-bilingual-results.md)に、試験した経路と未移行の機能を記録している。
+
 ## 何がどこへ届くか
 
 | 要求 | 処理先 |
@@ -51,9 +53,11 @@ compose_live() {
 compose_live config -q
 compose_live build xyzsearch capture extractor
 compose_live up -d --no-build --pull never --no-deps xyzsearch capture extractor
-compose_live exec -T xyzsearch rustxng-index verify --index /data/index-docs
+compose_live exec -T xyzsearch rustxng-index verify --index /data/index-docs </dev/null
 curl -fsS http://127.0.0.1:18081/readyz
 ```
+
+SSH 経由でスクリプトを標準入力から渡す場合、入力を必要としない `docker compose exec -T` には `</dev/null` を指定する。後続の確認や復旧用トラップの解除が読み飛ばされるのを防げる。完了後は別の接続で、稼働中のイメージ、索引件数、ジョブ状態、実際の検索結果を再確認する。
 
 `ready` と `local_index` が両方 true であることを確認する。新規環境では先に[索引を作成](azure-vm.md)する。初回の Capture ビルドは Compose で固定した Playwright サービスを使う。検索コンテナ内の `FIRECRAWL_URL` は空にして、同じ入口への循環を防ぐ。
 
@@ -119,3 +123,9 @@ sudo systemctl is-active xyzsearch-edge.service
 **入口全体の復旧**には旧機で `sudo tailscale serve --bg --yes --http=3002 http://127.0.0.1:3002` を実行し、保存してある Serve 設定と比較する。この場合は同じ入口から専用 Bearer を送らない。新系の処理は Azure 側の認証済み管理経路から回収する。戻し先の健全性を確認し、変更前の要求を自動再送しない。障害が解消したら `legacy` から再試験する。
 
 バイナリを戻すときは互換転送を先に止めて実行中の新系ジョブを回収し、直前のリリースと設定で同じ Compose プロジェクトを再起動する。旧版に戻せない索引は別ボリュームに復元・検査してから使う。旧系停止の判断は[併用・移行計画 M7](firecrawl-migration.md)に従い、少なくとも7日間と最長の実行周期を観察してから行う。
+
+### Azure が再起動したとき
+
+1. 旧機でゲートウェイの稼働と段階を確認する。`live` での通常の互換呼び出しに `backend=firecrawl` と `reason=not_ready` が出ていれば、送信前の準備確認で旧系を選んでいる。専用 Bearer を付けた要求と `mode` を明示した要求は Azure にだけ送る。接続できない場合は502を返し、指定された権限と外部送信条件を保つ。
+2. Azure で対象のリリースと Compose プロジェクトを照合し、`/readyz` の `ready` と `local_index`、`rustxng-index verify` の件数・チェックサムを確かめる。書き込み中だったジョブは発行元に同じ ID で照会する。完了や中断の確認前に新しいジョブを発行しない。
+3. 既存の入口から公開のサンプルで通常検索と `mode=local` の検索を行う。両方が `X-XYZSearch-Backend: xyzsearch`、自前に存在する語が `fallbackUsed=false` を返すことを確認する。既存 SDK と単一 MCP も新しいセッションで確認する。ゲートウェイは要求ごとに準備状態を検査する。復旧のたびに Serve の設定を上書きする必要はない。

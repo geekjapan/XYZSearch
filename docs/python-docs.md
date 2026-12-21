@@ -52,8 +52,13 @@ rustxng-index search --index "$work/next" "JSON encoder and decoder"
 ```bash
 python3 tools/evaluate_search.py --candidate http://127.0.0.1:18082
 python3 tools/evaluate_search.py --candidate http://127.0.0.1:18082 --suite python
+python3 tools/evaluate_search.py --candidate http://127.0.0.1:18082 --suite mixed
 ```
 
-両方とも `mode=local` で各言語20問ずつ実行する。既存の比較問題と、日英それぞれの Python マニュアルの個別ページを探す問題を分けて集計する。`success` は応答成功数、`hits_at_5` は期待 URL が上位5件に入った数。`ranks` の0は圏外を示す。外部検索に切り替わった場合は測定を中止する。
+すべて `mode=local` で実行する。上の2組は各言語20問ずつで、言語と国を指定する。既存の比較問題と、日英それぞれの Python マニュアルの個別ページを探す問題を分けて集計する。`success` は応答成功数、`hits_at_5` は期待 URL が上位5件に入った数。`ranks` の0は圏外を示す。外部検索に切り替わった場合は測定を中止する。
 
-切り替え時は新しい索引を永続領域に配置して設定を更新し、サーバーを再起動する。復旧時は以前のパスに戻し、再起動して同じ2組を測り直す。既存のジョブ領域や認証設定には手を加えない。
+`--suite mixed` は `json` や `asyncio` など10個のモジュール名を1回ずつ、言語と国を省いて検索する。同じ応答の上位10件に日英の個別マニュアルが両方ある場合に `hits_at_10` に加算する。`ja_ranks` と `en_ranks` は各版の順位。`ranks` は両方を読むために必要な件数で、片方でも圏外なら0。設問は[評価ツールの MIXED_MODULES](../tools/evaluate_search.py)の順に並ぶ。
+
+エラーなしに測定できた場合、候補単体のコマンドは正答数が少なくても正常に終了する。更新前の出力を保存し、言語ごとの正答数と両版が同時に見つかる件数を比較する。[Azure での実測結果](azure-bilingual-results.md)も参照。
+
+切り替え時は新しい索引を永続領域に配置して設定を更新し、サーバーを再起動する。復旧時は以前のパスに戻し、再起動して同じ3組を測り直す。既存のジョブ領域や認証設定には手を加えない。

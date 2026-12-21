@@ -4,6 +4,8 @@
 
 [各回の実測値と判定](azure-cutover-results.json)には照会語、取得本文、鍵、ジョブ ID、端末識別情報を含めていない。[実際の転送条件と復旧手順](azure-cutover.md)も参照。
 
+翌日の[日英索引拡充と再試験](azure-bilingual-results.md)で、検索の期限指定と新規ジョブの時刻に対応した。以下は12月20日時点の判定。現在の `compare_firecrawl.py --jobs` は、完了時の時刻と所要時間の整合も調べる。
+
 ## 判定の範囲
 
 - 旧機は Tailscale 内の既存 Firecrawl。Azure は Linux x86_64、4 vCPU、メモリ16 GB。検索は RustXNG v1.0.0 と v4 索引を使った。Azure 上の検索専用環境を維持し、比較用のサービスとデータ領域は試験後に撤去した。

@@ -1,0 +1,1259 @@
+{
+  "date_utc": "2026-12-21",
+  "previous_release": "1360e338ee15",
+  "release": "0b2a67a01d58",
+  "index": {
+    "previous_documents": 10,
+    "version": "3.15.3",
+    "input": {
+      "ja": 502,
+      "en": 502
+    },
+    "replaced": 2,
+    "zip_sha256": {
+      "ja": "3767db9d8707a16e04f87ffa616dd62cbafa53c846552457fa75c621b85cc051",
+      "en": "f4ae7b33ee9cd7a548465cbcdc1ffe5fb299fc50302800b1e108ddbaefccd500"
+    },
+    "verified": {
+      "ok": true,
+      "schema_version": 4,
+      "num_docs": 1012,
+      "num_segments": 1,
+      "total_bytes": 12571106,
+      "checksum_ok": true,
+      "warnings": [],
+      "errors": []
+    },
+    "coverage": {
+      "language_pairs": 502,
+      "matched_title_language_and_content_hash": {
+        "en": 502,
+        "ja": 502
+      },
+      "unchanged_seeds": 8,
+      "unique_urls": 1012,
+      "updated_tutorials": 2
+    },
+    "reimport_same_content": true
+  },
+  "search": {
+    "default": {
+      "previous": {
+        "ja": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 18,
+          "ranks": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "errors": {},
+          "local": 20
+        },
+        "en": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 18,
+          "ranks": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0,
+            0,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "errors": {},
+          "local": 20
+        }
+      },
+      "firecrawl": {
+        "ja": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 6,
+          "ranks": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            3,
+            3,
+            3,
+            3,
+            3,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": {}
+        },
+        "en": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 0,
+          "ranks": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": {}
+        }
+      },
+      "xyzsearch": {
+        "ja": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 18,
+          "ranks": [
+            1,
+            1,
+            2,
+            4,
+            1,
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "errors": {},
+          "local": 20
+        },
+        "en": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 18,
+          "ranks": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0,
+            0,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "errors": {},
+          "local": 20
+        }
+      }
+    },
+    "python": {
+      "previous": {
+        "ja": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 0,
+          "ranks": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": {},
+          "local": 20
+        },
+        "en": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 0,
+          "ranks": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": {},
+          "local": 20
+        }
+      },
+      "firecrawl": {
+        "ja": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 1,
+          "ranks": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": {}
+        },
+        "en": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 2,
+          "ranks": [
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": {}
+        }
+      },
+      "xyzsearch": {
+        "ja": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 20,
+          "ranks": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "errors": {},
+          "local": 20
+        },
+        "en": {
+          "total": 20,
+          "success": 20,
+          "hits_at_5": 20,
+          "ranks": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "errors": {},
+          "local": 20
+        }
+      }
+    },
+    "mixed": {
+      "firecrawl": {
+        "total": 10,
+        "success": 10,
+        "ranks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "errors": {},
+        "hits_at_10": 0,
+        "ja_ranks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "en_ranks": [
+          0,
+          2,
+          0,
+          6,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "after_import": {
+        "total": 10,
+        "success": 10,
+        "ranks": [
+          2,
+          0,
+          2,
+          3,
+          2,
+          5,
+          4,
+          2,
+          7,
+          7
+        ],
+        "errors": {},
+        "hits_at_10": 9,
+        "ja_ranks": [
+          2,
+          0,
+          2,
+          3,
+          2,
+          5,
+          4,
+          2,
+          7,
+          7
+        ],
+        "en_ranks": [
+          1,
+          3,
+          1,
+          1,
+          1,
+          2,
+          1,
+          1,
+          3,
+          1
+        ],
+        "local": 10
+      },
+      "after_fix": {
+        "total": 10,
+        "success": 10,
+        "ranks": [
+          2,
+          6,
+          2,
+          2,
+          2,
+          4,
+          2,
+          2,
+          5,
+          2
+        ],
+        "errors": {},
+        "hits_at_10": 10,
+        "ja_ranks": [
+          2,
+          6,
+          2,
+          2,
+          2,
+          4,
+          1,
+          2,
+          4,
+          2
+        ],
+        "en_ranks": [
+          1,
+          4,
+          1,
+          1,
+          1,
+          3,
+          2,
+          1,
+          5,
+          1
+        ],
+        "local": 10
+      }
+    }
+  },
+  "firecrawl_comparison": {
+    "passed": false,
+    "baseline": {
+      "anonymous": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 690.43
+      },
+      "scrape": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 357.61
+      },
+      "v1": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "elapsed_ms": 365.3
+      },
+      "options": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 378.33
+      },
+      "render": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "status_ok": true,
+        "url_ok": true,
+        "elapsed_ms": 2480.17
+      },
+      "search": {
+        "status": 200,
+        "passed": false,
+        "count": 2,
+        "docs": false,
+        "local": null,
+        "elapsed_ms": 378.09
+      },
+      "map": {
+        "status": 200,
+        "passed": true,
+        "count": 0,
+        "warning": true,
+        "elapsed_ms": 2143.07
+      },
+      "crawl": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 3584.22
+      },
+      "batch": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 14147.54
+      }
+    },
+    "candidate": {
+      "anonymous": {
+        "status": 401,
+        "passed": true,
+        "elapsed_ms": 242.62
+      },
+      "scrape": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 528.95
+      },
+      "v1": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "elapsed_ms": 543.06
+      },
+      "options": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 529.75
+      },
+      "render": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "status_ok": true,
+        "url_ok": true,
+        "elapsed_ms": 1789.78
+      },
+      "search": {
+        "status": 200,
+        "passed": true,
+        "count": 2,
+        "docs": true,
+        "local": true,
+        "elapsed_ms": 237.85
+      },
+      "map": {
+        "status": 200,
+        "passed": true,
+        "count": 3,
+        "warning": false,
+        "elapsed_ms": 1645.85
+      },
+      "crawl": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 1210.66
+      },
+      "batch": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 1214.34
+      }
+    }
+  },
+  "azure_loopback_search": {
+    "ten_pages_release": "1b8b97c31eda",
+    "ten_pages": {
+      "previous": {
+        "1": {
+          "p95_ms": [
+            1.79,
+            1.75,
+            1.74,
+            1.78,
+            1.76
+          ],
+          "median_ms": 1.76
+        },
+        "5": {
+          "p95_ms": [
+            5.48,
+            6.09,
+            5.76,
+            5.76,
+            5.99
+          ],
+          "median_ms": 5.76
+        }
+      },
+      "candidate": {
+        "1": {
+          "p95_ms": [
+            1.76,
+            1.74,
+            1.77,
+            1.75,
+            1.75
+          ],
+          "median_ms": 1.75
+        },
+        "5": {
+          "p95_ms": [
+            5.74,
+            5.48,
+            5.38,
+            5.58,
+            5.45
+          ],
+          "median_ms": 5.48
+        }
+      }
+    },
+    "expanded": {
+      "previous": {
+        "1": {
+          "p95_ms": [
+            1.84,
+            1.76,
+            1.75,
+            1.8,
+            1.76
+          ],
+          "median_ms": 1.76
+        },
+        "5": {
+          "p95_ms": [
+            5.98,
+            5.38,
+            5.68,
+            5.43,
+            5.49
+          ],
+          "median_ms": 5.49
+        }
+      },
+      "candidate": {
+        "1": {
+          "p95_ms": [
+            3.42,
+            3.44,
+            3.44,
+            3.48,
+            3.46
+          ],
+          "median_ms": 3.44
+        },
+        "5": {
+          "p95_ms": [
+            9.19,
+            8.35,
+            8.91,
+            9.0,
+            9.47
+          ],
+          "median_ms": 9.0
+        }
+      }
+    },
+    "same_expanded_index": {
+      "previous": {
+        "1": {
+          "p95_ms": [
+            3.31,
+            3.31,
+            3.29,
+            3.31,
+            3.32
+          ],
+          "median_ms": 3.31
+        },
+        "5": {
+          "p95_ms": [
+            9.1,
+            8.53,
+            8.79,
+            9.0,
+            9.0
+          ],
+          "median_ms": 9.0
+        }
+      },
+      "candidate": {
+        "1": {
+          "p95_ms": [
+            3.31,
+            3.29,
+            3.28,
+            3.29,
+            3.31
+          ],
+          "median_ms": 3.29
+        },
+        "5": {
+          "p95_ms": [
+            9.73,
+            8.91,
+            8.59,
+            8.28,
+            9.15
+          ],
+          "median_ms": 8.91
+        }
+      }
+    }
+  },
+  "azure_document_pair_ms": {
+    "candidate_release": "0b7e8245034c",
+    "samples": {
+      "static": {
+        "previous": [
+          1430.76,
+          571.17,
+          569.76,
+          572.45,
+          570.82,
+          569.38
+        ],
+        "candidate": [
+          570.57,
+          571.14,
+          570.25,
+          571.53,
+          569.02,
+          571.69
+        ]
+      },
+      "js": {
+        "previous": [
+          2131.13,
+          2168.43,
+          2149.75,
+          2139.55,
+          2148.83,
+          2135.78
+        ],
+        "candidate": [
+          1833.37,
+          1855.96,
+          1779.79,
+          1788.37,
+          1769.55,
+          1782.55
+        ]
+      }
+    }
+  },
+  "gateway_document_pair_ms": {
+    "before": {
+      "js": {
+        "firecrawl": [
+          2406.67,
+          1925.45,
+          1935.6
+        ],
+        "xyzsearch": [
+          3461.43,
+          2574.69,
+          2408.33
+        ]
+      },
+      "static": {
+        "firecrawl": [
+          2017.69,
+          1844.24,
+          1729.08
+        ],
+        "xyzsearch": [
+          589.51,
+          587.95,
+          590.65
+        ]
+      }
+    },
+    "after": {
+      "js": {
+        "firecrawl": [
+          2440.25,
+          1982.57,
+          2120.66,
+          1955.97,
+          1993.67,
+          1988.81
+        ],
+        "xyzsearch": [
+          1962.27,
+          1936.35,
+          1833.12,
+          1914.75,
+          1937.21,
+          1924.99
+        ]
+      },
+      "static": {
+        "firecrawl": [
+          1881.11,
+          1835.08,
+          1964.55,
+          1753.9,
+          1753.63,
+          2121.28
+        ],
+        "xyzsearch": [
+          601.81,
+          603.7,
+          603.26,
+          601.98,
+          602.73,
+          601.26
+        ]
+      }
+    }
+  },
+  "handoff_probe": {
+    "counts": {
+      "create": 2,
+      "open": 4,
+      "close_write": 2,
+      "access": 2,
+      "close_read": 2,
+      "delete": 2
+    },
+    "remaining": 0,
+    "valid": true
+  },
+  "search_modes": [
+    {
+      "case": "local",
+      "fallback": false,
+      "hits": 2
+    },
+    {
+      "case": "miss",
+      "fallback": false,
+      "hits": 0
+    },
+    {
+      "case": "fallback",
+      "fallback": true,
+      "hits": 3
+    }
+  ],
+  "tests": {
+    "rust_passed_including_both_feature_sets": 3727,
+    "firefox_js": 16,
+    "typescript_sdk": 50,
+    "chromium_capture": 12,
+    "live_suites": 8,
+    "live_workflows": 17,
+    "firecrawl_py_checks_per_role": 7
+  },
+  "search_update_release": "b94779589b28",
+  "rest_locale_control": [
+    {
+      "locale": "auto",
+      "ja": 6,
+      "en": 4
+    },
+    {
+      "locale": "ja",
+      "ja": 3,
+      "en": 7
+    },
+    {
+      "locale": "jaJP",
+      "ja": 3,
+      "en": 7
+    },
+    {
+      "locale": "en",
+      "ja": 0,
+      "en": 3
+    }
+  ],
+  "offline_library_stems": {
+    "tested": 247,
+    "after_import": {
+      "ja_at_10": 231,
+      "en_at_10": 246,
+      "both_at_10": 231,
+      "both_at_5": 204
+    },
+    "after_fix": {
+      "ja_at_10": 243,
+      "en_at_10": 246,
+      "both_at_10": 243,
+      "both_at_5": 235
+    }
+  },
+  "availability": {
+    "unavailable": [
+      {
+        "case": "local",
+        "status": 502,
+        "backend": "xyzsearch",
+        "ms": 5255.54
+      },
+      {
+        "case": "default",
+        "status": 200,
+        "backend": "firecrawl",
+        "ms": 6254.4
+      }
+    ],
+    "recovered": [
+      {
+        "case": "local",
+        "status": 200,
+        "backend": "xyzsearch",
+        "ms": 288.49
+      },
+      {
+        "case": "default",
+        "status": 200,
+        "backend": "xyzsearch",
+        "ms": 261.38
+      }
+    ],
+    "restored_completed_jobs": 8
+  },
+  "gateway_local_search": {
+    "recovered_original": {
+      "queries": 90,
+      "median_ms": 254.855,
+      "p95_ms": 269.31,
+      "max_ms": 413.76
+    },
+    "final": {
+      "queries": 90,
+      "median_ms": 255.04,
+      "p95_ms": 257.45,
+      "max_ms": 265.02
+    }
+  },
+  "chromium_local_ui": {
+    "after_import": {
+      "ja-JP": 9,
+      "en-US": 9
+    },
+    "after_fix": {
+      "ja-JP": 10,
+      "en-US": 10
+    }
+  },
+  "search_update_tests": {
+    "rust_passed_including_both_feature_sets": 3731,
+    "load_100k_100_queries_concurrency_5_ms": {
+      "p50": 6.85,
+      "p95": 10.27
+    },
+    "firefox_js": 16,
+    "typescript_sdk": 50,
+    "chromium_capture": 12,
+    "live_suites": 8,
+    "live_workflows": 17,
+    "firecrawl_py_checks_per_role": 7
+  },
+  "deployed_jobs_seconds": {
+    "crawl": 0.429,
+    "batch/scrape": 0.285
+  },
+  "live_mix_jobs_seconds": {
+    "crawl": 0.298,
+    "batch/scrape": 0.293
+  },
+  "search_update_comparison": {
+    "passed": false,
+    "baseline": {
+      "anonymous": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 371.59
+      },
+      "scrape": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 357.88
+      },
+      "v1": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "elapsed_ms": 400.4
+      },
+      "options": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 353.28
+      },
+      "render": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "status_ok": true,
+        "url_ok": true,
+        "elapsed_ms": 2270.1
+      },
+      "search": {
+        "status": 200,
+        "passed": false,
+        "count": 2,
+        "docs": false,
+        "local": null,
+        "elapsed_ms": 5257.38
+      },
+      "map": {
+        "status": 200,
+        "passed": true,
+        "count": 0,
+        "warning": true,
+        "elapsed_ms": 1985.63
+      },
+      "crawl": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 4330.18
+      },
+      "batch": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 14126.45
+      }
+    },
+    "candidate": {
+      "anonymous": {
+        "status": 401,
+        "passed": true,
+        "elapsed_ms": 238.13
+      },
+      "scrape": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 607.8
+      },
+      "v1": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "elapsed_ms": 538.92
+      },
+      "options": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "scrape_id": true,
+        "html": true,
+        "links": true,
+        "status_ok": true,
+        "elapsed_ms": 525.45
+      },
+      "render": {
+        "status": 200,
+        "passed": true,
+        "marker": true,
+        "status_ok": true,
+        "url_ok": true,
+        "elapsed_ms": 3499.04
+      },
+      "search": {
+        "status": 200,
+        "passed": true,
+        "count": 2,
+        "docs": true,
+        "local": true,
+        "elapsed_ms": 237.84
+      },
+      "map": {
+        "status": 200,
+        "passed": true,
+        "count": 3,
+        "warning": false,
+        "elapsed_ms": 1643.49
+      },
+      "crawl": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 677.95
+      },
+      "batch": {
+        "status": 200,
+        "passed": true,
+        "url_matches": true,
+        "poll_status": 200,
+        "count": 1,
+        "marker": true,
+        "completed": true,
+        "timing_fields": true,
+        "elapsed_ms": 1210.38
+      }
+    }
+  }
+}
