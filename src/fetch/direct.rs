@@ -2236,11 +2236,11 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         let cases = [
-            ("", true),
+            ("", false),
             ("503 Service Unavailable\r\n\r\n", false),
-            ("200 OK\r\nContent-Length: 100\r\n\r\nUser-agent: *\n", true),
+            ("200 OK\r\nContent-Length: 100\r\n\r\nUser-agent: *\n", false),
             ("429 Too Many Requests\r\n\r\n", false),
-            ("206 Partial Content\r\n\r\nUser-agent: *\n", true),
+            ("206 Partial Content\r\n\r\nUser-agent: *\n", false),
             (
                 "200 OK\r\nCache-Control: private\r\n\r\nUser-agent: *\nDisallow: /",
                 false,

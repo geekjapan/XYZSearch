@@ -130,3 +130,40 @@ async fn crawl_rejects_foreign_redirect_before_fetching_destination() {
         "{result}"
     );
 }
+
+#[tokio::test]
+async fn unreachable_robots_defers_page_until_policy_can_be_checked() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let hits = Arc::new(AtomicUsize::new(0));
+    let page_hits = hits.clone();
+    let site = Router::new()
+        .route(
+            "/robots.txt",
+            get(|| async {
+                Body::from_stream(futures::stream::once(async {
+                    Err::<axum::body::Bytes, _>(std::io::Error::from(
+                        std::io::ErrorKind::ConnectionReset,
+                    ))
+                }))
+            }),
+        )
+        .route(
+            "/page",
+            get(move || {
+                page_hits.fetch_add(1, Ordering::Relaxed);
+                async { "page content" }
+            }),
+        );
+    let address = serve(site).await;
+    let page = format!("http://example.com:{}/page", address.port());
+    let app = app(&[("example.com".into(), address)]);
+    for route in ["/crawl", "/scrape"] {
+        let (status, result) = get_response(app.clone(), route, &page).await;
+        assert_eq!(hits.load(Ordering::Relaxed), 0, "{route}: {status}");
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{route}: {result}");
+        assert!(result["error"].as_str().unwrap().contains("robots.txt"));
+    }
+}
