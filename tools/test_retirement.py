@@ -28,6 +28,26 @@ def series(days=7):
 
 
 class RetirementTests(unittest.TestCase):
+    def test_dashboard_retains_seven_utc_days_of_counts_only(self):
+        from retirement import dashboard
+        rows = series() + [
+            event('backend=firecrawl route=search status=503 ms=1', END),
+            event('backend=standby route=search status=200 ms=2 reason=primary_unreachable', END),
+            event('backend=none route=search status=409 ms=1 reason=blocked', END),
+            event('private-fixture', END),
+        ]
+        result = dashboard(rows, now=END)
+        self.assertEqual(len(result['days']), 7)
+        self.assertEqual(result['first'], T + DAY)
+        self.assertEqual(result['last'], END)
+        self.assertEqual(result['unclassified'], 1)
+        self.assertEqual(result['days'][-1], dict(day=END // DAY * DAY, requests=4,
+                         firecrawl=1, standby=1, blocked=1, missing_reason=1))
+        self.assertNotIn('private-fixture', json.dumps(result))
+        self.assertNotIn('MESSAGE', json.dumps(result))
+        self.assertLess(len(json.dumps(result)), 4096)
+        self.assertEqual(dashboard([], now=END)['days'], [])
+
     def test_unknown_and_short_period_never_clear(self):
         for days, checks in [(7,None), (6,CLEAR), (7,dict(CLEAR, longest_cycle_seconds=8*DAY)),
                              (7,dict(CLEAR,cycle_observed=False)), (7,dict(CLEAR,rollback_seconds=301)),
