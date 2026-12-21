@@ -183,3 +183,44 @@ fn one_restricted_source_prevents_the_entire_archive() {
         deny(src);
     }
 }
+
+#[test]
+fn compares_bm25_rank_extracted_text_and_verified_quote_positions() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let mut linked = response();
+    linked["url"] = json!("https://example.org/resource");
+    linked["body"] = json!("<article><p><a href='/Quartz'>View the mineral</a></p></article>");
+    let input = json!([response(), linked]);
+    let saved = success(record(root, input));
+    let id = saved["id"].as_str().unwrap();
+    let view = success(run(root, "inspect", &[id], &Value::Null));
+    assert_eq!(view["baseline"][0]["rank"], 1);
+    assert!(view["baseline"][1]["rank"].is_null());
+    let diff = success(run(
+        root,
+        "replay",
+        &[id, "markdown-v1", "Quartz"],
+        &Value::Null,
+    ));
+    let changes = diff["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(changes[0]["text_digest"]["before"] != changes[0]["text_digest"]["after"]);
+    assert!(
+        changes[0]["quote"]["before"]["char_start"] != changes[0]["quote"]["after"]["char_start"]
+    );
+    assert_eq!(
+        changes[0]["quote"]["before"]["digest"],
+        changes[0]["quote"]["after"]["digest"]
+    );
+    assert!(changes[1]["rank"]["before"].is_null());
+    assert!(changes[1]["rank"]["after"].is_number());
+    assert!(!diff.to_string().contains("Quartz"));
+    assert!(!diff.to_string().contains("example.org"));
+    assert!(
+        !run(root, "replay", &[id, "text-v1", "different"], &Value::Null)
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
