@@ -172,6 +172,9 @@ async fn scrape_document(session: Session, input: Scrape) -> Answer {
     let mut data = if fields.is_empty() {
         json!({"metadata":{"sourceURL":url,"url":url}})
     } else {
+        if screenshot {
+            session.client.require_tool("get_screenshot")?;
+        }
         let mut args = json!({"url":url,"formats":fields.join(","),"max_chars":20000});
         if !options.actions.is_empty() {
             args["actions"] = Value::Array(options.actions);
