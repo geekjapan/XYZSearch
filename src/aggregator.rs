@@ -471,27 +471,25 @@ const MAX_RAW_CONTENT_LIMIT: usize = 10;
 
 fn split_local_hosts(hits: Vec<Hit>, mode: SearchMode) -> (Vec<Hit>, Vec<Hit>) {
     const PRIMARY_PER_HOST: usize = 3;
-    let host = |hit: &Hit| {
-        url::Url::parse(&hit.url)
-            .ok()?
-            .host_str()
-            .map(str::to_owned)
-    };
-    let mut hosts = hits.iter().filter_map(host);
-    if hosts
-        .next()
-        .is_none_or(|first| hosts.all(|other| first == other))
-    {
-        return (hits, Vec::new());
-    }
-    let mut counts = std::collections::HashMap::new();
-    hits.into_iter().partition(|hit| {
+    let group = |hit: &Hit| {
+        let host = url::Url::parse(&hit.url).ok()?.host_str()?.to_owned();
         let language = if mode == SearchMode::LocalOnly {
             crate::results::page_language(&hit.url)
         } else {
             None
         };
-        let count = counts.entry((host(hit), language)).or_insert(0);
+        Some((host, language))
+    };
+    let mut groups = hits.iter().filter_map(group);
+    if groups
+        .next()
+        .is_none_or(|first| groups.all(|other| first == other))
+    {
+        return (hits, Vec::new());
+    }
+    let mut counts = std::collections::HashMap::new();
+    hits.into_iter().partition(|hit| {
+        let count = counts.entry(group(hit)).or_insert(0);
         *count += 1;
         *count <= PRIMARY_PER_HOST
     })
@@ -1523,8 +1521,17 @@ impl Searcher {
         let parts = container.into_parts();
         let mut results = parts.results;
         if !deferred.is_empty() {
-            results
-                .sort_by_key(|hit| hit.engines == ["local_index"] && deferred.contains(&hit.url));
+            let requested = request
+                .query
+                .languages
+                .first()
+                .and_then(|tag| tag.split('-').next());
+            results.sort_by_cached_key(|hit| {
+                hit.engines == ["local_index"]
+                    && deferred.contains(&hit.url)
+                    && requested
+                        .is_none_or(|lang| crate::results::page_language(&hit.url) != Some(lang))
+            });
         }
         for result in &mut results {
             self.plugins.on_result(
@@ -2889,6 +2896,69 @@ mod orchestration_tests {
         assert_eq!(response.engines, ["local_index"]);
         assert_eq!(response.results.len(), 1);
         assert_eq!(response.results[0].url, "https://docs.example/needle");
+    }
+
+    #[tokio::test]
+    async fn local_diversity_preserves_the_requested_language_within_one_host() {
+        let (_directory, searcher) = with_local_index(Vec::new());
+        let index = searcher.local_index.get().unwrap();
+        for lang in ["ja", "en"] {
+            for topic in ["frame", "thread", "button", "stitch"] {
+                index
+                    .add(&crate::localindex::Page {
+                        url: &format!("https://sewing.example/{lang}/{topic}"),
+                        title: &format!("Needle {topic}"),
+                        body: &format!("Using a needle with {topic}"),
+                        lang,
+                        snippet: "",
+                    })
+                    .unwrap();
+            }
+        }
+        index.commit().unwrap();
+        let mut request = SearchRequest::new(query(":ja needle", &searcher.registry));
+        request.mode = Some(SearchMode::LocalOnly);
+        let results = searcher.search(request).await.results;
+        let editions: Vec<_> = results
+            .iter()
+            .filter(|result| result.url.starts_with("https://sewing.example/"))
+            .map(|result| crate::results::page_language(&result.url).unwrap())
+            .collect();
+        assert_eq!(editions, ["ja", "ja", "ja", "ja", "en", "en", "en", "en"]);
+    }
+
+    #[tokio::test]
+    async fn local_diversity_keeps_both_editions_of_a_single_host() {
+        let (_directory, searcher) = with_local_index(Vec::new());
+        let index = searcher.local_index.get().unwrap();
+        for i in 0..12 {
+            index
+                .add(&crate::localindex::Page {
+                    url: &format!("https://manual.example/ja/shuttle/{i}"),
+                    title: &format!("Shuttle {i}"),
+                    body: "Shuttle",
+                    lang: "ja",
+                    snippet: "",
+                })
+                .unwrap();
+        }
+        let english = "https://manual.example/en/guide";
+        index
+            .add(&crate::localindex::Page {
+                url: english,
+                title: "User guide",
+                body: "A shuttle is used in weaving.",
+                lang: "en",
+                snippet: "",
+            })
+            .unwrap();
+        index.commit().unwrap();
+        let mut request = SearchRequest::new(query("shuttle", &searcher.registry));
+        request.mode = Some(SearchMode::LocalOnly);
+        request.max_results = Some(10);
+        let results = searcher.search(request).await.results;
+        assert!(results.iter().any(|hit| hit.url == english));
+        assert!(results.iter().any(|hit| hit.url.contains("/ja/")));
     }
 
     #[tokio::test]

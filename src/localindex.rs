@@ -7,6 +7,7 @@ mod lemma;
 pub mod maintenance;
 mod mixed_script;
 mod query;
+mod references;
 mod release;
 pub mod schedule;
 pub mod schema;
@@ -37,6 +38,7 @@ pub use maintenance::{BackupManifest, CompactReport, MigrateReport, RestoreRepor
 pub use schema::{IndexMeta, MIN_SCHEMA_VERSION, SCHEMA_VERSION};
 pub use vector::VectorStore;
 
+use references::{boost_visible_terms, rank_references};
 use schema::{
     Fields, FieldsV4, INDEXED_AT, build_schema, canonical_domain_key, domain_suffixes, url_words,
 };
@@ -104,6 +106,7 @@ const CJK_PROXIMITY_BOOST: f32 = 0.5;
 /// Longest stored snippet, in characters.
 const SNIPPET_CHARS: usize = 300;
 const MAX_INDEX_URL_BYTES: usize = 8192;
+const RERANK_WINDOW: usize = 128;
 const MAX_QUERY_BYTES: usize = 16_384;
 pub(crate) const MAX_SEARCH_WINDOW: usize = 10_000;
 /// Memory shared by the indexing threads.
@@ -875,23 +878,14 @@ impl LocalIndex {
         let mut required: Vec<Box<dyn Query>> = vec![Box::new(
             BooleanQuery::union_with_minimum_required_clauses(terms, needed),
         )];
-        if self.uses_v4_tokenizers() && !options.loose && words.len() >= 3 {
-            let identifiers: HashSet<_> = trimmed
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|&term| {
-                    term.as_bytes()
-                        .windows(2)
-                        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
-                })
-                .map(str::to_ascii_lowercase)
-                .collect();
-            for word in words.iter().filter(|word| identifiers.contains(*word)) {
-                required.push(Box::new(BooleanQuery::intersection(vec![
-                    term_in_fields(word, &[(self.fields.title, 1.0)]),
-                    term_in_fields(word, &[(self.fields.url_text, 1.0)]),
-                ])));
-            }
-        }
+        let searcher = self.reader.searcher();
+        let strict = self.uses_v4_tokenizers() && !options.loose;
+        let question = strict && words.len() >= 3;
+        let identifiers = if question {
+            self.named_references(&searcher, trimmed, &words, &mut required)?
+        } else {
+            HashSet::new()
+        };
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
         if self.uses_v4_tokenizers() && words.len() > 1 && cjk_query && is_plain_query(trimmed) {
@@ -959,7 +953,6 @@ impl LocalIndex {
                 Box::new(ConstScoreQuery::new(Box::new(recent), 0.0)),
             ));
         }
-        let searcher = self.reader.searcher();
         if let Some(urls) = urls
             && let Some(filter) = self.url_filter(&searcher, urls)?
         {
@@ -970,19 +963,24 @@ impl LocalIndex {
         }
         let query = BooleanQuery::new(clauses);
         // Always rerank the same prefix before slicing, including across page boundaries.
-        const CANDIDATES: usize = 128;
-        let graph = if use_local_signals && range.start < CANDIDATES {
+        let graph = if use_local_signals && range.start < RERANK_WINDOW {
             self.graph.load()
         } else {
             None
         };
-        let references = self.uses_v4_tokenizers()
-            && !options.loose
-            && range.start < CANDIDATES
-            && trimmed.is_ascii()
-            && is_plain_query(trimmed);
+        // Long questions can check a short lead in addition to the heading.
+        // Keep the larger window for a named reference or graph reranking.
+        let use_lead = question && identifiers.is_empty();
+        let candidates = if use_lead && graph.is_none() {
+            64
+        } else {
+            RERANK_WINDOW
+        };
+        let references = strict
+            && range.start < candidates
+            && (question || (trimmed.is_ascii() && is_plain_query(trimmed)));
         let (offset, count) = if graph.is_some() || references {
-            (0, range.end.max(CANDIDATES))
+            (0, range.end.max(candidates))
         } else {
             (range.start, limit)
         };
@@ -1001,9 +999,12 @@ impl LocalIndex {
             hits.push(self.hit(&document, score));
         }
         if graph.is_some() || references {
-            let end = hits.len().min(CANDIDATES);
+            let end = hits.len().min(candidates);
             if references {
-                rank_references(&mut hits[..end], &words);
+                if use_lead {
+                    boost_visible_terms(&mut hits[..end], &words);
+                }
+                rank_references(&mut hits[..end], &words, &identifiers, trimmed);
             }
             if let Some(graph) = &graph {
                 graph.rerank(&mut hits[..end], &words);
@@ -1185,42 +1186,6 @@ fn recency_boost(
             score * (1.0 + RECENCY_BOOST * RECENCY_HALF_DAYS / (RECENCY_HALF_DAYS + days))
         })
     }
-}
-
-/// A standalone heading and matching file name identify the documented item
-/// more precisely than an incidental occurrence in a short member title.
-/// Require every content word in the heading, with exact token boundaries.
-fn rank_references(hits: &mut [Hit], words: &[String]) {
-    let identifier = &words[0];
-    for hit in hits.iter_mut() {
-        let heading = hit
-            .title
-            .split(['—', '–', '-', '|'])
-            .next()
-            .unwrap_or("")
-            .trim();
-        if !heading.eq_ignore_ascii_case(identifier) {
-            continue;
-        }
-        let path = hit
-            .url
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('/');
-        if !Path::new(path)
-            .file_stem()
-            .is_some_and(|stem| stem.eq_ignore_ascii_case(identifier))
-        {
-            continue;
-        }
-        let title = hit.title.to_ascii_lowercase();
-        let tokens: HashSet<_> = title.split(|c: char| !c.is_ascii_alphanumeric()).collect();
-        if words.iter().all(|term| tokens.contains(term.as_str())) {
-            hit.score *= TITLE_BOOST;
-        }
-    }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
 }
 
 fn is_plain_query(query: &str) -> bool {
@@ -1558,6 +1523,118 @@ mod tests {
     }
 
     #[test]
+    fn questions_about_a_named_type_rank_its_reference_before_incidental_members() {
+        let (_dir, index) = temp_index();
+        let reference = "https://manual.example/en/DrawSurface";
+        let member = "https://manual.example/en/DrawSurface/clear";
+        for candidate in [
+            page(reference, "DrawSurface", "The drawable area of an image."),
+            page(member, "DrawSurface.clear()", "Clear a pixel buffer."),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+
+        let query = "DrawSurface が描画する pixel buffer の用途";
+        assert_eq!(index.search(query, 1).unwrap()[0].url, reference);
+        assert_eq!(
+            index.search_range(query, 1..2, &[], &[], false).unwrap()[0].url,
+            member
+        );
+    }
+
+    #[test]
+    fn explicit_codes_and_compounds_find_their_reference_in_long_questions() {
+        let (_dir, index) = temp_index();
+        for candidate in [
+            page(
+                "https://manual.example/protocol/781",
+                "781 Invalid Credentials",
+                "A client supplied the wrong credentials.",
+            ),
+            page(
+                "https://manual.example/protocol/721",
+                "781 example",
+                "Details of only a nearby code.",
+            ),
+            page(
+                "https://manual.example/ui/border-spacing",
+                "border-spacing property",
+                "Gaps between table cells.",
+            ),
+            page(
+                "https://manual.example/ui/border-radius",
+                "border-radius property",
+                "Spacing an unrelated object.",
+            ),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+        for (query, leaf) in [
+            ("How do I handle protocol 781 on a failed login?", "/781"),
+            (
+                "How does border-spacing control layout inside tables?",
+                "/border-spacing",
+            ),
+        ] {
+            let hits = index.search(query, 10).unwrap();
+            assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+            assert!(hits[0].url.ends_with(leaf));
+            assert!(
+                index
+                    .search_filtered(query, 10, &[], &["manual.example".into()], false)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        for query in [
+            "How do I handle system 781 on a failed login?",
+            "What are the access rules in protocol 781 versus 721?",
+        ] {
+            assert!(index.search(query, 10).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn reference_promotions_require_matching_qualifiers_and_code_context() {
+        let (_dir, index) = temp_index();
+        let code = "https://manual.example/protocol/781";
+        let method = "https://manual.example/DrawSurface/clear";
+        for candidate in [
+            page(
+                code,
+                "781 Invalid Credentials",
+                "Client supplied wrong credentials.",
+            ),
+            page(
+                "https://manual.example/volume/781",
+                "781 chapters on handling protocol violations on failed login",
+                "A common failure in handling retries.",
+            ),
+            page(method, "DrawSurface.clear()", "Remove content from image."),
+            page(
+                "https://manual.example/attributes/clear?owner=DrawSurface",
+                "clear() — DrawSurface",
+                "How do I call DrawSurface.clear for a drawing area?",
+            ),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+
+        for (question, expected) in [
+            ("How do I handle protocol 781 on a failed login?", code),
+            (
+                "How do I call DrawSurface.clear for a drawing area?",
+                method,
+            ),
+        ] {
+            assert_eq!(index.search(question, 1).unwrap()[0].url, expected);
+        }
+    }
+
+    #[test]
     fn reference_heading_beats_members_and_partial_matches_before_pagination() {
         let (_dir, index) = temp_index();
         let exact = "https://manual.example/lib/buffer.html";
@@ -1590,6 +1667,42 @@ mod tests {
                 all[1].url
             );
         }
+    }
+
+    #[test]
+    fn a_named_method_outranks_mentions_in_a_mixed_question() {
+        let reference = "https://guide.example/ja/Archive/writeEntry";
+        let pages = [
+            page(
+                reference,
+                "Archive: writeEntry() メソッド",
+                "項目を書き込みます。",
+            ),
+            page(
+                "https://guide.example/ja/Archive/options",
+                "Archive options",
+                "writeEntry の options で指定できる設定。",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("writeEntry の options と設定", &pages).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
+    fn a_named_type_beats_a_method_with_different_case() {
+        let reference = "https://manual.example/CacheEntry";
+        let pages = [
+            page(
+                "https://manual.example/Reply/cacheEntry",
+                "Reply: cacheEntry() method",
+                "The reply provides cacheEntry retrieval options.",
+            ),
+            page(reference, "CacheEntry", "Retrieval depends on options."),
+        ];
+        let hits = LocalIndex::rank_snapshot("CacheEntry retrieval options", &pages).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, reference);
     }
 
     #[test]
@@ -1645,7 +1758,7 @@ mod tests {
             hit("buffer — A reusable type", "https://manual.example/member"),
             hit("buffered --- 別の型", url),
         ];
-        rank_references(&mut hits, &words);
+        rank_references(&mut hits, &words, &HashSet::new(), "buffer");
         assert_eq!(hits[0].score, hits[1].score);
         assert!(hits[1].score > hits[2].score);
         assert_eq!(hits[2].score, hits[3].score);
@@ -1711,6 +1824,49 @@ mod tests {
         index.commit().unwrap();
         let hits = index.search("dict get method", 5).unwrap();
         assert_eq!(hits[0].url, "https://b.example/phrase");
+    }
+
+    #[test]
+    fn the_lead_of_an_answer_can_outweigh_a_generic_heading() {
+        let reference = "https://manual.example/key";
+        let pages = [
+            page(
+                "https://manual.example/drive",
+                "Network drives",
+                "A network drive requires a password to access disk space.",
+            ),
+            page(
+                reference,
+                "Remote sync",
+                "Sync the network drive with your password.",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("How to sync a network drive with a password", &pages)
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
+    fn a_code_heading_beats_a_partial_name_in_another_heading() {
+        let reference = "https://manual.example/badge";
+        let pages = [
+            page(
+                "https://manual.example/status-badge",
+                "`<status-badge>` element",
+                "Use this element to show a status badge.",
+            ),
+            page(
+                reference,
+                "`<badge>` element",
+                "Use this element to show a badge with a status.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("How do I use the badge element to show status?", &pages)
+                .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, reference);
     }
 
     #[test]
