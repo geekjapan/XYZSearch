@@ -17,16 +17,28 @@ def demo_policy():
     try:
         connection.request("GET", "/robots.txt", headers={"User-Agent": "rustxng"})
         response = connection.getresponse()
-        if response.getheader("Content-Range") or response.status not in (200, 204, 404, 410):
+        mitigation = response.getheader("cf-mitigated") or ""
+        if (
+            response.getheader("Content-Range")
+            or response.status not in (200, 204, 404, 410)
+            or any(value.strip().lower() == "challenge" for value in mitigation.split(","))
+        ):
             raise RuntimeError("Could not verify the demo site's robots.txt")
         if response.status == 200:
             content = response.read(500 * 1024 + 1)
             if len(content) > 500 * 1024:
                 raise RuntimeError("The demo site's robots.txt is too large")
             for line in content.decode("utf-8-sig").splitlines():
-                name, _, value = line.partition("#")[0].partition(":")
-                if name.strip().lower() in ("disallow", "crawl-delay") and value.strip():
-                    raise RuntimeError("The demo host now requires the full Rust policy checker")
+                rule = line.partition("#")[0].strip()
+                if not rule:
+                    continue
+                name, separator, value = rule.partition(":")
+                field = name.strip().lower()
+                if separator and field in ("user-agent", "allow", "sitemap"):
+                    continue
+                if separator and field in ("disallow", "crawl-delay") and not value.strip():
+                    continue
+                raise RuntimeError("The demo host now requires the full Rust policy checker")
     finally:
         connection.close()
     return {"origin": "https://demo.playwright.dev", "rules": [], "delayMs": 0}

@@ -37,6 +37,7 @@ if [[ "${TYPESCRIPT_TEST:-0}" == 1 ]]; then
   (cd sdk/typescript && npm run typecheck && npm test)
 fi
 python3 tools/test_themes.py "$binary"
+python3 tools/test_browser_policy.py
 python3 tools/test_access.py "$binary"
 python3 tools/test_v2.py "$binary"
 python3 tools/test_compare_firecrawl.py
