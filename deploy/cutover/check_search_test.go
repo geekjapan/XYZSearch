@@ -82,6 +82,7 @@ func TestCheckSearch(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
+		{"-help", "--check-search=false"}, {"-check-search=true"},
 		{"-listen", "-check-search"}, {"--check-search", "-listen", "private-arg"},
 		{"-check-search", "private-arg"}, {"-token-file", "private-path", "-check-search"},
 		{"-check-search", "-check-search"}, {"-check-search", "-help"}, {"-help", "-check-search"},
