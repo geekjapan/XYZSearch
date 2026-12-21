@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { chromium } = require('playwright');
 
+const measure = process.env.XYZ_MEASURE_ACCESSIBILITY;
 const origin = 'https://fixture.invalid';
 const display = { scope: '#panel' };
 const reference = ref => ({ type: 'click', target: { ref } });
@@ -34,7 +35,7 @@ async function harness(t, html = pageHtml) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   let handler;
-  const clicks = [], pages = [];
+  const clicks = [], pages = [], requests = [];
   Object.assign(globalThis, {
     ALLOW_LOCAL_WEBHOOKS: false, PROXY_SERVER: undefined,
     app: { post(path, callback) { handler = callback; } },
@@ -49,7 +50,10 @@ async function harness(t, html = pageHtml) {
           if (message.text().startsWith('clicked:')) clicks.push(message.text().slice(8));
         });
       });
-      await context.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
+      await context.route('**/*', route => {
+        requests.push(route.request().url());
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+      });
       return { context, securityState: {} };
     },
   });
@@ -65,12 +69,12 @@ async function harness(t, html = pageHtml) {
     assert.equal(status, expected, operation);
     return reply;
   }
-  return { request, clicks, pages, browser };
+  return { request, clicks, pages, browser, requests };
 }
 
-test('scoped role references bind to the observed control, owner and document', async t => {
+test('scoped role references bind to the observed control, owner and document', { skip: !!measure }, async t => {
   process.env.XYZ_BROWSER_TTL_MS = '3500';
-  const { request, clicks, pages } = await harness(t);
+  const { request, clicks, pages, requests } = await harness(t);
   const initial = await request('create');
   assert.equal(initial.accessibility, undefined);
   const { id } = initial;
@@ -175,6 +179,65 @@ test('scoped role references bind to the observed control, owner and document', 
     await request('close', { id: page.id });
   });
 
+  await t.test('a presentational wrapper cannot impersonate its child, and the scope can be the target', async () => {
+    const { id } = await request('create');
+    const options = { scope: '#branch' };
+    await pages.at(-1).locator('#branch').evaluate(el => {
+      el.innerHTML = '<div role="presentation"><button>Child</button></div>' +
+        '<button aria-pressed="true" disabled>Busy</button><label><input type="checkbox" checked>確認</label>';
+    });
+    const result = await request('interact', { id, accessibility: options });
+    const items = result.accessibility.items;
+    assert.deepEqual(items.map(item => item.name), ['Child', 'Busy', '確認']);
+    assert.deepEqual(items[1].state, { disabled: true, pressed: true });
+    assert.deepEqual(items[2].state, { checked: true });
+    await request('interact', { id, actions: [reference(items[1].ref)] }, 422);
+    await pages.at(-1).locator('input[type=checkbox]').evaluate(el => { el.checked = false; });
+    await request('interact', { id, actions: [reference(items[2].ref)] }, 422);
+    const update = await request('interact', { id, accessibility: { ...options, diff: true } });
+    assert.equal(update.accessibility.changed[0].ref, items[2].ref);
+    await request('interact', { id, accessibility: { scope: '#toggle' } });
+    await request('interact', { id, actions: [named('設定')] });
+    assert.equal(clicks.pop(), 'toggle');
+    await request('close', { id });
+  });
+
+  await t.test('a changed link destination invalidates the old control', async () => {
+    const { id } = await request('create');
+    const panel = pages.at(-1).locator('#branch');
+    await panel.evaluate(el => { el.innerHTML = '<a href="/safe">Details</a><input type=submit value="Send">'; });
+    const options = { scope: '#branch' };
+    const result = await request('interact', { id, accessibility: options });
+    const [link, send] = result.accessibility.items;
+    assert.equal(link.name, 'Details');
+    await panel.locator('a').evaluate(el => { el.href = '/different'; });
+    const before = requests.length;
+    await request('interact', { id, actions: [reference(link.ref)] }, 422);
+    assert.equal(requests.length, before);
+    const updated = await request('interact', { id, accessibility: { ...options, diff: true } });
+    assert.deepEqual(updated.accessibility.removed, [link.ref]);
+    assert.equal(updated.accessibility.added[0].name, 'Details');
+    assert.equal(send.name, 'Send');
+    await request('close', { id });
+  });
+
+  await t.test('reading a page does not instantiate its custom elements or send another request', async () => {
+    const { id } = await request('create');
+    const page = pages.at(-1);
+    await page.evaluate(() => {
+      window.instances = 0;
+      customElements.define('fixture-component', class extends HTMLElement {
+        constructor() { super(); window.instances++; }
+      });
+      document.body.append(document.createElement('fixture-component'));
+    });
+    const before = requests.length;
+    await request('interact', { id, accessibility: display });
+    assert.equal(await page.evaluate(() => window.instances), 1);
+    assert.equal(requests.length, before);
+    await request('close', { id });
+  });
+
   const gate = await request('create', { accessibility: display });
   await pages.at(-1).locator('#first').evaluate(el => {
     el.onclick = () => {
@@ -189,7 +252,78 @@ test('scoped role references bind to the observed control, owner and document', 
   assert.deepEqual(clicks, ['toggle', 'toggle', 'second', 'first', 'first']);
   await request('interact', { id: gate.id }, 404);
 
+  const localized = await request('create', { accessibility: display });
+  await pages.at(-1).locator('#first').evaluate(el => {
+    el.onclick = () => {
+      document.body.innerHTML = '<h1>本人確認</h1><p>人間であることを確認してください。</p><button id="continue">次へ</button>';
+    };
+  });
+  const challenge = await request('interact', { id: localized.id, actions: [
+    { type: 'click', selector: '#first' }, { type: 'click', selector: '#continue' },
+  ] }, 502);
+  assert.equal(challenge.challenged, true);
+  assert.equal(clicks.at(-1), 'first');
+
   const expires = await request('create', { accessibility: display });
   await new Promise(resolve => setTimeout(resolve, 3650));
   await request('interact', { id: expires.id, actions: [reference(expires.accessibility.items[0].ref)] }, 404);
+});
+
+// Run each mode in a fresh Node process on Linux with the same Chromium build.
+if (measure) test('one-session Chromium response size, latency and sampled memory', async t => {
+  assert.ok(['none', 'full', 'diff'].includes(measure));
+  const { readFileSync } = require('node:fs');
+  const buttons = Array.from({ length: 40 }, (_, i) =>
+    '<button aria-pressed="false">' + (i % 2 ? '選択肢' : 'Option ') + (i + 1) + '</button>');
+  const html = '<title>Options</title><main id="panel">' + buttons.join('') + '</main>' +
+    '<script>const el = document.querySelector("button"); el.onclick = () => ' +
+    'el.setAttribute("aria-pressed", String(el.getAttribute("aria-pressed") !== "true"))</script>';
+  const { browser, request, requests } = await harness(t, html);
+  const options = measure === 'none' ? {} : { accessibility: { ...display, diff: measure === 'diff' } };
+  const first = await request('create', options);
+  const cdp = await browser.newBrowserCDPSession();
+  const processes = async () => (await cdp.send('SystemInfo.getProcessInfo')).processInfo.map(p => p.id).sort();
+  const pids = await processes();
+  let peak = 0;
+  function sample() {
+    let bytes = process.memoryUsage.rss();
+    for (const pid of pids) {
+      const status = readFileSync('/proc/' + pid + '/status', 'utf8');
+      bytes += 1024 * Number(/^VmRSS:\s+(\d+)/m.exec(status)[1]);
+    }
+    peak = Math.max(peak, bytes);
+  }
+  const timer = setInterval(sample, 10);
+  t.after(() => clearInterval(timer));
+  const times = [], payloads = [], views = [];
+  for (let i = 0; i < 34; ++i) {
+    const start = performance.now();
+    const result = await request('interact', { id: first.id, ...options,
+      actions: [{ type: 'click', selector: 'button:first-child' }] });
+    const bytes = Buffer.byteLength(JSON.stringify(result));
+    const elapsed = performance.now() - start;
+    sample();
+    if (measure === 'diff') {
+      assert.equal(result.accessibility.mode, 'diff');
+      assert.equal(result.accessibility.changed.length, 1);
+      assert.equal(result.accessibility.changed[0].state.pressed, i % 2 === 0);
+    } else if (measure === 'full') {
+      assert.equal(result.accessibility.items.length, 40);
+      assert.equal(result.accessibility.items[0].state.pressed, i % 2 === 0);
+    } else assert.equal(result.accessibility, undefined);
+    if (i >= 3) {
+      times.push(elapsed);
+      payloads.push(bytes);
+      views.push(result.accessibility ? Buffer.byteLength(JSON.stringify(result.accessibility)) : 0);
+    }
+  }
+  clearInterval(timer);
+  assert.deepEqual(await processes(), pids);
+  assert.deepEqual(requests, [origin + '/demo']);
+  await request('close', { id: first.id });
+  const quantile = (data, q) => data.sort((a, b) => a - b)[Math.ceil(data.length * q) - 1];
+  console.log(JSON.stringify({ mode: measure, node: process.version, chromium: browser.version(),
+    playwright: require('playwright/package.json').version, documents: requests.length, samples: times.length,
+    bytes: quantile(payloads, .5), accessibilityBytes: quantile(views, .5), p50_ms: quantile(times, .5),
+    p95_ms: quantile(times, .95), peakRssMiB: peak / (1024 * 1024) }));
 });

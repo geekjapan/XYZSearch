@@ -27,13 +27,21 @@ exports.validTarget = function (target) {
 // Runs in the page. Only the worker keeps a handle to the observed elements.
 // Positions are used to read ARIA snapshots, never to dispatch an action.
 function observe(root, { depth, limit, prior }) {
-  const elements = [], rows = [];
+  const elements = [], rows = [], endpoints = [];
   const matches = 'button,a[href],input,textarea,select,option,summary,[role]';
   const excluded = 'input[type=password i],input[type=file i],input[type=hidden i],[inert],[aria-hidden=true i]';
   function hidden(el) {
     const style = getComputedStyle(el);
     return el.matches(excluded) || el.isContentEditable || style.display === 'none' ||
       style.visibility !== 'visible' || style.opacity === '0' || style.contentVisibility === 'hidden';
+  }
+  // Compare destinations inside the page so query strings stay private.
+  function endpoint(el) {
+    if (el.matches('a[href]')) return JSON.stringify([el.href, el.target, el.download]);
+    if (el.matches('button,input,select,textarea')) {
+      return JSON.stringify([el.type, el.name, el.formAction, el.formMethod, el.form?.action, el.form?.method]);
+    }
+    return null;
   }
   function state(el) {
     const flags = {};
@@ -55,8 +63,12 @@ function observe(root, { depth, limit, prior }) {
     if (hidden(el)) return;
     if (el.matches(matches)) {
       if (elements.length === limit) { truncated = stopped = true; return; }
+      const destination = endpoint(el);
+      const index = prior?.root === root ? prior.elements.indexOf(el) : -1;
+      const previous = index >= 0 && prior.endpoints[index] === destination ? index : -1;
+      endpoints.push(destination);
       elements.push(el);
-      rows.push({ path, state: state(el), previous: prior?.root === root ? prior.elements.indexOf(el) : -1 });
+      rows.push({ path, state: state(el), previous });
     }
     if (level === depth) {
       if (el.childElementCount) truncated = true;
@@ -78,24 +90,30 @@ function observe(root, { depth, limit, prior }) {
     const el = elements[index], row = rows[index];
     if (!el?.isConnected || !visibleRoot() || (el !== root && root.querySelector(row.path) !== el)) return false;
     for (let node = el; node !== root; node = node.parentElement) if (hidden(node)) return false;
-    return JSON.stringify(state(el)) === JSON.stringify(row.state);
+    return endpoint(el) === endpoints[index] && JSON.stringify(state(el)) === JSON.stringify(row.state);
   }
-  return { root, elements, rows, truncated, live };
+  return { root, elements, endpoints, rows, truncated, live };
 }
 
+const fields = 'input:not([type=radio i],[type=checkbox i],[type=submit i],[type=button i],[type=reset i]),textarea';
 const roles = new Set(['button', 'link', 'checkbox', 'radio', 'textbox', 'searchbox', 'combobox', 'listbox',
   'option', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'slider', 'spinbutton', 'treeitem']);
 
-async function describe(scope, path) {
-  const locator = path === ':scope' ? scope : scope.locator('css=' + path);
-  const tree = await locator.ariaSnapshot({ timeout: 1000 });
-  // Only the first role and JSON-quoted accessible name. A YAML suffix after
-  // the colon can contain entered text. Descendant lines describe other nodes.
-  const match = /^- ([a-z]+) ("(?:[^"\\\n]|\\.)*")(?=\s|:|$)/.exec(tree);
-  if (!match || !roles.has(match[1])) return;
-  const name = JSON.parse(match[2]);
-  if (!name.trim()) return;
-  return { role: match[1], name };
+async function describe(cdp, scope, paths) {
+  if (!paths.length) return [];
+  // Ask Chromium about each element itself. A subtree's first accessible
+  // node may be a child, and its value may contain form data.
+  const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+  const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: scope });
+  const selector = paths.filter(path => path !== ':scope').join(',');
+  const { nodeIds } = selector ? await cdp.send('DOM.querySelectorAll', { nodeId, selector }) : { nodeIds: [] };
+  if (paths[0] === ':scope') nodeIds.unshift(nodeId);
+  if (nodeIds.length !== paths.length) throw new TargetChanged();
+  return Promise.all(nodeIds.map(async nodeId => {
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    const node = nodes[0], role = node?.role?.value, name = node?.name?.value;
+    if (!node?.ignored && roles.has(role) && name?.trim()) return { role, name };
+  }));
 }
 
 function changes(old, items, truncated) {
@@ -111,8 +129,9 @@ function changes(old, items, truncated) {
 }
 
 exports.AccessibleControls = class AccessibleControls {
-  constructor(page) {
+  constructor(page, cdp) {
     this.page = page;
+    this.cdp = cdp;
     this.generation = 0;
   }
 
@@ -133,13 +152,12 @@ exports.AccessibleControls = class AccessibleControls {
       if (await root.count() !== 1) throw new TargetChanged();
       holder = await root.evaluateHandle(observe, { depth: max_depth, limit: max_items, prior: old?.holder });
       let { rows, truncated } = await holder.evaluate(s => ({ rows: s.rows, truncated: s.truncated }));
-      const descriptions = await Promise.all(rows.map(row => describe(root, row.path)));
-      const safe = await root.evaluate((current, { s, names }) => {
+      const descriptions = await describe(this.cdp, scope, rows.map(row => row.path));
+      const safe = await root.evaluate((current, { s, names, fields }) => {
         if (s.root !== current || !s.rows.every((_, index) => s.live(index))) return null;
-        const entered = Array.from(document.querySelectorAll('input:not([type=radio i],[type=checkbox i]),textarea'),
-          field => field.value).filter(Boolean);
+        const entered = Array.from(document.querySelectorAll(fields), field => field.value).filter(Boolean);
         return names.map(name => !!name && !entered.some(value => name.includes(value)));
-      }, { s: holder, names: descriptions.map(item => item?.name) });
+      }, { s: holder, fields, names: descriptions.map(item => item?.name) });
       if (!safe || this.generation !== generation) throw new TargetChanged();
       const entries = new Map();
       let budget = max_chars;
@@ -156,7 +174,7 @@ exports.AccessibleControls = class AccessibleControls {
       const result = diff && old ? changes(old.entries.values(), items, truncated) :
         { mode: 'full', items, truncated };
       this.clear();
-      this.previous = { key, root, holder, entries };
+      this.previous = { key, root, holder, entries, scope };
       return result;
     } catch {
       await holder?.dispose().catch(() => {});
@@ -173,11 +191,16 @@ exports.AccessibleControls = class AccessibleControls {
     const [index, item] = candidates[0];
     try {
       if (item.state.disabled || await old.root.count() !== 1) throw new TargetChanged();
-      if (!target.ref && await old.root.getByRole(item.role, { name: item.name, exact: true }).count() !== 1) {
-        throw new TargetChanged();
+      if (!target.ref) {
+        const matches = this.page.getByRole(item.role, { name: item.name, exact: true });
+        const exact = await matches.evaluateAll((nodes, { s, i }) => {
+          const inside = nodes.filter(node => s.root.contains(node));
+          return inside.length === 1 && inside[0] === s.elements[i];
+        }, { s: old.holder, i: index });
+        if (!exact) throw new TargetChanged();
       }
       const path = await old.holder.evaluate((s, i) => s.rows[i].path, index);
-      const current = await describe(old.root, path);
+      const [current] = await describe(this.cdp, old.scope, [path]);
       if (current?.role !== item.role || current.name !== item.name) throw new TargetChanged();
       const handle = await old.root.evaluateHandle((root, { s, i }) =>
         s.root === root && s.live(i) ? s.elements[i] : null, { s: old.holder, i: index });
@@ -194,10 +217,11 @@ exports.AccessibleControls = class AccessibleControls {
 
 // Only persistent sessions need the text and controls projection. Keep
 // renderer and explicit raw scrape responses byte-for-byte unchanged.
-exports.sessionHTML = function sessionHTML() {
-  const fields = 'input:not([type=radio i],[type=checkbox i],[type=submit i],[type=button i],[type=reset i]),textarea';
+exports.sessionHTML = page => page.evaluate(fields => {
   const entered = new Set(Array.from(document.querySelectorAll(fields), field => field.value).filter(Boolean));
-  const copy = document.documentElement.cloneNode(true);
+  // Import into an inert document. Cloning in the live page can run custom
+  // element constructors and change the very page being read.
+  const copy = document.implementation.createHTMLDocument('').importNode(document.documentElement, true);
   for (const input of copy.querySelectorAll('input,textarea')) input.removeAttribute('value');
   const editors = 'textarea,[contenteditable]:not([contenteditable=false i]),[role=textbox i],[role=searchbox i]';
   function echoed(text) {
@@ -216,14 +240,15 @@ exports.sessionHTML = function sessionHTML() {
     }
   } while (walker.nextNode());
   return { html: copy.outerHTML, title: echoed(document.title) ? '' : document.title };
-};
+}, fields);
 
 // Stop between actions even if a site updates the DOM without navigating.
 exports.accessPrompt = function accessPrompt() {
   const title = document.title.trim().toLowerCase();
   const lead = (document.body?.innerText ?? '').trim().slice(0, 512).toLowerCase();
   const challenge = /^(please )?((verify|confirm|prove) (that )?(you are|you're) (a human|human|not a robot)|are you a robot|prove your humanity|(complete|solve) the (captcha|verification|security check)|checking your browser|checking if the site connection is secure|enable javascript and cookies to continue|人間(であること|かどうか)を確認|ロボットで(は)?ないことを確認|私はロボットではありません|ブラウザを確認しています)/;
-  if (challenge.test(title) || challenge.test(lead) ||
+  const prompt = lead.replace(/^(captcha|security check|human verification|just a moment|本人確認)[.!…。\s]*\n+/, '');
+  if (challenge.test(title) || challenge.test(prompt) ||
       /^(just a moment|security check|human verification|本人確認)[.!…。\s]*$/.test(title) ||
       document.querySelector('#challenge-form')) return 200;
   const login = /^(sign in|log in|login|ログイン)/;

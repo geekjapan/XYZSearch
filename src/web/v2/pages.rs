@@ -62,6 +62,7 @@ pub(super) struct Scrape {
     skip_tls_verification: bool,
     #[serde(default)]
     keep_session: bool,
+    accessibility: Option<Value>,
     #[serde(flatten)]
     options: Options,
 }
@@ -129,11 +130,16 @@ async fn scrape_document(session: Session, input: Scrape) -> Answer {
                 "keepSession requires Markdown and no initial actions",
             ));
         }
-        let page = session.call("browser_create", json!({"url":url})).await?;
+        let page = session
+            .call("browser_create", browser_args(url, input.accessibility))
+            .await?;
         let id = page["session_id"].clone();
         let mut data = document(page);
         data["metadata"]["scrapeId"] = id.clone();
         return Ok(Json(json!({"success":true,"data":data,"scrape_id":id})));
+    }
+    if input.accessibility.is_some() {
+        return Err(invalid("accessibility requires keepSession"));
     }
     if let Some(ms) = options.wait_for {
         options
@@ -226,12 +232,21 @@ pub(super) struct Create {
     url: String,
 }
 
-pub(super) async fn create(session: Session, Input { data: input, .. }: Input<Create>) -> Answer {
-    let mut args = json!({"url":input.url});
-    if let Some(options) = input.accessibility {
+fn browser_args(url: String, accessibility: Option<Value>) -> Value {
+    let mut args = json!({"url":url});
+    if let Some(options) = accessibility {
         args["accessibility"] = options;
     }
-    let data = session.call("browser_create", args).await?;
+    args
+}
+
+pub(super) async fn create(session: Session, Input { data: input, .. }: Input<Create>) -> Answer {
+    let data = session
+        .call(
+            "browser_create",
+            browser_args(input.url, input.accessibility),
+        )
+        .await?;
     Ok(Json(
         json!({"success":true,"id":data["session_id"],"data":data}),
     ))
@@ -269,6 +284,25 @@ pub(super) async fn close(session: Session, Path(id): Path<String>) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_sessions_accept_the_same_scoped_request_on_all_v2_routes() {
+        let options = json!({"scope":"#panel","diff":true});
+        let url = "https://example.org/";
+        assert!(
+            serde_json::from_value::<Create>(json!({"url":url, "accessibility":options})).is_ok()
+        );
+        assert!(
+            serde_json::from_value::<Execute>(json!({"actions":[], "accessibility":options}))
+                .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<Scrape>(
+                json!({"url":url, "keepSession":true, "accessibility":options})
+            )
+            .is_ok()
+        );
+    }
 
     #[test]
     fn browser_document_preserves_requested_accessibility_alongside_controls() {
