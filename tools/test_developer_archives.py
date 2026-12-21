@@ -188,6 +188,10 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual(row['title'], 'Get started')
         self.assertEqual(row['body'], text)
         self.assertTrue(row['url'].endswith('/doc/tutorial/start'))
+        self.target = self.root / 'restricted'
+        (self.root / 'site.xml').write_text('<meta name=robots content=nofollow><a href="/doc/tutorial/start.html">Go</a>')
+        with self.assertRaisesRegex(ValueError, 'Hidden contents page'):
+            self.convert(dict(site, reader='go'))
 
     def test_typescript_uses_public_permalink(self):
         text = 'Narrowing a union type allows TypeScript to refine a variable inside a conditional statement.'

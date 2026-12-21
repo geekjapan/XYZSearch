@@ -41,6 +41,13 @@ class ManualArchives(unittest.TestCase):
             (root / 'doc.rust-lang.org.robots').write_text('User-agent: *\nDisallow: /book/$')
             with self.assertRaises(ValueError):
                 list(manuals.pages(root, root, 'rust_en', pin, {}, Counter()))
+            (root / 'doc.rust-lang.org.robots').write_text('User-agent: *\n')
+            links = (root / 'toc-en.html').read_text()
+            (root / 'toc-en.html').write_text('<meta name=robots content=noindex>' + links)
+            self.assertEqual(len(list(manuals.pages(root, root, 'rust_en', pin, {}, Counter()))), 2)
+            (root / 'toc-en.html').write_text('<meta name=robots content="none,foo">' + links)
+            with self.assertRaises(ValueError):
+                list(manuals.pages(root, root, 'rust_en', pin, {}, Counter()))
 
     def test_only_public_mdn_prose_with_a_traceable_translation(self):
         slug = 'Web/API/Headers'

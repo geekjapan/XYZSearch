@@ -147,6 +147,15 @@ class SystemArchives(unittest.TestCase):
         with self.assertRaises(ValueError):
             system.build(self.root, self.root / 'stale')
 
+    def test_manual_index_must_allow_following_its_links(self):
+        index = '<a id="systemd"></a><pre><a href="man1/systemctl.1.html">systemctl(1)</a></pre>'
+        self.prepare('systemd', {}, {'man-index.html': index})
+        for rule in ('none,foo', 'nofollow', 'noindex'):
+            with self.subTest(rule=rule):
+                (self.root / 'man-index.html').write_text(f'<head><meta name="robots" content="{rule}"></head>{index}')
+                with self.assertRaisesRegex(ValueError, 'unconfirmed manual index'):
+                    system.build(self.root, self.root / rule)
+
     def test_roff_uses_real_man_pages_and_never_follows_includes(self):
         doc = r'''.\" Copyright 2000, Manual Authors
 .\" SPDX-License-Identifier: Linux-man-pages-copyleft
