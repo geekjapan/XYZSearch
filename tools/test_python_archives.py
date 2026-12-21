@@ -29,7 +29,8 @@ class ResponsePolicy(unittest.TestCase):
         return docs.request('/archives/docs.zip', {})
 
     def test_restricted_archive_is_never_read_or_reused(self):
-        for tags in [('nosnippet',), ('other: index', 'max-snippet: 0'), ('other: all; XYZSearch: MAX-SNIPPET:15',),
+        for tags in [('nosnippet',), ('no-store',), ('other: index', 'max-snippet: 0'),
+                     ('other: all; XYZSearch: MAX-SNIPPET:15',), ('noindex:',),
                      ('*: none,foo',), ('max-image-preview:large, noindex',), ('XYZSearch: noarchive',)]:
             for status in (200, 304):
                 with self.subTest(tags=tags, status=status), self.assertRaises(ValueError):
