@@ -224,3 +224,105 @@ fn compares_bm25_rank_extracted_text_and_verified_quote_positions() {
     );
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }
+
+fn only_file(root: &Path) -> std::path::PathBuf {
+    let vault = root.join("vault");
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+    fs::read_dir(vault).unwrap().next().unwrap().unwrap().path()
+}
+
+#[test]
+fn enforces_owner_only_storage_links_deadlines_and_explicit_deletion() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let vault = root.join("vault");
+    fs::create_dir(&vault).unwrap();
+    fs::set_permissions(&vault, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!record(root, json!([response()])).status.success());
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 0);
+    fs::set_permissions(&vault, fs::Permissions::from_mode(0o700)).unwrap();
+    let data = success(record(root, json!([response()])));
+    let id = data["id"].as_str().unwrap();
+    let file = only_file(root);
+    let meta = file.metadata().unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    assert_eq!(
+        success(run(root, "inspect", &[id], &Value::Null))["owner"],
+        meta.uid()
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!run(root, "inspect", &[id], &Value::Null).status.success());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = root.join("alias");
+    fs::hard_link(&file, &alias).unwrap();
+    assert!(!run(root, "delete", &[id], &Value::Null).status.success());
+    fs::remove_file(&alias).unwrap();
+    fs::rename(&file, &alias).unwrap();
+    symlink(&alias, &file).unwrap();
+    assert!(!run(root, "inspect", &[id], &Value::Null).status.success());
+    assert!(!run(root, "delete", &[id], &Value::Null).status.success());
+    assert!(alias.exists());
+    fs::rename(&alias, &file).unwrap();
+    assert!(
+        !run(root, "delete", &["../index-data"], &Value::Null)
+            .status
+            .success()
+    );
+    assert_eq!(
+        success(run(root, "delete", &[id], &Value::Null))["deleted"],
+        true
+    );
+    assert_eq!(
+        success(run(root, "delete", &[id], &Value::Null))["deleted"],
+        false
+    );
+    assert!(!file.exists());
+}
+
+#[test]
+fn uses_the_shortest_permission_and_removes_expired_archives_without_fetching() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let deadline = Utc::now() + Duration::milliseconds(1500);
+    let mut short = response();
+    short["url"] = json!("https://example.org/short");
+    short["retain_until"] = json!(deadline.to_rfc3339());
+    let data = success(record(root, json!([response(), short])));
+    assert_eq!(data["expires_at_ms"], deadline.timestamp_millis());
+    let id = data["id"].as_str().unwrap();
+    let file = only_file(root);
+    let second = success(record(root, json!([short])));
+    let kept = success(record(root, json!([response()])));
+    std::thread::sleep(
+        (deadline - Utc::now()).to_std().unwrap_or_default() + std::time::Duration::from_millis(10),
+    );
+    assert!(
+        !run(root, "replay", &[id, "text-v1", "Quartz"], &Value::Null)
+            .status
+            .success()
+    );
+    assert!(!file.exists());
+    assert_eq!(success(run(root, "prune", &[], &Value::Null))["deleted"], 1);
+    assert!(
+        !run(
+            root,
+            "inspect",
+            &[second["id"].as_str().unwrap()],
+            &Value::Null
+        )
+        .status
+        .success()
+    );
+    assert!(
+        run(
+            root,
+            "inspect",
+            &[kept["id"].as_str().unwrap()],
+            &Value::Null
+        )
+        .status
+        .success()
+    );
+    assert_eq!(success(run(root, "prune", &[], &Value::Null))["deleted"], 0);
+}
