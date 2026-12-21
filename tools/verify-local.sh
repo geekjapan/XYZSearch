@@ -31,6 +31,9 @@ python3 tools/test_mcp_interop.py --binary "$binary"
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
   python3 -m unittest discover -s sdk/python/tests
   python3 tools/test_manual_archives.py
+  if python3 -c 'import numpy, usearch.index' 2>/dev/null; then
+    python3 tools/test_local_vectors.py
+  fi
   python3 tools/test_index_standby.py "$(dirname "$binary")/rustxng-index"
 else
   echo "Skipped Python SDK checks (requires Python 3.11+)" >&2
@@ -53,6 +56,8 @@ python3 tools/test_retirement.py
 python3 tools/test_evaluate_search.py
 python3 tools/test_quality_gate.py
 python3 tools/test_eval_extended.py
+python3 tools/test_eval_vectors.py
+python3 tools/test_vector_search.py "$binary"
 python3 tools/test_python_docs.py
 python3 tools/test_python_archives.py
 python3 tools/test_index_update.py "$(dirname "$binary")/rustxng-index"
