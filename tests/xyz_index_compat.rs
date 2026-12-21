@@ -1,5 +1,6 @@
 //! The first XYZSearch v4 and upstream RustXNG v4 used different Tantivy fields.
 use std::path::Path;
+use std::process::{Command, Output};
 
 use rustxng::localindex::{IndexMeta, LocalIndex, Page, SearchOptions};
 use tantivy::Index;
@@ -46,6 +47,61 @@ const TRANSLATION: Page<'static> = Page {
     lang: "ja",
     snippet: "日本語",
 };
+
+fn import_page(index: &Path) -> Output {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        file.path(),
+        r#"{"url":"https://example.org/new","title":"New","body":"freshvalue","lang":"en"}"#,
+    )
+    .unwrap();
+    Command::new(env!("CARGO_BIN_EXE_rustxng-index"))
+        .arg("import-jsonl")
+        .arg(file.path())
+        .arg("--index")
+        .arg(index)
+        .output()
+        .unwrap()
+}
+
+fn check_import_requires_migration(aliases: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("index");
+    std::fs::create_dir(&dir).unwrap();
+    create_legacy(&dir, aliases);
+    let index = LocalIndex::open_for_write(&dir).unwrap();
+    index.add_crawled(&GUIDE, GUIDE.url).unwrap();
+    index.commit().unwrap();
+    drop(index);
+
+    let rejected = import_page(&dir);
+    assert_eq!(LocalIndex::open(&dir).unwrap().urls().unwrap(), [GUIDE.url]);
+    assert!(!rejected.status.success());
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        error.contains("RustXNG v4") && error.contains("migrate"),
+        "{error}"
+    );
+
+    assert!(LocalIndex::migrate(&dir).unwrap().migrated);
+    let imported = import_page(&dir);
+    assert!(imported.status.success(), "{imported:?}");
+    let index = LocalIndex::open(&dir).unwrap();
+    assert_eq!(
+        index.urls().unwrap(),
+        [GUIDE.url, "https://example.org/new"]
+    );
+}
+
+#[test]
+fn import_jsonl_requires_migration_of_v3() {
+    check_import_requires_migration(false);
+}
+
+#[test]
+fn import_jsonl_requires_migration_of_xyz_v4() {
+    check_import_requires_migration(true);
+}
 
 #[test]
 fn v3_indexes_remain_readable_and_writable() {
@@ -156,6 +212,15 @@ fn upstream_v4_without_alias_field_keeps_time_filters_and_hashes() {
     assert_eq!(hits[0].url, TRANSLATION.url);
     drop(index);
     assert!(!LocalIndex::migrate(dir.path()).unwrap().migrated);
+    let imported = import_page(dir.path());
+    assert!(imported.status.success(), "{imported:?}");
+    let index = LocalIndex::open(dir.path()).unwrap();
+    assert!(
+        index
+            .content_hash("https://example.org/new")
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

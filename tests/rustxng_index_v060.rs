@@ -67,6 +67,15 @@ fn upsert(index: &Path, url: &str, title: &str, body: &str, lang: &str) -> serde
     ]))
 }
 
+fn import_args<'a>(index: &'a Path, file: &'a Path) -> [&'a str; 4] {
+    [
+        "import-jsonl",
+        file.to_str().unwrap(),
+        "--index",
+        index.to_str().unwrap(),
+    ]
+}
+
 fn seed_metadata(index: &Path, urls: &[&str]) -> UrlMetaStore {
     let mut meta = UrlMetaStore::default();
     for url in urls {
@@ -193,12 +202,7 @@ fn import_jsonl_replaces_normalized_urls_and_keeps_other_documents() {
 {"url":"https://example.com/ja","title":"日本語","body":"辞書の使い方","lang":"ja"}"#,
     )
     .unwrap();
-    let args = [
-        "import-jsonl",
-        file.to_str().unwrap(),
-        "--index",
-        index.to_str().unwrap(),
-    ];
+    let args = import_args(&index, &file);
     let expected = serde_json::json!({"ok": true, "imported": 2, "documents": 3});
     assert_eq!(json(&ok(&args)), expected);
     assert!(search(&index, "iterators").contains(en));
@@ -221,6 +225,7 @@ fn import_jsonl_rejects_bad_last_records_without_publishing_a_prefix() {
     upsert(&index, url, "Old", "originalvalue", "en");
     let meta = seed_metadata(&index, &[url]);
     let first = r#"{"url":"https://example.com/en","title":"New","body":"newvalue","lang":"en"}"#;
+    let args = import_args(&index, &file);
     for last in [
         r#"{"secretvalue":"#,
         r#"{"url":"https://example.com/new","title":"t","body":"b","lang":"en","secretvalue":1}"#,
@@ -237,12 +242,7 @@ fn import_jsonl_rejects_bad_last_records_without_publishing_a_prefix() {
         "",
     ] {
         fs::write(&file, format!("{first}\n{last}\n")).unwrap();
-        let output = run(&[
-            "import-jsonl",
-            file.to_str().unwrap(),
-            "--index",
-            index.to_str().unwrap(),
-        ]);
+        let output = run(&args);
         assert!(!output.status.success(), "{last}");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("line 2"), "{error}");
@@ -259,12 +259,7 @@ fn import_jsonl_limits_each_utf8_record_excluding_the_line_ending() {
     let dir = TempDir::new().unwrap();
     let index = dir.path().join("index");
     let file = dir.path().join("pages.jsonl");
-    let args = [
-        "import-jsonl",
-        file.to_str().unwrap(),
-        "--index",
-        index.to_str().unwrap(),
-    ];
+    let args = import_args(&index, &file);
     let mut record =
         br#"{"url":"https://example.com/en","title":"t","body":"b","lang":"en"}"#.to_vec();
     record.resize(LIMIT + 1, b' ');
