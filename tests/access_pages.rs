@@ -10,7 +10,7 @@ use axum::{
 use http_body_util::BodyExt;
 use rustxng::{
     aggregator::Searcher,
-    fetch::PageReader,
+    fetch::{PageCache, PageReader},
     localindex::LocalIndex,
     settings::Settings,
     web::{AppState, router},
@@ -18,7 +18,6 @@ use rustxng::{
 use serde_json::{Value, json};
 use std::{
     path::Path,
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -36,7 +35,14 @@ const CHECK: &str =
 const LOGIN: &str =
     r#"<main>ログインしてください。blockedexample<form><input type="password"></form></main>"#;
 
-async fn fixture(index: &Path, js: bool) -> (Router, String, Arc<AtomicUsize>) {
+struct Fixture {
+    app: Router,
+    base: String,
+    hits: Arc<AtomicUsize>,
+    reader: PageReader,
+}
+
+async fn fixture(index: &Path, js: bool) -> Fixture {
     let hits = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&hits);
     let html = move |body: &'static str| {
@@ -49,6 +55,7 @@ async fn fixture(index: &Path, js: bool) -> (Router, String, Arc<AtomicUsize>) {
             body.to_owned()
         })
     };
+    let archived = Arc::new(AtomicUsize::new(0));
     let site = Router::new()
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route("/article", get(move || async move { html(ARTICLE) }))
@@ -63,6 +70,25 @@ async fn fixture(index: &Path, js: bool) -> (Router, String, Arc<AtomicUsize>) {
             }),
         )
         .route("/members", get(move || async move { html(LOGIN) }))
+        .route(
+            "/unclear",
+            get(
+                move || async move { html("<main><div class='cf-turnstile'></div>Waiting</main>") },
+            ),
+        )
+        .route(
+            "/archive",
+            get(move || {
+                let first = archived.fetch_add(1, Ordering::Relaxed) == 0;
+                async move {
+                    if first {
+                        html("<p>savedarticle</p>")
+                    } else {
+                        html("<main>Verify you are human. blockedexample</main>")
+                    }
+                }
+            }),
+        )
         .route("/denied", get(|| async { StatusCode::FORBIDDEN }))
         .route("/busy", get(|| async { StatusCode::TOO_MANY_REQUESTS }))
         .layer(axum::middleware::from_fn(
@@ -102,19 +128,30 @@ async fn fixture(index: &Path, js: bool) -> (Router, String, Arc<AtomicUsize>) {
             rustxng::settings::PageRendererFallback::None,
         );
     }
-    (
-        router(AppState::new(searcher)),
-        format!("http://example.com:{}", address.port()),
+    Fixture {
+        reader: searcher.page_reader.clone(),
+        app: router(AppState::new(searcher)),
+        base: format!("http://example.com:{}", address.port()),
         hits,
-    )
+    }
 }
 
 async fn post(app: &Router, path: &str, args: Value) -> (StatusCode, Value) {
     let request = Request::post(path)
-        .header(header::AUTHORIZATION, "Bearer test")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(args.to_string()))
         .unwrap();
+    request_json(app, request).await
+}
+
+async fn get_json(app: &Router, path: &str) -> (StatusCode, Value) {
+    request_json(app, Request::get(path).body(Body::empty()).unwrap()).await
+}
+
+async fn request_json(app: &Router, mut request: Request<Body>) -> (StatusCode, Value) {
+    request
+        .headers_mut()
+        .insert(header::AUTHORIZATION, "Bearer test".parse().unwrap());
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let body = response.into_body().collect().await.unwrap().to_bytes();
@@ -146,28 +183,79 @@ async fn crawl(app: &Router, url: &str) -> (Value, Value) {
     panic!("job timed out for {url}");
 }
 
-#[test]
-fn scrape_and_crawl_only_accept_the_article() {
-    run_access_test(false);
+#[tokio::test]
+async fn raw_reads_and_extraction_do_not_publish_or_cache_confirmation_screens() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        app, base, reader, ..
+    } = fixture(root.path(), false).await;
+    let cache = reader.page_cache();
+    let url = format!("{base}/check");
+    let key = PageCache::key(&url.parse().unwrap(), None);
+    assert!(
+        reader
+            .read(&url, 2)
+            .await
+            .unwrap_err()
+            .contains("[challenge]")
+    );
+    assert!(reader.raw(&url).await.unwrap_err().contains("[challenge]"));
+    for route in ["/scrape", "/crawl", "/extract"] {
+        let (status, response) = get_json(&app, &format!("{route}?url={url}")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{route}: {response}");
+        assert_eq!(response["error_kind"], "challenge");
+        assert!(!response.to_string().contains("blockedexample"));
+    }
+    assert!(cache.get_stale(&key).is_none());
+    let good = format!("{base}/article");
+    assert!(reader.raw(&good).await.unwrap().contains("captchaexample"));
+    assert!(
+        cache
+            .get(&PageCache::key(&good.parse().unwrap(), None))
+            .is_some()
+    );
 }
 
-#[test]
+#[tokio::test]
+async fn scrape_and_crawl_only_accept_the_article() {
+    run_access_test(false).await;
+}
+
+#[tokio::test]
 #[ignore = "requires tools/page-renderer's Firefox installation"]
-fn js_scrape_and_crawl_only_accept_the_article() {
-    run_access_test(true);
+async fn js_scrape_and_crawl_only_accept_the_article() {
+    run_access_test(true).await;
 }
 
-fn run_access_test(js: bool) {
+async fn run_access_test(js: bool) {
+    // An unexpected embedding, delete or LLM call is an observable failure,
+    // even if a later operation would have repaired the lexical index.
+    let (calls, mut recorded) = tokio::sync::mpsc::unbounded_channel();
+    let vectors = Router::new().fallback(
+        move |uri: axum::http::Uri, axum::Json(body): axum::Json<Value>| {
+            calls.send((uri.path().to_owned(), body)).unwrap();
+            async { axum::Json(json!({"data":[{"embedding":[1.0,0.0]}]})) }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, vectors).await.unwrap() });
+
     // Tool permissions and job paths are process-wide.
     let root = tempfile::tempdir().unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
         .env("XYZ_ALLOW_FETCH", "1")
         .env("XYZ_ALLOW_INDEX", "1")
         .env("XYZ_TOOLS", "full")
+        .env("XYZ_QDRANT_URL", &server)
+        .env("XYZ_LLM_URL", &server)
+        .env("XYZ_EMBED_MODEL", "fixture")
+        .env_remove("XYZ_WEBHOOK_URL")
         .env("XYZ_JOB_DIR", root.path())
         .env("XYZ_TEST_ACCESS", if js { "js" } else { "static" })
         .args(["--ignored", "--exact", "access_worker", "--nocapture"])
         .output()
+        .await
         .unwrap();
     assert!(
         output.status.success(),
@@ -175,6 +263,16 @@ fn run_access_test(js: bool) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    for expected in ["captchaexample", "savedarticle"] {
+        let (path, request) = recorded.try_recv().unwrap();
+        assert_eq!(path, "/embeddings");
+        assert!(request["input"].as_str().unwrap().contains(expected));
+        let (path, request) = recorded.try_recv().unwrap();
+        assert!(path.ends_with("/points"), "{path}");
+        let payload = &request["points"][0]["payload"];
+        assert!(payload["snippet"].as_str().unwrap().contains(expected));
+    }
+    assert!(recorded.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -182,10 +280,19 @@ fn run_access_test(js: bool) {
 async fn access_worker() {
     assert!(std::env::var_os("XYZ_TEST_ACCESS").is_some());
     let index = std::path::PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap()).join("index");
-    let (app, base, hits) =
-        fixture(&index, std::env::var("XYZ_TEST_ACCESS").unwrap() == "js").await;
+    let Fixture {
+        app, base, hits, ..
+    } = fixture(&index, std::env::var("XYZ_TEST_ACCESS").unwrap() == "js").await;
     let mut outcomes = vec![];
-    for path in ["article", "check", "header", "members", "denied", "busy"] {
+    for (path, expected) in [
+        ("article", None),
+        ("check", Some("challenge")),
+        ("header", Some("challenge")),
+        ("members", Some("login_required")),
+        ("denied", Some("access_denied")),
+        ("busy", Some("rate_limited")),
+        ("unclear", Some("indeterminate")),
+    ] {
         let url = format!("{base}/{path}");
         let (status, response) = post(
             &app,
@@ -195,7 +302,20 @@ async fn access_worker() {
         .await;
         let (job, page) = crawl(&app, &url).await;
         outcomes.push((path, status.as_u16(), job["indexed"].as_u64().unwrap()));
-        if path == "article" {
+        if let Some(kind) = expected {
+            assert_eq!(response["errorKind"], kind, "{path}: {response}");
+            assert_eq!(response["success"], false);
+            assert!(response["error"].as_str().unwrap().contains("official API"));
+            assert!(response["data"].is_null());
+            assert_eq!(page["error_kind"], kind, "{path}: {page}");
+            assert_eq!(job["status"], "failed");
+            assert_eq!(job["unique_bodies"], 0);
+            assert!(page["markdown"].is_null() && page["digest"].is_null());
+            let id = job["job_id"].as_str().unwrap();
+            let (_, report) = get_json(&app, &format!("/v2/crawl/{id}")).await;
+            assert_eq!(report["data"][0]["metadata"]["errorKind"], kind, "{report}");
+            assert_eq!(report["completed"], 0);
+        } else {
             assert!(
                 response["data"]["markdown"]
                     .as_str()
@@ -205,7 +325,11 @@ async fn access_worker() {
             assert_eq!(page["status"], "ok");
         }
     }
+    let url = format!("{base}/archive");
+    assert_eq!(crawl(&app, &url).await.0["indexed"], 1);
+    assert_eq!(crawl(&app, &url).await.0["indexed"], 0);
     let db = LocalIndex::open(&index).unwrap();
+    assert_eq!(db.search("savedarticle", 10).unwrap().len(), 1);
     assert_eq!(db.search("captchaexample", 10).unwrap().len(), 1);
     let leaked = db.search("blockedexample", 10).unwrap();
     assert_eq!(
@@ -217,12 +341,33 @@ async fn access_worker() {
             ("members", 422, 0),
             ("denied", 422, 0),
             ("busy", 422, 0),
+            ("unclear", 422, 0),
         ],
         "blocked pages indexed: {}",
         leaked.len()
     );
     assert!(leaked.is_empty());
-    assert_eq!(hits.load(Ordering::Relaxed), 12);
+    assert_eq!(hits.load(Ordering::Relaxed), 16);
+
+    let reopened = fixture(&index, false).await;
+    for (query, count) in [
+        ("blockedexample", 0),
+        ("captchaexample", 1),
+        ("savedarticle", 1),
+    ] {
+        let (status, reply) = post(
+            &reopened.app,
+            "/v2/search",
+            json!({"query":query,"mode":"local"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(
+            reply["data"]["web"].as_array().unwrap().len(),
+            count,
+            "{reply}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -230,7 +375,9 @@ async fn access_worker() {
 async fn measure_access_scrapes() {
     let root = tempfile::tempdir().unwrap();
     let js = std::env::var_os("XYZ_TEST_JS").is_some();
-    let (app, base, hits) = fixture(root.path(), js).await;
+    let Fixture {
+        app, base, hits, ..
+    } = fixture(root.path(), js).await;
     let n = if js { 20 } else { 200 };
     for path in ["article", "check"] {
         let mut times = vec![];

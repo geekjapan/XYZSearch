@@ -573,6 +573,8 @@ mod tests {
                 ("changed", 1),
                 ("unchanged", 0),
                 ("incomplete", 0),
+                ("incomplete", 0),
+                ("unchanged", 0),
                 ("changed", 0),
                 ("changed", 0),
             ] {
@@ -621,7 +623,15 @@ mod tests {
                         let (code, text) = match n {
                             0 | 1 => (StatusCode::OK, "First"),
                             4 => (StatusCode::FORBIDDEN, "Blocked"),
-                            5 => (StatusCode::GONE, "Gone"),
+                            5 => {
+                                return (
+                                    StatusCode::OK,
+                                    axum::response::Html(
+                                        "<main>Verify you are human to continue.</main>".to_owned(),
+                                    ),
+                                );
+                            }
+                            7 => (StatusCode::GONE, "Gone"),
                             _ => (StatusCode::OK, "Second"),
                         };
                         (
