@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { constants as fileFlags, open as openFile } from 'node:fs/promises';
 import type { LookupFunction } from 'node:net';
 import { readLayout } from './visibility.cjs';
+import { AccessibleControls, TargetChanged, accessPrompt, sessionHTML, validAccessibility, validTarget } from './accessibility.cjs';
 
 if (ALLOW_LOCAL_WEBHOOKS || PROXY_SERVER) {
   throw new Error('The browser worker requires direct, public-only network access');
@@ -28,6 +29,7 @@ type Session = {
   page: Page;
   initialStatus: number;
   checkAccess: () => void;
+  accessibility?: AccessibleControls;
   readonly robotsHeaders: Promise<string[] | undefined>;
   readonly reloadStatus?: Promise<number | undefined>;
   initialDocument?: { url: string; contentType?: string };
@@ -43,6 +45,7 @@ async function dispose(id: string) {
   sessions.delete(id);
   session.state = 'closed';
   clearTimeout(session.expire);
+  session.accessibility?.clear();
   await session.page.context().close().catch(() => {});
   pageSemaphore.release();
 }
@@ -252,7 +255,10 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
       expire: setTimeout(() => void dispose(id), lifetime),
     };
     page.on('framenavigated', frame => {
-      if (frame === page.mainFrame()) session.initialDocument = undefined;
+      if (frame === page.mainFrame()) {
+        session.initialDocument = undefined;
+        session.accessibility?.clear();
+      }
     });
     sessions.set(id, session);
     page.once('close', () => void dispose(id));
@@ -264,7 +270,7 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
   }
 }
 
-async function snapshot(session: Session) {
+async function snapshot(session: Session, persistent: boolean, options: unknown) {
   const { page, security, reloadStatus, robotsHeaders } = session;
   const xRobotsTag = await robotsHeaders;
   if (!xRobotsTag) throw new Error('Missing navigation headers');
@@ -278,18 +284,21 @@ async function snapshot(session: Session) {
   const html = await page.content();
   if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
   const snapshot = await page.evaluate(readLayout, { limit: 2000000, html });
+  const safe = persistent ? await page.evaluate(sessionHTML) : html;
+  const accessibility = options === undefined ? undefined :
+    await (session.accessibility ??= new AccessibleControls(page)).take(options);
   session.checkAccess();
   if (security.blockedNavigationRequestUrl || session.robotsHeaders !== robotsHeaders || session.reloadStatus !== reloadStatus ||
       page.url() !== url || session.state === 'closed') {
     throw new Error('Page changed during read');
   }
-  return { url, title, html, statusCode, xRobotsTag, layout: snapshot?.layout };
+  return { url, title, html: safe, statusCode, xRobotsTag, layout: snapshot?.layout, accessibility };
 }
 
 type BrowserAction =
-  | { type: 'click'; selector: string }
-  | { type: 'write'; selector?: string; text: string }
-  | { type: 'press'; selector?: string; key: string }
+  | { type: 'click'; selector?: string; target?: unknown }
+  | { type: 'write'; selector?: string; target?: unknown; text: string }
+  | { type: 'press'; selector?: string; target?: unknown; key: string }
   | { type: 'scroll'; direction?: 'up' | 'down' }
   | { type: 'wait'; selector: string }
   | { type: 'wait'; milliseconds: number }
@@ -300,14 +309,15 @@ const keys = ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'Ar
 
 function validAction(value: unknown): value is BrowserAction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const { type, selector, text, key, direction, milliseconds } = value as Record<string, unknown>;
+  const { type, selector, target, text, key, direction, milliseconds } = value as Record<string, unknown>;
   if (selector !== undefined && (typeof selector !== 'string' || !selector.trim() ||
       Buffer.byteLength(selector) > 512 || selector.includes('>>'))) return false;
+  if (target !== undefined && (selector !== undefined || !validTarget(target))) return false;
   const only = (...fields: string[]) => Object.keys(value).every(k => k === 'type' || fields.includes(k));
   switch (type) {
-    case 'click': return only('selector') && !!selector;
-    case 'write': return only('selector', 'text') && typeof text === 'string' && Buffer.byteLength(text) <= 4096;
-    case 'press': return only('selector', 'key') && typeof key === 'string' && keys.includes(key);
+    case 'click': return only('selector', 'target') && (!!selector || !!target);
+    case 'write': return only('selector', 'target', 'text') && typeof text === 'string' && Buffer.byteLength(text) <= 4096;
+    case 'press': return only('selector', 'target', 'key') && typeof key === 'string' && keys.includes(key);
     case 'scroll': return only('direction') && (direction === undefined || direction === 'up' || direction === 'down');
     case 'wait': return (only('selector') && !!selector) || (only('milliseconds') &&
       typeof milliseconds === 'number' && Number.isInteger(milliseconds) && milliseconds >= 0 && milliseconds <= 5000);
@@ -344,12 +354,33 @@ async function waitForAutoSnapshot(page: Page, timeout: number) {
   ]);
 }
 
-async function execute(session: Session, actions: BrowserAction[], autoSnapshot: boolean) {
+async function checkPrompt(session: Session) {
+  const status = await session.page.evaluate(accessPrompt);
+  session.checkAccess();
+  if (status) throw new DocumentUnavailable(status, status === 200);
+}
+
+async function execute(session: Session, actions: BrowserAction[], autoSnapshot: boolean,
+                       persistent: boolean, options: unknown) {
   const { page } = session;
   const target = (selector?: string) => page.locator('css=' + (selector ?? ':focus'));
   for (const action of actions) {
     session.checkAccess();
     if (session.security.blockedNavigationRequestUrl) throw new Error('Navigation blocked');
+    if (action.type !== 'wait' && action.type !== 'scrape') await checkPrompt(session);
+    if ('target' in action && action.target !== undefined) {
+      if (!session.accessibility) throw new TargetChanged();
+      const handle = await session.accessibility.target(action.target);
+      try {
+        await checkPrompt(session);
+        if (action.type === 'click') await handle.click();
+        else if (action.type === 'write') await handle.fill(action.text);
+        else await handle.press(action.key);
+      } finally {
+        await handle.dispose().catch(() => {});
+      }
+      continue;
+    }
     switch (action.type) {
       case 'click': await target(action.selector).click(); break;
       case 'write': await target(action.selector).fill(action.text); break;
@@ -367,18 +398,21 @@ async function execute(session: Session, actions: BrowserAction[], autoSnapshot:
       case 'scrape': await page.waitForLoadState('domcontentloaded'); break;
     }
   }
-  return snapshot(session);
+  if (persistent) await checkPrompt(session);
+  return snapshot(session, persistent, options);
 }
 
 app.post('/session/:operation', async (req: Request, res: Response) => {
-  const { owner, url } = req.body ?? {};
+  const { owner, url, accessibility } = req.body ?? {};
   const operation = req.params.operation;
   const renderOnly = operation === 'scrape' && req.body?.renderOnly === true;
   const opening = operation === 'create' || operation === 'scrape';
   const actions = operation === 'interact' || operation === 'scrape' ? req.body?.actions : [];
   if (typeof operation !== 'string' || typeof owner !== 'string' || owner.length > 256 ||
       !['create', 'close', 'interact', 'scrape'].includes(operation) ||
-      (opening && (typeof url !== 'string' || url.length > 4096)) || !validActions(actions)) {
+      (opening && (typeof url !== 'string' || url.length > 4096)) || !validActions(actions) ||
+      (operation === 'scrape' && actions.some(action => 'target' in action)) ||
+      (accessibility !== undefined && (!['create', 'interact'].includes(operation) || !validAccessibility(accessibility)))) {
     res.status(400).json({ error: 'Invalid request' });
     return;
   }
@@ -411,7 +445,7 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
     const current = id;
     const timer = setTimeout(() => void dispose(current), 20000);
     try {
-      const { statusCode, ...result } = await execute(session, actions, autoSnapshot);
+      const { statusCode, ...result } = await execute(session, actions, autoSnapshot, operation !== 'scrape', accessibility);
       const original = session.initialDocument;
       if (operation === 'scrape' || res.destroyed) await dispose(id);
       else session.state = 'idle';
@@ -424,6 +458,13 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
       } else {
         res.json(operation === 'scrape' ? result : { id, ...result });
       }
+    } catch (error) {
+      if (error instanceof TargetChanged && operation === 'interact' && sessions.has(id) && !res.destroyed) {
+        session.state = 'idle';
+        res.status(422).json({ error: 'Target missing, changed or ambiguous' });
+        return;
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
     }

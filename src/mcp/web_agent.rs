@@ -217,7 +217,10 @@ fn action_for(
             );
             (
                 format!("click {}", link.label.trim()),
-                Action::Click { selector },
+                Action::Click {
+                    selector: Some(selector),
+                    target: None,
+                },
             )
         }
         Decision::Scroll { direction } => (
@@ -405,6 +408,7 @@ impl McpServer {
             }
             page = self
                 .interact(Parameters(Interact {
+                    accessibility: None,
                     session_id: page.session_id,
                     actions: vec![action],
                 }))
@@ -446,6 +450,7 @@ impl McpServer {
         let page = timeout_at(
             deadline,
             self.browser_create(Parameters(Create {
+                accessibility: None,
                 url: task.url.clone(),
             })),
         )

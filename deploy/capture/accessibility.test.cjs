@@ -49,7 +49,7 @@ async function harness(t, html = pageHtml) {
           if (message.text().startsWith('clicked:')) clicks.push(message.text().slice(8));
         });
       });
-      await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
+      await context.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
       return { context, securityState: {} };
     },
   });
