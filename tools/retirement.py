@@ -26,10 +26,13 @@ crawl_preview crawl_active crawl_ongoing crawl_errors batch_errors
 extract_status agent_status agent_cancel browser_list interact_list
 browser_replay interact_replay browser_replay_page interact_replay_page
 """.split())
+LEGACY_OPERATIONS = OPERATIONS | LEGACY_ONLY_OPERATIONS
 OPERATIONS_BY_REASON = {
     'primary_unreachable': {'search'},
     'translated': STATELESS,
-    'legacy_only': OPERATIONS | LEGACY_ONLY_OPERATIONS,
+    'legacy_only': LEGACY_OPERATIONS,
+    # Only a historical Firecrawl dispatch may retain a malformed reason.
+    'invalid': LEGACY_OPERATIONS,
 }
 LEGACY_REASONS = set("""
 legacy_only noncanonical content unverified_identity rollout_stage unknown_field
