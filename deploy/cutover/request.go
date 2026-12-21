@@ -95,7 +95,6 @@ func (f fields) mismatch(primary, extra schema) routeReason {
 		if test == nil {
 			test = extra[key]
 		}
-		// Unknown fields take precedence regardless of map iteration order.
 		if test == nil {
 			return reasonUnknownField
 		}

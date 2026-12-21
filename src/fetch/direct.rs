@@ -684,7 +684,6 @@ enum Validity {
 struct Fetched {
     body: PageBody,
     http: Option<HttpMetadata>,
-    /// Only the current checked GET can supply a browser navigation.
     initial_response: Option<InitialResponse>,
     /// A checked HTML HEAD response has no static body to fall back to.
     probe: bool,

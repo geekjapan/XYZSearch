@@ -72,7 +72,6 @@ TARGETS = {
     },
 }
 
-# Each row pairs the Japanese and English queries for one manual page.
 PYTHON_QUERIES = (
     ('library/json.html', 'JSON エンコーダーとデコーダー', 'JSON encoder and decoder'),
     ('library/pathlib.html', 'pathlib ファイルシステムのパス', 'pathlib filesystem paths'),

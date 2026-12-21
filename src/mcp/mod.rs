@@ -881,7 +881,6 @@ impl ServerHandler for McpServer {
 }
 
 fn log_scrape_failure(category: &'static str, error: Option<&str>) {
-    // The message can contain a URL or a free-form Retry-After header.
     let upstream_status = error
         .filter(|_| category == "upstream")
         .and_then(|message| message.strip_prefix("the page answered "))
