@@ -249,8 +249,29 @@ pub struct AgentAccess {
     pub name: String,
     pub token: String,
     pub tools: Vec<String>,
+    pub providers: Vec<ResearchProvider>,
     pub fetch: bool,
     pub index: bool,
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    rmcp::schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+#[schemars(crate = "rmcp::schemars")]
+pub enum ResearchProvider {
+    X,
+    Reddit,
+    Youtube,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

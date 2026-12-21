@@ -1,20 +1,33 @@
 # Recent research over MCP
 
-Start the server with `XYZ_TOOLS=full xyzsearch mcp`. The five tools share a dated evidence report so you can inspect the URLs behind each count.
+Start a research client with `xyzsearch mcp --tools research`. Call `get_capabilities` with `{}` before sending a query. It reads local configuration and this session's tool list. It makes no provider requests.
+
+| Route | How to request it | Evidence |
+| --- | --- | --- |
+| Local index | `search` with `mode: "local"` | Indexed links and search snippets |
+| General web | `search` with `mode: "external"` | Links and search snippets from enabled engines |
+| Domain filter | Add `include_domains: ["x.com", "twitter.com"]` to either search | Matching links only. A `site:` query alone does not enforce the filter |
+| Official API | Use a research tool with `mode: "external"` and explicit provider names in `sources` | Only the returned public data, subject to provider limits |
+
+A social link from general search establishes URL discovery only. An account, channel, or site homepage does not establish a post or video. No search route automatically switches to an official API.
+
+## Permissions
+
+`get_capabilities.tools` lists the permitted tools. `discovery` reports access to general and domain-filtered search and whether external search is enabled. Each entry in `providers` reports whether credentials are configured, the effective permission (`available` and `reason`), usage, and search limits. Availability does not verify tokens or check remaining credit.
+
+The `research` and `full` tool profiles include the five tools below. The default `essential` profile excludes them. For a custom profile, select the tool names in `XYZ_CUSTOM_TOOLS`. Named HTTP agents need the tool in their own `tools` list and provider approval in `providers`, for example `providers = ["reddit"]`. Both lists are restricted by server permissions. The provider list defaults to empty. Anonymous HTTP sessions cannot use official APIs.
 
 | Tool | Field to read |
 | --- | --- |
-| `research_sources` | `start`, `end`, and each article's URL, title, snippet, and source metrics |
-| `compare_sources` | `comparison` gives article counts and totals for each available metric by source |
-| `get_timeline` | `timeline` lists unique articles in ascending date order |
-| `get_trends` | `trends` counts unique articles by UTC date in the sample |
-| `verify_claim` | `verification.exact_mentions` lists URLs with case-insensitive matches in the returned titles or snippets |
+| `research_sources` | Requested `start` and `end`, citations and source metrics |
+| `compare_sources` | `comparison` for counts, coverage and outcomes by source |
+| `get_timeline` | `timeline` in ascending date order |
+| `get_trends` | `trends` for distinct sampled articles per UTC day |
+| `verify_claim` | `verification.exact_mentions` for case-insensitive matches in the returned titles or snippets |
 
-For local research, pass `{"query":"Rust release"}`. The default window includes today and the previous 29 UTC days. Set `days` to 1 through 365. You can also set `language` for configured engines. For a claim, pass the claim as `query`. A match yields `needs_review`. No match yields `insufficient_evidence`. Read the linked sources to assess the claim.
+Pass `{"query":"Rust release"}` for local research. The default window includes today and the previous 29 UTC days. Set `days` to 1 through 365. A claim match yields `needs_review`. No match yields `insufficient_evidence`. Neither verdict establishes truth.
 
 ## External sources
-
-To send the query to selected providers, use explicit external mode. A server with `--profile clean` or `search.mode = "local_only"` skips online providers, including social APIs, and reports `external_disabled`. The research tools also skip the configured LLM on these servers.
 
 ```json
 {
@@ -25,22 +38,25 @@ To send the query to selected providers, use explicit external mode. A server wi
 }
 ```
 
-These four sources are the default for external mode. Web and news use enabled engines in the general and news categories. GitHub and Hacker News use their configured engines separately. The local and external modes use separate source lists.
+These four sources are the defaults for external mode. Web and news use enabled engines in their respective categories. GitHub dates represent repository updates. Hacker News dates represent submissions. A local request with external sources is rejected. A clean or local-only server reports `external_disabled`.
 
-Optional providers require explicit selection in `sources` and credentials in the server environment. Each adapter requests the provider's search API directly. Credentials stay out of tool arguments and responses.
+Each official API requires explicit selection in `sources`, server credentials, and an administrator's approval flag. The flags default to 0, including in Compose. Deployments that already have credentials must set the relevant flag to 1 after approval. Keep credentials and identifying headers in the server environment.
 
-| Source | Server variable | Available metrics |
+| Source | Approval flag | Credentials and conditions |
 | --- | --- | --- |
-| `reddit` | `XYZ_REDDIT_TOKEN` OAuth access token | Score and comments |
-| `youtube` | `XYZ_YOUTUBE_API_KEY` | Search returns no engagement counts |
-| `x` | `XYZ_X_BEARER_TOKEN` | Likes, replies as comments, and reposts |
+| `x` | `XYZ_ALLOW_X` | `XYZ_X_BEARER_TOKEN` and a budget for [pay-per-use reads](https://docs.x.com/x-api/getting-started/pricing). [Recent search](https://docs.x.com/x-api/posts/search/introduction) covers at most seven days |
+| `reddit` | `XYZ_ALLOW_REDDIT` | [Prior approval](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy), a registered OAuth token in `XYZ_REDDIT_TOKEN` and an accurate `XYZ_REDDIT_USER_AGENT` in [Reddit's required format](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki) `platform:app-id:version (by /u/contact)` |
+| `youtube` | `XYZ_ALLOW_YOUTUBE` | `XYZ_YOUTUBE_API_KEY`. The [default search.list quota](https://developers.google.com/youtube/v3/determine_quota_cost) is 100 calls per day in a separate bucket. Each page costs one call. Check the project's actual limits |
 
-## Coverage and limitations
+## Coverage and outcomes
 
-Each source contributes up to ten search hits before date filtering. GitHub dates represent repository updates. Hacker News dates represent submissions. URL matching ignores tracking parameters and fragments. Shared articles count once in the timeline, on the earliest observed date, and once per contributing source in the comparison. Metrics retain their native units. Missing metrics are unknown.
+`comparison.<source>.articles` counts the distinct dated sample, never the total number of posts. A shared URL counts once per source and once in the timeline on its earliest observed date. Metrics retain their native units. Missing metrics are unknown. Fewer than two observed dates sets `insufficient_period` to true.
 
-Each comparison records `undated_excluded`, `outside_window`, and a warning when applicable. Warnings include `not_configured`, `missing_credentials`, `authentication_or_access_denied`, and `no_dated_evidence`. X uses recent search and reports `recent_window_only` for windows over seven days. An empty date bucket means no observations in this sample. Fewer than two observed dates sets `insufficient_period` to true.
+- `effective_start` and `effective_end` give the applied UTC date filter on a successful search. A 30-day request to X uses seven UTC dates and reports `recent_window_only`.
+- `observed_start` and `observed_end` cover the dated sample actually returned. `outside_window` and `undated_excluded` count excluded results. Unobserved dates have unknown activity.
+- `pages`, `page_limit`, and `has_more` describe the sample. Each API search requests one page of up to ten hits by default. No retries or redirects occur. `requests` counts attempted API calls, with 0 for blocked or local calls and null for shared engine searches. `elapsed_ms` measures collection for that source. The API deadline is eight seconds per source.
+- `status` is `ok`, `empty`, `partial`, or `error`. A successful empty response differs from a blocked or failed call. Read `warning` for `missing_credentials`, `invalid_user_agent`, `approval_required`, `access_denied`, `authentication_failed`, `external_disabled`, `quota_exceeded`, `rate_limited`, `timeout`, or another source-specific reason. Raw provider diagnostics are withheld.
 
-## Local verification
+## Verification
 
-Run `cargo test --locked --lib mcp::recent`. The in-memory MCP client called all five tools against a loopback forum fixture. Each call returned two distinct articles across two dates, excluded an old and an undated result, and reported the unconfigured GitHub engine. The default request selected only the local index. Social provider tests use saved JSON examples. Live authenticated calls remain unverified.
+Run `cargo test --locked --lib mcp::recent` for MCP tool discovery, access checks, and loopback HTTP fixtures. Live authenticated and billable requests remain unverified.

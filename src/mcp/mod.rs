@@ -391,6 +391,7 @@ fn optional_token_limit_schema(_: &mut schemars::SchemaGenerator) -> schemars::S
 pub struct McpServer {
     searcher: Arc<Searcher>,
     firecrawl: Option<firecrawl::Endpoint>,
+    providers: recent::Providers,
     browser_url: Option<String>,
     /// URLs returned by recent searches, oldest first.
     seen: Arc<Mutex<VecDeque<String>>>,
@@ -437,6 +438,7 @@ impl McpServer {
         Ok(Self {
             searcher,
             firecrawl: firecrawl::Endpoint::configured(),
+            providers: recent::Providers::read(|key| std::env::var(key).ok()),
             browser_url: std::env::var("XYZ_BROWSER_URL")
                 .ok()
                 .filter(|url| !url.is_empty()),
@@ -463,6 +465,9 @@ impl McpServer {
             Some(access) => Self::restricted(searcher, access)?,
             None => Self::new(searcher)?,
         };
+        if access.is_none() && server.searcher.settings.mcp.auth_token.trim().is_empty() {
+            server.providers.restrict(&[]);
+        }
         server.pages = Arc::new(if access.is_some() {
             server.pages.isolated_page_cache()
         } else {
@@ -1347,6 +1352,7 @@ impl McpServer {
         server.owner = access.name.clone();
         server.direct &= access.fetch;
         server.allow_index &= access.index;
+        server.providers.restrict(&access.providers);
         for tool in server.tool_router.list_all() {
             let name = tool.name.as_ref();
             if name != "get_capabilities"

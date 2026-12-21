@@ -14,6 +14,8 @@ struct Empty {}
 
 #[derive(Serialize, JsonSchema)]
 struct Capabilities {
+    discovery: recent::Discovery,
+    providers: BTreeMap<crate::settings::ResearchProvider, recent::Capability>,
     tools: Vec<String>,
     direct_fetch: bool,
     modes: Vec<String>,
@@ -426,7 +428,7 @@ impl McpServer {
         Ok(data)
     }
     #[tool(
-        description = "List enabled XYZSearch tools, modes and direct URL permission.",
+        description = "List permitted tools, URL discovery, official provider settings and search limits without contacting providers.",
         annotations(read_only_hint = true)
     )]
     async fn get_capabilities(
@@ -435,6 +437,8 @@ impl McpServer {
     ) -> Result<Json<Capabilities>, String> {
         let settings = &self.searcher.settings;
         Ok(Json(Capabilities {
+            discovery: self.discovery(),
+            providers: self.provider_capabilities(),
             tools: self
                 .tool_router
                 .list_all()
@@ -442,17 +446,21 @@ impl McpServer {
                 .map(|t| t.name.to_string())
                 .collect(),
             direct_fetch: self.direct,
-            modes: [
-                "auto",
-                "local",
-                "external",
-                "hybrid",
-                "local_only",
-                "external_only",
-                "local_first",
-            ]
-            .map(String::from)
-            .to_vec(),
+            modes: if self.searcher.is_local_only() {
+                vec!["local".into(), "local_only".into()]
+            } else {
+                [
+                    "auto",
+                    "local",
+                    "external",
+                    "hybrid",
+                    "local_only",
+                    "external_only",
+                    "local_first",
+                ]
+                .map(String::from)
+                .to_vec()
+            },
             renderer: !settings.search.page_renderer_command.is_empty(),
             research_llm: !self.searcher.is_local_only()
                 && settings.research.enabled

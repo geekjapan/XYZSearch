@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
 use crate::results::{SearchResult, dedup_key};
+use crate::settings::ResearchProvider as Provider;
 use chrono::{NaiveDate, Utc};
+pub(super) use policy::{Capability, Discovery, Providers};
+use policy::{Reason, SEARCH_LIMIT, TIMEOUT_SECONDS};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod api;
+mod policy;
 
 #[derive(
     Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
@@ -19,6 +25,17 @@ enum Source {
     Reddit,
     Youtube,
     X,
+}
+
+impl Source {
+    fn provider(self) -> Option<Provider> {
+        match self {
+            Self::X => Some(Provider::X),
+            Self::Reddit => Some(Provider::Reddit),
+            Self::Youtube => Some(Provider::Youtube),
+            Self::Local | Self::Web | Self::News | Self::Github | Self::Hackernews => None,
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -55,13 +72,52 @@ struct Article {
     engagement: BTreeMap<Source, BTreeMap<String, i64>>,
 }
 
+#[derive(Clone, Copy)]
+struct Window {
+    start: NaiveDate,
+    end: NaiveDate,
+}
+
+impl Window {
+    fn for_source(self, source: Source) -> Self {
+        let Some(provider) = source.provider() else {
+            return self;
+        };
+        let first = self.end - chrono::Duration::days(i64::from(provider.max_search_days() - 1));
+        Self {
+            start: self.start.max(first),
+            ..self
+        }
+    }
+}
+
+#[derive(Serialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    #[default]
+    Empty,
+    Ok,
+    Partial,
+    Error,
+}
+
 #[derive(Serialize, JsonSchema, Default)]
 struct Comparison {
     articles: usize,
     undated_excluded: usize,
     outside_window: usize,
     engagement: BTreeMap<String, i64>,
-    warning: Option<String>,
+    warning: Option<Reason>,
+    status: Status,
+    requests: Option<usize>,
+    elapsed_ms: u64,
+    pages: usize,
+    page_limit: usize,
+    has_more: bool,
+    effective_start: Option<String>,
+    effective_end: Option<String>,
+    observed_start: Option<String>,
+    observed_end: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -73,6 +129,7 @@ struct Report {
     trends: BTreeMap<String, usize>,
     insufficient_period: bool,
     verification: Option<Verification>,
+    count_scope: &'static str,
     note: String,
 }
 
@@ -177,23 +234,29 @@ impl McpServer {
         }
         let end = Utc::now().date_naive();
         let start = end - chrono::Duration::days(i64::from(args.days) - 1);
+        let requested = Window { start, end };
         let mut comparison = BTreeMap::new();
         let mut articles = BTreeMap::<String, Article>::new();
-        let batches = futures::future::join_all(
-            args.sources
-                .iter()
-                .map(|&source| self.recent_batch(source, request.clone(), start)),
-        )
+        let batches = futures::future::join_all(args.sources.iter().map(|&source| {
+            let request = request.clone();
+            async move {
+                let timer = std::time::Instant::now();
+                let window = requested.for_source(source);
+                let (results, mut stats) = self.recent_batch(source, request, window.start).await;
+                stats.elapsed_ms = timer.elapsed().as_millis() as u64;
+                (results, stats, window)
+            }
+        }))
         .await;
-        for (source, (results, warning)) in args.sources.into_iter().zip(batches) {
-            let stats = comparison.entry(source).or_insert_with(Comparison::default);
-            stats.warning = warning;
+        for (source, (results, mut stats, window)) in args.sources.into_iter().zip(batches) {
+            let mut observed = None::<Window>;
+            let returned = results.len();
             for hit in results {
                 let Some(date) = hit.published_date.as_deref().and_then(parse_date) else {
                     stats.undated_excluded += 1;
                     continue;
                 };
-                if !(start..=end).contains(&date) {
+                if !(window.start..=window.end).contains(&date) {
                     stats.outside_window += 1;
                     continue;
                 }
@@ -218,6 +281,12 @@ impl McpServer {
                 if date.to_string() < article.date {
                     article.date = date.to_string()
                 }
+                let dates = observed.get_or_insert(Window {
+                    start: date,
+                    end: date,
+                });
+                dates.start = dates.start.min(date);
+                dates.end = dates.end.max(date);
                 stats.articles += 1;
                 let metrics = article.engagement.entry(source).or_default();
                 for name in [
@@ -230,9 +299,29 @@ impl McpServer {
                     }
                 }
             }
-            if stats.articles == 0 && stats.warning.is_none() {
-                stats.warning = Some("no_dated_evidence".into())
+            if let Some(dates) = observed {
+                stats.observed_start = Some(dates.start.to_string());
+                stats.observed_end = Some(dates.end.to_string());
             }
+            if stats.warning.is_none() || stats.pages > 0 {
+                stats.effective_start = Some(window.start.to_string());
+                stats.effective_end = Some(window.end.to_string());
+            }
+            stats.status = match (stats.articles, stats.warning.is_some()) {
+                (0, true) => Status::Error,
+                (0, false) => {
+                    if returned > 0 || source.provider().is_none() {
+                        stats.warning = Some(Reason::NoDatedEvidence);
+                    }
+                    Status::Empty
+                }
+                (_, true) => Status::Partial,
+                (_, false) => Status::Ok,
+            };
+            if window.start > requested.start && stats.warning.is_none() {
+                stats.warning = Some(Reason::RecentWindowOnly);
+            }
+            comparison.insert(source, stats);
         }
         let mut timeline: Vec<_> = articles.into_values().collect();
         timeline.sort_by(|a, b| a.date.cmp(&b.date));
@@ -261,7 +350,17 @@ impl McpServer {
                 exact_mentions,
             }
         });
-        self.remember(timeline.iter().map(|a| a.url.clone()));
+        self.remember(
+            timeline
+                .iter()
+                .filter(|article| {
+                    article
+                        .engagement
+                        .keys()
+                        .all(|source| source.provider().is_none())
+                })
+                .map(|a| a.url.clone()),
+        );
         Ok(Json(Report {
             start: start.to_string(),
             end: end.to_string(),
@@ -270,6 +369,7 @@ impl McpServer {
             timeline,
             trends,
             verification,
+            count_scope: "distinct_dated_sample",
             note: UNTRUSTED.into(),
         }))
     }
@@ -279,18 +379,31 @@ impl McpServer {
         source: Source,
         mut request: SearchRequest,
         start: NaiveDate,
-    ) -> (Vec<SearchResult>, Option<String>) {
+    ) -> (Vec<SearchResult>, Comparison) {
         use Source::*;
+        let mut stats = Comparison {
+            requests: Some(0),
+            page_limit: 1,
+            ..Comparison::default()
+        };
         if source != Local && self.searcher.is_local_only() {
-            return (Vec::new(), Some("external_disabled".into()));
+            stats.warning = Some(Reason::ExternalDisabled);
+            return (Vec::new(), stats);
         }
-        if matches!(source, Reddit | Youtube | X) {
-            return match social(source, &request.query.raw, start).await {
-                Ok(items) if source == X && (Utc::now().date_naive() - start).num_days() >= 7 => {
-                    (items, Some("recent_window_only".into()))
+        if let Some(provider) = source.provider() {
+            let results = match self.api(provider, &mut stats) {
+                Err(reason) => Err(reason),
+                Ok(mut api) => api.search(&request.query.raw, start).await,
+            };
+            return match results {
+                Ok(items) => {
+                    stats.pages = 1;
+                    (items, stats)
                 }
-                Ok(items) => (items, None),
-                Err(reason) => (vec![], Some(reason.into())),
+                Err(reason) => {
+                    stats.warning = Some(reason);
+                    (vec![], stats)
+                }
             };
         }
         if source != Local {
@@ -313,16 +426,20 @@ impl McpServer {
                 }
             }
             if request.engines.is_empty() {
-                return (vec![], Some("not_configured".into()));
+                stats.warning = Some(Reason::NotConfigured);
+                return (vec![], stats);
             }
             request.strict_engines = true;
+            stats.requests = None;
         }
-        request.max_results = Some(10);
+        request.max_results = Some(SEARCH_LIMIT);
         let response = self.searcher.search(request).await;
-        let warning = response.error.or_else(|| {
-            (!response.unresponsive_engines.is_empty()).then(|| "engine_unavailable".into())
-        });
-        (response.results, warning)
+        if response.error.is_some() || !response.unresponsive_engines.is_empty() {
+            stats.warning = Some(Reason::EngineUnavailable);
+        }
+        stats.pages = usize::from(response.error.is_none() || !response.results.is_empty());
+        stats.has_more = response.paging;
+        (response.results, stats)
     }
 }
 
@@ -334,89 +451,71 @@ fn parse_date(raw: &str) -> Option<NaiveDate> {
         .or_else(|| raw.parse().ok())
 }
 
-async fn social(
-    source: Source,
-    query: &str,
-    start: NaiveDate,
-) -> Result<Vec<SearchResult>, &'static str> {
-    use Source::*;
-    let (key, url) = match source {
-        Reddit => ("XYZ_REDDIT_TOKEN", "https://oauth.reddit.com/search"),
-        Youtube => (
-            "XYZ_YOUTUBE_API_KEY",
-            "https://www.googleapis.com/youtube/v3/search",
-        ),
-        X => (
-            "XYZ_X_BEARER_TOKEN",
-            "https://api.x.com/2/tweets/search/recent",
-        ),
-        _ => unreachable!(),
-    };
-    let token = std::env::var(key)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or("missing_credentials")?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("XYZSearch/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| "client_error")?;
-    let req = client.get(url);
-    let req = match source {
-        Reddit => req
-            .bearer_auth(token)
-            .query(&[("q", query), ("sort", "new"), ("limit", "10")]),
-        Youtube => req.header("X-Goog-Api-Key", token).query(&[
-            ("q", query),
-            ("part", "snippet"),
-            ("type", "video"),
-            ("order", "date"),
-            ("maxResults", "10"),
-            ("publishedAfter", &format!("{start}T00:00:00Z")),
-        ]),
-        X => req.bearer_auth(token).query(&[
-            ("query", query),
-            ("tweet.fields", "created_at,public_metrics"),
-            ("max_results", "10"),
-        ]),
-        _ => unreachable!(),
-    };
-    let mut response = req.send().await.map_err(|_| "provider_unavailable")?;
-    match response.status().as_u16() {
-        200 => (),
-        401 | 403 => return Err("authentication_or_access_denied"),
-        429 => return Err("rate_limited"),
-        _ => return Err("provider_error"),
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "provider_error")? {
-        if body.len() + chunk.len() > 1024 * 1024 {
-            return Err("response_too_large");
+impl api::Api<'_> {
+    async fn search(&mut self, query: &str, start: NaiveDate) -> Result<Vec<SearchResult>, Reason> {
+        use Provider::*;
+        let limit = SEARCH_LIMIT.to_string();
+        let data = match self.provider {
+            Reddit => {
+                self.get(
+                    "/search",
+                    &[("q", query), ("sort", "new"), ("limit", &limit)],
+                )
+                .await?
+            }
+            Youtube => {
+                self.get(
+                    "/youtube/v3/search",
+                    &[
+                        ("q", query),
+                        ("part", "snippet"),
+                        ("type", "video"),
+                        ("order", "date"),
+                        ("maxResults", &limit),
+                        ("publishedAfter", &format!("{start}T00:00:00Z")),
+                    ],
+                )
+                .await?
+            }
+            X => {
+                self.get(
+                    "/2/tweets/search/recent",
+                    &[
+                        ("query", query),
+                        ("tweet.fields", "created_at,public_metrics"),
+                        ("max_results", &limit),
+                        ("start_time", &format!("{start}T00:00:00Z")),
+                    ],
+                )
+                .await?
+            }
+        };
+        self.stats.has_more = match self.provider {
+            Reddit => &data["data"]["after"],
+            Youtube => &data["nextPageToken"],
+            X => &data["meta"]["next_token"],
         }
-        body.extend_from_slice(&chunk);
+        .as_str()
+        .is_some_and(|token| !token.is_empty());
+        let items = match self.provider {
+            Reddit => &data["data"]["children"],
+            Youtube => &data["items"],
+            X if data["meta"]["result_count"] == 0 => return Ok(vec![]),
+            X => &data["data"],
+        };
+        Ok(items
+            .as_array()
+            .ok_or(Reason::InvalidResponse)?
+            .iter()
+            .take(SEARCH_LIMIT)
+            .filter_map(|row| social_item(self.provider, row))
+            .collect())
     }
-    let data: Value = serde_json::from_slice(&body).map_err(|_| "invalid_response")?;
-    let items = match source {
-        Reddit => &data["data"]["children"],
-        Youtube => &data["items"],
-        X if data["meta"]["result_count"] == 0 => return Ok(vec![]),
-        X => &data["data"],
-        _ => unreachable!(),
-    };
-    Ok(items
-        .as_array()
-        .ok_or("invalid_response")?
-        .iter()
-        .take(10)
-        .filter_map(|row| social_item(source, row))
-        .collect())
 }
-
-fn social_item(source: Source, row: &Value) -> Option<SearchResult> {
+fn social_item(source: Provider, row: &Value) -> Option<SearchResult> {
     let mut hit = SearchResult::default();
     match source {
-        Source::Reddit => {
+        Provider::Reddit => {
             let p = &row["data"];
             hit.url = format!(
                 "https://www.reddit.com/{}",
@@ -431,7 +530,7 @@ fn social_item(source: Source, row: &Value) -> Option<SearchResult> {
             hit.metadata
                 .insert("comments".into(), p["num_comments"].to_string());
         }
-        Source::Youtube => {
+        Provider::Youtube => {
             hit.url = format!(
                 "https://www.youtube.com/watch?v={}",
                 row["id"]["videoId"].as_str()?
@@ -443,7 +542,7 @@ fn social_item(source: Source, row: &Value) -> Option<SearchResult> {
                 .into();
             hit.published_date = Some(row["snippet"]["publishedAt"].as_str()?.into());
         }
-        Source::X => {
+        Provider::X => {
             hit.url = format!("https://x.com/i/status/{}", row["id"].as_str()?);
             hit.title = row["text"].as_str()?.into();
             hit.published_date = Some(row["created_at"].as_str()?.into());
@@ -456,7 +555,6 @@ fn social_item(source: Source, row: &Value) -> Option<SearchResult> {
                     .insert(name.into(), row["public_metrics"][key].to_string());
             }
         }
-        _ => return None,
     }
     Some(hit)
 }
@@ -469,16 +567,16 @@ mod tests {
 
     #[test]
     fn social_links_dates_and_distinct_metrics() {
-        let reddit=social_item(Source::Reddit,&json!({"data":{"title":"News","permalink":"/r/news/a","created_utc":1704067200,"score":12,"num_comments":3}})).unwrap();
+        let reddit=social_item(Provider::Reddit,&json!({"data":{"title":"News","permalink":"/r/news/a","created_utc":1704067200,"score":12,"num_comments":3}})).unwrap();
         assert_eq!(reddit.url, "https://www.reddit.com/r/news/a");
         assert_eq!(reddit.metadata["comments"], "3");
         assert_eq!(
             reddit.published_date.as_deref(),
             Some("2024-01-01T00:00:00+00:00")
         );
-        let youtube=social_item(Source::Youtube,&json!({"id":{"videoId":"abc"},"snippet":{"title":"News","publishedAt":"2024-01-02T00:00:00Z"}})).unwrap();
+        let youtube=social_item(Provider::Youtube,&json!({"id":{"videoId":"abc"},"snippet":{"title":"News","publishedAt":"2024-01-02T00:00:00Z"}})).unwrap();
         assert_eq!(youtube.url, "https://www.youtube.com/watch?v=abc");
-        let post=social_item(Source::X,&json!({"id":"123","text":"News","created_at":"2024-01-01T00:00:00Z","public_metrics":{"like_count":42}})).unwrap();
+        let post=social_item(Provider::X,&json!({"id":"123","text":"News","created_at":"2024-01-01T00:00:00Z","public_metrics":{"like_count":42}})).unwrap();
         assert_eq!(post.metadata["likes"], "42");
         assert_eq!(post.url, "https://x.com/i/status/123");
     }
@@ -556,3 +654,6 @@ mod tests {
         assert!(local["comparison"].get("local").is_some());
     }
 }
+
+#[cfg(test)]
+mod policy_tests;
