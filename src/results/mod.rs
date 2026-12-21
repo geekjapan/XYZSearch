@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::EngineItem;
 
 mod rank;
+pub mod social;
 
 pub use rank::{
     ScoreBreakdown, canonical_host_for_query, diversify_by_host, page_language, query_terms,
@@ -482,6 +483,13 @@ impl ResultContainer {
                     position: *position,
                     deep_page,
                 };
+                if (!self.include_domains.is_empty() || !self.exclude_domains.is_empty())
+                    && let Some(host) = host_of(&result.url)
+                    && social::provider(&host).is_some()
+                    && !domain_allowed(&host, &self.include_domains, &self.exclude_domains)
+                {
+                    return;
+                }
                 let key = dedup_key_with(&result.url, self.dedup.url_variants);
                 // Hosts that differ by www can serve independent pages at the same path.
                 let existing = self.index.get(&key).copied().or_else(|| {
@@ -936,7 +944,12 @@ fn distill_transfers(results: &mut Vec<SearchResult>, _query_terms: &[String]) {
         let cand_norm = normalize_title_for_dedup(&candidate.title);
         // タイトルが空の結果同士は転載判定できない（空文字同士が全件一致してしまう）。
         // 統合せず、そのまま残す。
-        if cand_norm.is_empty() {
+        if cand_norm.is_empty()
+            || host_of(&candidate.url)
+                .as_deref()
+                .and_then(social::provider)
+                .is_some()
+        {
             keep.push(candidate);
             continue 'outer;
         }
@@ -1017,7 +1030,10 @@ fn merge_near_duplicates(results: &mut Vec<SearchResult>) {
     'outer: for mut candidate in results.drain(..) {
         let candidate_host = content_host(&candidate.url);
         let candidate_title = normalize_title_for_dedup(&candidate.title);
-        if candidate_host.is_empty() || candidate_title.is_empty() {
+        if candidate_host.is_empty()
+            || candidate_title.is_empty()
+            || social::provider(&candidate_host).is_some()
+        {
             keep.push(candidate);
             grams.push(None);
             continue 'outer;
@@ -1206,6 +1222,11 @@ pub(crate) fn normalize_domain(domain: &str) -> String {
         .to_lowercase()
 }
 
+fn domain_allowed(host: &str, include: &[String], exclude: &[String]) -> bool {
+    (include.is_empty() || include.iter().any(|domain| domain_matches(host, domain)))
+        && !exclude.iter().any(|domain| domain_matches(host, domain))
+}
+
 /// Apply the optional agent-facing result filters.
 pub fn filter_results(
     results: &mut Vec<SearchResult>,
@@ -1213,22 +1234,10 @@ pub fn filter_results(
     exclude_domains: &[String],
     max_results: Option<usize>,
 ) {
-    if !include_domains.is_empty() {
-        results.retain(|result| {
-            host_of(&result.url).is_some_and(|host| {
-                include_domains
-                    .iter()
-                    .any(|domain| domain_matches(&host, domain))
-            })
-        });
-    }
-    if !exclude_domains.is_empty() {
-        results.retain(|result| {
-            host_of(&result.url).is_none_or(|host| {
-                !exclude_domains
-                    .iter()
-                    .any(|domain| domain_matches(&host, domain))
-            })
+    if !include_domains.is_empty() || !exclude_domains.is_empty() {
+        results.retain(|result| match host_of(&result.url) {
+            Some(host) => domain_allowed(&host, include_domains, exclude_domains),
+            None => include_domains.is_empty(),
         });
     }
     if let Some(limit) = max_results {
@@ -1267,6 +1276,9 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
     let Ok(mut parsed) = url::Url::parse(trimmed) else {
         return trimmed.to_lowercase();
     };
+    if let Some(key) = social::from_url(&parsed).and_then(social::Link::key) {
+        return key;
+    }
     parsed.set_fragment(None);
     let _ = parsed.set_scheme("https");
     let host = parsed.host_str().unwrap_or_default().to_lowercase();

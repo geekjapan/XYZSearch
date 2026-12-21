@@ -26,6 +26,7 @@ pub(in crate::mcp) struct Capability {
     available: bool,
     reason: Option<Reason>,
     max_search_days: u32,
+    lookup_limit: usize,
     page_limit: usize,
     result_limit: usize,
     timeout_seconds: u64,
@@ -51,6 +52,9 @@ pub(super) enum Reason {
     RateLimited,
     QuotaExceeded,
     Timeout,
+    NotFound,
+    Private,
+    Deleted,
     InvalidResponse,
     ResponseTooLarge,
 }
@@ -76,6 +80,14 @@ pub(in crate::mcp) struct Providers {
 }
 
 impl Provider {
+    pub(super) fn usage(self) -> &'static str {
+        match self {
+            Self::X => "pay_per_use",
+            Self::Reddit => "prior_approval_oauth",
+            Self::Youtube => "search_list_quota",
+        }
+    }
+
     pub(super) fn max_search_days(self) -> u32 {
         if self == Self::X { 7 } else { 365 }
     }
@@ -190,14 +202,11 @@ impl McpServer {
                         available: reason.is_none(),
                         reason,
                         max_search_days: provider.max_search_days(),
+                        lookup_limit: usize::from(provider == Provider::X),
                         page_limit: 1,
                         result_limit: SEARCH_LIMIT,
                         timeout_seconds: TIMEOUT_SECONDS,
-                        usage: match provider {
-                            Provider::X => "pay_per_use",
-                            Provider::Reddit => "prior_approval_oauth",
-                            Provider::Youtube => "search_list_quota",
-                        },
+                        usage: provider.usage(),
                     },
                 )
             })

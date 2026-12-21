@@ -72,6 +72,14 @@ impl Api<'_> {
         *self.stats.requests.get_or_insert(0) += 1;
         let mut response = request.send().await.map_err(transport_failure)?;
         let status = response.status().as_u16();
+        let headers = response.headers();
+        self.stats.rate_limit_remaining = headers
+            .get("x-rate-limit-remaining")
+            .or_else(|| headers.get("x-ratelimit-remaining"))
+            .and_then(|value| value.to_str().ok()?.trim_end_matches(".0").parse().ok());
+        self.stats.retry_after_seconds = headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()?.parse().ok());
         let body = read_capped_body(&mut response, 1024 * 1024)
             .await
             .map_err(|err| match err {
@@ -112,6 +120,8 @@ fn failure(status: u16, data: &Value) -> Reason {
             Reason::RateLimited
         }
         (403, _, _) => Reason::AccessDenied,
+        (404, _, _) => Reason::NotFound,
+        (410, _, _) => Reason::Deleted,
         (408 | 504, _, _) => Reason::Timeout,
         (500..=599, _, _) => Reason::ProviderUnavailable,
         _ => Reason::ProviderError,

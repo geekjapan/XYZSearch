@@ -170,6 +170,9 @@ pub struct SearchArgs {
 /// One search result.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SearchItem {
+    /// Social URL classification. A discovered URL alone does not establish post or video content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub social: Option<crate::results::social::Link>,
     /// Position after merging and ranking, starting at 1.
     pub rank: usize,
     pub url: String,
@@ -1027,6 +1030,7 @@ fn compact_search(
         .map(|(index, result)| {
             let (snippet, snippet_truncated) = truncate_chars(&result.content, SNIPPET_CHARS);
             SearchItem {
+                social: crate::results::social::classify(&result.url),
                 rank: offset + index + 1,
                 url: result.url.clone(),
                 title: result.title.clone(),
@@ -1691,6 +1695,7 @@ mod tests {
     #[test]
     fn payload_budgets_preserve_source_urls_and_reject_required_fields() {
         let item = SearchItem {
+            social: None,
             rank: 1,
             url: "https://example.test/日本語?keep=this".into(),
             title: "title".into(),

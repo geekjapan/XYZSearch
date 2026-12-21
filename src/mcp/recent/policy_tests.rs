@@ -40,7 +40,24 @@ fn tool(name: &'static str, args: Value) -> CallToolRequestParams {
 async fn call(client: &Client, name: &'static str, args: Value) -> Value {
     let result = client.call_tool(tool(name, args)).await.unwrap();
     assert!(!result.is_error.unwrap_or(false), "{:?}", result.content);
-    result.structured_content.unwrap()
+    let output = result.structured_content.unwrap();
+    if let Some(comparison) = output["comparison"].as_object() {
+        for (source, stats) in comparison {
+            if !matches!(source.as_str(), "x" | "reddit" | "youtube") {
+                continue;
+            }
+            eprintln!(
+                "fixture {source} {} {} requests={} pages={} articles={} elapsed_ms={}",
+                stats["operation"],
+                stats["status"],
+                stats["requests"],
+                stats["pages"],
+                stats["articles"],
+                stats["elapsed_ms"]
+            );
+        }
+    }
+    output
 }
 
 #[tokio::test]
@@ -365,3 +382,35 @@ async fn an_api_result_does_not_grant_unrelated_page_fetch_permission() {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert!(!observer.can_fetch(report["timeline"][0]["url"].as_str().unwrap()));
 }
+
+async fn discover(urls: &[&str]) -> Client {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut engine = crate::settings::EngineConfig::new("mwmbl", "mwmbl", "mwm", &["general"]);
+    engine.base_url = Some(format!("http://{}/api/v1", listener.local_addr().unwrap()));
+    let links: Vec<_> = urls
+        .iter()
+        .enumerate()
+        .map(|(index, url)| {
+            json!({
+                "url":url,
+                "title":[{"value": format!("Sample entry {index}")}],
+                "extract":[{"value":"Short search snippet"}]
+            })
+        })
+        .collect();
+    let app = Router::new().route(
+        "/api/v1/search/",
+        get(move || async move { axum::Json(links) }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut settings = Settings::defaults();
+    settings.engines = vec![engine];
+    settings.search.local_index_path.clear();
+    settings.search.wikipedia_index_path.clear();
+    settings.search.embedding_url.clear();
+    let mut server = McpServer::new(Arc::new(Searcher::new(settings).unwrap())).unwrap();
+    server.tool_router = McpServer::profile_router("search").unwrap();
+    connect(server).await
+}
+
+mod x;

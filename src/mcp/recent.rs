@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
-use crate::results::{SearchResult, dedup_key};
+use crate::results::{
+    SearchResult, dedup_key,
+    social::{self, Evidence},
+};
 use crate::settings::ResearchProvider as Provider;
 use chrono::{NaiveDate, Utc};
 pub(super) use policy::{Capability, Discovery, Providers};
@@ -10,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod api;
 mod policy;
+mod x;
 
 #[derive(
     Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
@@ -41,9 +45,14 @@ impl Source {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Recent {
-    #[serde(alias = "claim", alias = "question")]
+    /// Required for search and claim verification. Omit for ID lookup.
+    #[serde(default, alias = "claim", alias = "question")]
     query: String,
-    /// UTC calendar days including today, default 30.
+    /// Known IDs or public URLs of one explicitly selected provider. No keyword search.
+    #[serde(default)]
+    #[schemars(length(max = 10))]
+    lookup: Vec<String>,
+    /// UTC calendar days including today, default 30. Does not filter known IDs.
     #[serde(default = "month")]
     #[schemars(range(min = 1, max = 365))]
     days: u32,
@@ -63,8 +72,34 @@ fn local() -> String {
     "local".into()
 }
 
+#[derive(Clone)]
+enum Plan {
+    Search(Box<SearchRequest>),
+    X(String),
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "provider", rename_all = "lowercase")]
+enum Details {
+    X(x::Post),
+}
+
+struct Item {
+    hit: SearchResult,
+    details: Option<Details>,
+}
+
+impl From<SearchResult> for Item {
+    fn from(hit: SearchResult) -> Self {
+        Self { hit, details: None }
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 struct Article {
+    evidence: Evidence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Details>,
     date: String,
     url: String,
     title: String,
@@ -103,6 +138,13 @@ enum Status {
 
 #[derive(Serialize, JsonSchema, Default)]
 struct Comparison {
+    operation: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_limit_remaining: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u64>,
     articles: usize,
     undated_excluded: usize,
     outside_window: usize,
@@ -195,24 +237,58 @@ impl McpServer {
 }
 
 impl McpServer {
-    async fn collect_recent(&self, mut args: Recent, verify: bool) -> Result<Json<Report>, String> {
-        use Source::*;
-        if !(1..=365).contains(&args.days) || !matches!(args.mode.as_str(), "local" | "external") {
-            return Err("expected days 1..365 and mode local or external".into());
-        }
-        if args.sources.is_empty() {
-            args.sources = if args.mode == "local" {
-                BTreeSet::from([Local])
-            } else {
-                BTreeSet::from([Web, News, Github, Hackernews])
+    fn plan_recent(&self, args: &Recent, verify: bool) -> Result<Plan, String> {
+        if !args.lookup.is_empty() {
+            if args.sources.len() != 1
+                || args.lookup.len() > SEARCH_LIMIT
+                || args.mode != "external"
+            {
+                return Err("lookup requires one external provider and at most ten inputs".into());
+            }
+            check_query_length(&args.query)?;
+            if verify && args.query.trim().is_empty() {
+                return Err("verify_claim needs a non-empty query".into());
+            }
+            if !verify && !args.query.trim().is_empty() {
+                return Err("use query with lookup only to verify a claim".into());
+            }
+            let provider = args
+                .sources
+                .first()
+                .and_then(|source| source.provider())
+                .ok_or("lookup requires an official provider")?;
+            let ids = args
+                .lookup
+                .iter()
+                .map(|raw| {
+                    if raw.len() > 2048 {
+                        return Err("lookup value too long");
+                    }
+                    let id = match provider {
+                        Provider::X => social::x_id(raw),
+                        _ => None,
+                    };
+                    id.or_else(|| {
+                        social::classify(raw)
+                            .filter(|link| link.provider == provider)
+                            .and_then(|link| link.id)
+                    })
+                    .ok_or("invalid provider ID or URL")
+                })
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            return match provider {
+                Provider::X if ids.len() == 1 => Ok(Plan::X(ids.into_iter().next().unwrap())),
+                _ => Err("unsupported provider lookup or too many distinct IDs".into()),
             };
         }
         if args
             .sources
             .iter()
-            .any(|s| (*s == Local) != (args.mode == "local"))
+            .any(|source| source.provider().is_some())
+            && url::Url::parse(args.query.trim())
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
         {
-            return Err("sources conflict with mode".into());
+            return Err("use lookup for a known post or video URL".into());
         }
         let search: SearchArgs = serde_json::from_value(
             json!({"query":args.query,"mode":args.mode,"language":args.language}),
@@ -232,17 +308,41 @@ impl McpServer {
         {
             return Err("use sources instead of bangs".into());
         }
+        Ok(Plan::Search(Box::new(request)))
+    }
+
+    async fn collect_recent(&self, mut args: Recent, verify: bool) -> Result<Json<Report>, String> {
+        use Source::*;
+        if !(1..=365).contains(&args.days) || !matches!(args.mode.as_str(), "local" | "external") {
+            return Err("expected days 1..365 and mode local or external".into());
+        }
+        if args.sources.is_empty() {
+            args.sources = if args.mode == "local" {
+                BTreeSet::from([Local])
+            } else {
+                BTreeSet::from([Web, News, Github, Hackernews])
+            };
+        }
+        if args
+            .sources
+            .iter()
+            .any(|s| (*s == Local) != (args.mode == "local"))
+        {
+            return Err("sources conflict with mode".into());
+        }
+        let plan = self.plan_recent(&args, verify)?;
+        let lookup = !matches!(plan, Plan::Search(_));
         let end = Utc::now().date_naive();
         let start = end - chrono::Duration::days(i64::from(args.days) - 1);
         let requested = Window { start, end };
         let mut comparison = BTreeMap::new();
         let mut articles = BTreeMap::<String, Article>::new();
         let batches = futures::future::join_all(args.sources.iter().map(|&source| {
-            let request = request.clone();
+            let plan = plan.clone();
             async move {
                 let timer = std::time::Instant::now();
                 let window = requested.for_source(source);
-                let (results, mut stats) = self.recent_batch(source, request, window.start).await;
+                let (results, mut stats) = self.recent_batch(source, plan, window.start).await;
                 stats.elapsed_ms = timer.elapsed().as_millis() as u64;
                 (results, stats, window)
             }
@@ -251,12 +351,12 @@ impl McpServer {
         for (source, (results, mut stats, window)) in args.sources.into_iter().zip(batches) {
             let mut observed = None::<Window>;
             let returned = results.len();
-            for hit in results {
+            for Item { hit, details } in results {
                 let Some(date) = hit.published_date.as_deref().and_then(parse_date) else {
                     stats.undated_excluded += 1;
                     continue;
                 };
-                if !(window.start..=window.end).contains(&date) {
+                if !lookup && !(window.start..=window.end).contains(&date) {
                     stats.outside_window += 1;
                     continue;
                 }
@@ -268,13 +368,37 @@ impl McpServer {
                 } else {
                     &hit.url
                 };
-                let article = articles.entry(dedup_key(url)).or_insert_with(|| Article {
+                let evidence = match source {
+                    X => Evidence::ProviderBody,
+                    Youtube => Evidence::ProviderMetadata,
+                    Reddit if hit.content.is_empty() => Evidence::ProviderMetadata,
+                    Reddit => Evidence::ProviderBody,
+                    _ if social::classify(url).is_some() => Evidence::UrlOnly,
+                    _ => Evidence::SearchSnippet,
+                };
+                let mut incoming = Article {
                     date: date.to_string(),
                     url: url.clone(),
-                    title: truncate_chars(&hit.title, 180).0,
+                    title: if source == X {
+                        hit.title.clone()
+                    } else {
+                        truncate_chars(&hit.title, 180).0
+                    },
                     snippet: truncate_chars(&hit.content, 300).0,
                     engagement: BTreeMap::new(),
-                });
+                    evidence,
+                    details,
+                };
+                let article = match articles.entry(dedup_key(url)) {
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(incoming),
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        if source.provider().is_some() && entry.get().details.is_none() {
+                            incoming.engagement = std::mem::take(&mut entry.get_mut().engagement);
+                            entry.insert(incoming);
+                        }
+                        entry.into_mut()
+                    }
+                };
                 if article.engagement.contains_key(&source) {
                     continue;
                 }
@@ -303,7 +427,7 @@ impl McpServer {
                 stats.observed_start = Some(dates.start.to_string());
                 stats.observed_end = Some(dates.end.to_string());
             }
-            if stats.warning.is_none() || stats.pages > 0 {
+            if !lookup && (stats.warning.is_none() || stats.pages > 0) {
                 stats.effective_start = Some(window.start.to_string());
                 stats.effective_end = Some(window.end.to_string());
             }
@@ -318,7 +442,7 @@ impl McpServer {
                 (_, true) => Status::Partial,
                 (_, false) => Status::Ok,
             };
-            if window.start > requested.start && stats.warning.is_none() {
+            if !lookup && window.start > requested.start && stats.warning.is_none() {
                 stats.warning = Some(Reason::RecentWindowOnly);
             }
             comparison.insert(source, stats);
@@ -333,6 +457,7 @@ impl McpServer {
             let claim = args.query.trim().to_lowercase();
             let exact_mentions: Vec<_> = timeline
                 .iter()
+                .filter(|a| a.evidence != Evidence::UrlOnly)
                 .filter(|a| {
                     a.title.to_lowercase().contains(&claim)
                         || a.snippet.to_lowercase().contains(&claim)
@@ -369,7 +494,11 @@ impl McpServer {
             timeline,
             trends,
             verification,
-            count_scope: "distinct_dated_sample",
+            count_scope: if lookup {
+                "known_ids"
+            } else {
+                "distinct_dated_sample"
+            },
             note: UNTRUSTED.into(),
         }))
     }
@@ -377,11 +506,17 @@ impl McpServer {
     async fn recent_batch(
         &self,
         source: Source,
-        mut request: SearchRequest,
+        plan: Plan,
         start: NaiveDate,
-    ) -> (Vec<SearchResult>, Comparison) {
+    ) -> (Vec<Item>, Comparison) {
         use Source::*;
         let mut stats = Comparison {
+            operation: if matches!(plan, Plan::Search(_)) {
+                "search"
+            } else {
+                "lookup"
+            },
+            usage: source.provider().map(Provider::usage),
             requests: Some(0),
             page_limit: 1,
             ..Comparison::default()
@@ -393,7 +528,10 @@ impl McpServer {
         if let Some(provider) = source.provider() {
             let results = match self.api(provider, &mut stats) {
                 Err(reason) => Err(reason),
-                Ok(mut api) => api.search(&request.query.raw, start).await,
+                Ok(mut api) => match &plan {
+                    Plan::Search(request) => api.search(&request.query.raw, start).await,
+                    Plan::X(id) => api.x_posts(x::Request::Lookup(id)).await,
+                },
             };
             return match results {
                 Ok(items) => {
@@ -406,6 +544,9 @@ impl McpServer {
                 }
             };
         }
+        let Plan::Search(mut request) = plan else {
+            unreachable!()
+        };
         if source != Local {
             for engine in self.searcher.registry.iter() {
                 let meta = engine.meta();
@@ -433,13 +574,16 @@ impl McpServer {
             stats.requests = None;
         }
         request.max_results = Some(SEARCH_LIMIT);
-        let response = self.searcher.search(request).await;
+        let response = self.searcher.search(*request).await;
         if response.error.is_some() || !response.unresponsive_engines.is_empty() {
             stats.warning = Some(Reason::EngineUnavailable);
         }
         stats.pages = usize::from(response.error.is_none() || !response.results.is_empty());
         stats.has_more = response.paging;
-        (response.results, stats)
+        (
+            response.results.into_iter().map(Item::from).collect(),
+            stats,
+        )
     }
 }
 
@@ -452,7 +596,7 @@ fn parse_date(raw: &str) -> Option<NaiveDate> {
 }
 
 impl api::Api<'_> {
-    async fn search(&mut self, query: &str, start: NaiveDate) -> Result<Vec<SearchResult>, Reason> {
+    async fn search(&mut self, query: &str, start: NaiveDate) -> Result<Vec<Item>, Reason> {
         use Provider::*;
         let limit = SEARCH_LIMIT.to_string();
         let data = match self.provider {
@@ -477,38 +621,20 @@ impl api::Api<'_> {
                 )
                 .await?
             }
-            X => {
-                self.get(
-                    "/2/tweets/search/recent",
-                    &[
-                        ("query", query),
-                        ("tweet.fields", "created_at,public_metrics"),
-                        ("max_results", &limit),
-                        ("start_time", &format!("{start}T00:00:00Z")),
-                    ],
-                )
-                .await?
-            }
+            X => return self.x_posts(x::Request::Search { query, start }).await,
         };
-        self.stats.has_more = match self.provider {
-            Reddit => &data["data"]["after"],
-            Youtube => &data["nextPageToken"],
-            X => &data["meta"]["next_token"],
-        }
-        .as_str()
-        .is_some_and(|token| !token.is_empty());
-        let items = match self.provider {
-            Reddit => &data["data"]["children"],
-            Youtube => &data["items"],
-            X if data["meta"]["result_count"] == 0 => return Ok(vec![]),
-            X => &data["data"],
+        let (items, next) = if self.provider == Reddit {
+            (&data["data"]["children"], &data["data"]["after"])
+        } else {
+            (&data["items"], &data["nextPageToken"])
         };
+        self.stats.has_more = next.as_str().is_some_and(|token| !token.is_empty());
         Ok(items
             .as_array()
             .ok_or(Reason::InvalidResponse)?
             .iter()
             .take(SEARCH_LIMIT)
-            .filter_map(|row| social_item(self.provider, row))
+            .filter_map(|row| social_item(self.provider, row).map(Item::from))
             .collect())
     }
 }
@@ -542,19 +668,7 @@ fn social_item(source: Provider, row: &Value) -> Option<SearchResult> {
                 .into();
             hit.published_date = Some(row["snippet"]["publishedAt"].as_str()?.into());
         }
-        Provider::X => {
-            hit.url = format!("https://x.com/i/status/{}", row["id"].as_str()?);
-            hit.title = row["text"].as_str()?.into();
-            hit.published_date = Some(row["created_at"].as_str()?.into());
-            for (name, key) in [
-                ("likes", "like_count"),
-                ("comments", "reply_count"),
-                ("reposts", "retweet_count"),
-            ] {
-                hit.metadata
-                    .insert(name.into(), row["public_metrics"][key].to_string());
-            }
-        }
+        Provider::X => return None,
     }
     Some(hit)
 }
@@ -576,9 +690,6 @@ mod tests {
         );
         let youtube=social_item(Provider::Youtube,&json!({"id":{"videoId":"abc"},"snippet":{"title":"News","publishedAt":"2024-01-02T00:00:00Z"}})).unwrap();
         assert_eq!(youtube.url, "https://www.youtube.com/watch?v=abc");
-        let post=social_item(Provider::X,&json!({"id":"123","text":"News","created_at":"2024-01-01T00:00:00Z","public_metrics":{"like_count":42}})).unwrap();
-        assert_eq!(post.metadata["likes"], "42");
-        assert_eq!(post.url, "https://x.com/i/status/123");
     }
 
     #[tokio::test]

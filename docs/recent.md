@@ -48,6 +48,24 @@ Each official API requires explicit selection in `sources`, server credentials, 
 | `reddit` | `XYZ_ALLOW_REDDIT` | [Prior approval](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy), a registered OAuth token in `XYZ_REDDIT_TOKEN` and an accurate `XYZ_REDDIT_USER_AGENT` in [Reddit's required format](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki) `platform:app-id:version (by /u/contact)` |
 | `youtube` | `XYZ_ALLOW_YOUTUBE` | `XYZ_YOUTUBE_API_KEY`. The [default search.list quota](https://developers.google.com/youtube/v3/determine_quota_cost) is 100 calls per day in a separate bucket. Each page costs one call. Check the project's actual limits |
 
+## X post lookup
+
+Use `lookup` with one explicit source and external mode for a known public ID. The server validates supported hosts and IDs locally. It removes duplicate IDs before sending a request. The API tools reject a standalone URL in `query` and require `lookup` instead. A known-ID lookup ignores `days`. Its `effective_start` and `effective_end` are null, and the observed dates include older items. Only `verify_claim` takes a `query` alongside `lookup`. That claim stays local.
+
+```json
+{
+  "mode": "external",
+  "sources": ["x"],
+  "lookup": ["8123", "https://twitter.com/sample/status/8123"]
+}
+```
+
+This example uses one [post lookup](https://docs.x.com/x-api/posts/get-post-by-id) for a single distinct ID. With `query` instead of `lookup`, X uses [recent search](https://docs.x.com/x-api/posts/search-recent-posts). It never switches to full-archive search. Both routes use the administrator's budget. `comparison.x.usage` reports `pay_per_use`. The request count cannot tell you how many credits the returned posts and expanded users cost. Set a spending limit in the [X Developer Console](https://docs.x.com/x-api/getting-started/pricing) before enabling either route.
+
+An X search result's `social.kind` distinguishes a site, account, post or other link. Both x.com and twitter.com variants of a post share one ID. General search never requests an embed. [oEmbed](https://docs.x.com/x-for-websites/oembed-api) HTML is for display only.
+
+For API posts, `timeline[].title` holds the supplied text without rewriting. `details` carries the post ID, timestamp and available author attribution. Follow [X's display requirements](https://docs.x.com/developer-terms/display-requirements) for branding, unmodified text, linked author, timestamp and interactions. Where those requirements cannot be met, present the source link alone. `private`, `deleted`, and `access_denied` require distinct provider signals. `not_found` alone cannot establish why the post disappeared.
+
 ## Coverage and outcomes
 
 `comparison.<source>.articles` counts the distinct dated sample, never the total number of posts. A shared URL counts once per source and once in the timeline on its earliest observed date. Metrics retain their native units. Missing metrics are unknown. Fewer than two observed dates sets `insufficient_period` to true.
