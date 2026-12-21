@@ -268,14 +268,67 @@ async fn scoped_worker() {
     check_permissions(&site, &rust).await;
     let selected = discover(&site, &root).await;
     if std::env::var("XYZ_ALLOW_INDEX").as_deref() != Ok("1") {
-        assert!(site.post("writer", "crawl_theme", selected).await.is_err());
-        assert_eq!(site.hits.lock().unwrap().len(), 0);
+        published_search_with_writes_disabled(&site, &root, selected).await;
         return;
     }
     let initial = publish_and_search(&site, &root, selected).await;
     let partial = interrupt_and_resume(&site, &initial).await;
+    reject_damaged_checkpoint(&site, &root, &partial).await;
     revoke_during_fetch(&site, &root, &rust, &initial["job_id"], &partial).await;
     withdraw_and_restrict(&site, &root, rust, &partial).await;
+}
+
+async fn published_search_with_writes_disabled(site: &Site, root: &Path, selected: Value) {
+    // A v4 snapshot provided by an operator before starting a read-only server.
+    let id = "1".repeat(32);
+    let theme = root.join("themes/rust");
+    let generation = theme.join("generations").join(&id);
+    let url = format!("{}/published", site.base);
+    LocalIndex::open_for_write(&generation)
+        .unwrap()
+        .upsert_page(&Page {
+            url: &url,
+            title: "Rust",
+            body: "publishedmarker",
+            lang: "en",
+            snippet: "",
+        })
+        .unwrap();
+    let verified = LocalIndex::verify_dir(&generation).unwrap();
+    assert!(verified.ok && verified.checksum_ok);
+    let pointer = theme.join("current.json");
+    std::fs::write(&pointer, serde_json::to_vec(&id).unwrap()).unwrap();
+    let before = std::fs::read(generation.join("meta.json")).unwrap();
+    assert!(site.post("writer", "crawl_theme", selected).await.is_err());
+    let hits = site.find("reader", "rust", "publishedmarker").await;
+    assert_eq!(hits["results"][0]["url"], url);
+    assert_eq!(hits["generation"], id);
+    assert_eq!(std::fs::read(generation.join("meta.json")).unwrap(), before);
+    assert_eq!(site.hits.lock().unwrap().len(), 0);
+}
+
+async fn reject_damaged_checkpoint(site: &Site, root: &Path, previous: &Value) {
+    let args = json!({"name":"rust","urls":[format!("{}/article",site.base),format!("{}/fail",site.base)]});
+    let job = site.tool("writer", "crawl_theme", args).await;
+    let id = &job["job_id"];
+    site.first_page(id).await;
+    let args = json!({"job_id":id});
+    site.tool("writer", "cancel_job", args.clone()).await;
+    assert_eq!(site.wait("writer", id).await["status"], "cancelled");
+    // Simulate a restored page file from a different checkpoint. Even though
+    // one page was processed, the mismatched cursor cannot change the index.
+    let file = root.join(id.as_str().unwrap()).join("0");
+    let mut page: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    page["url"] = json!(format!("{}/wrong-page", site.base));
+    std::fs::write(file, serde_json::to_vec(&page).unwrap()).unwrap();
+    site.tool("writer", "resume_job", args).await;
+    let failed = site.wait("writer", id).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["indexed"], 0);
+    assert!(failed["message"].as_str().unwrap().contains("checkpoint"));
+    let hits = site.find("reader", "rust", "isolationmarker").await;
+    assert_eq!(hits["generation"], previous["generation"]);
+    assert_eq!(hits["results"][0]["url"], format!("{}/article", site.base));
 }
 
 async fn check_permissions(site: &Site, rust: &Value) {
