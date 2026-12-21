@@ -4,7 +4,7 @@ use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode, header},
-    response::Html,
+    response::{Html, Redirect},
     routing::get,
 };
 use http_body_util::BodyExt;
@@ -40,6 +40,15 @@ async fn fixture(root: &Path) -> Site {
             "/page",
             get(|| async { Html("<article>originalsource</article>") }),
         )
+        .route("/noindex", get(|| async { Html("<meta name=robots content=noindex><article>ephemeralsource</article>") }))
+        .route("/nofollow", get(|| async { ([("x-robots-tag", "nofollow")], Html("<link rel=alternate href=/copy type=text/markdown><article>nofollowsource</article>")) }))
+        .route("/nosnippet", get(|| async { ([("x-robots-tag", "nosnippet")], Html("<article>privatesnippet</article>")) }))
+        .route("/login", get(|| async { Html("<form><input type=password>blockedbody</form>") }))
+        .route("/check", get(|| async { Html("<title>Just a moment...</title><p>Verify you are human. blockedbody</p>") }))
+        .route("/busy", get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")], "blockedbody") }))
+        .route("/copy", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")], "# authorizedcopy") }))
+        .route("/bounce", get(|| async { Redirect::temporary("/check") }))
+        .route("/published", get(|| async { Redirect::temporary("/copy") }))
         .layer(axum::middleware::from_fn(
             move |request: Request<Body>, next: axum::middleware::Next| {
                 if request.uri().path() != "/robots.txt" {
@@ -159,4 +168,108 @@ async fn resolution_worker() {
     assert!(source["retrieved_at"].is_string());
     assert_eq!(source["text"], "originalsource");
     assert_eq!(&*site.hits.lock().unwrap(), &["/page"]);
+    let index = LocalIndex::open(&root.path().join("index")).unwrap();
+    let base = &site.base;
+    for (path, scope, kind, rules) in [
+        ("page", "body", None, None),
+        ("noindex", "body", None, Some("noindex")),
+        ("nofollow", "body", None, Some("nofollow")),
+        ("nosnippet", "body", None, Some("nosnippet")),
+        ("blocked", "unavailable", Some("robots"), None),
+        ("check", "unavailable", Some("challenge"), None),
+        ("login", "unavailable", Some("login_required"), None),
+        ("missing", "unavailable", Some("not_found"), None),
+        ("busy", "unavailable", Some("rate_limited"), None),
+    ] {
+        site.hits.lock().unwrap().clear();
+        let input = format!("{base}/{path}");
+        let output = site
+            .tool("direct", "resolve_source", json!({"input":input}))
+            .await;
+        let hits = site.hits.lock().unwrap().clone();
+        index.reload().unwrap();
+        println!(
+            "{path}: {} ms, GET={hits:?}, documents={}",
+            output["elapsed_ms"],
+            index.document_count()
+        );
+        assert_eq!(index.document_count(), 1);
+        assert_eq!(output["scope"], scope, "{path}: {output}");
+        assert_eq!(output["error_kind"], json!(kind), "{path}: {output}");
+        assert_eq!(output["restrictions"], json!(rules));
+        assert_eq!(output["alternatives"], json!([]));
+        assert!(output["checked_at"].is_string());
+        if kind.is_some() {
+            assert!(output["source_url"].is_null());
+            assert!(output["text"].is_null());
+            assert!(
+                output["suggestions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("authorized_export"))
+            );
+            assert!(!output.to_string().contains("blockedbody"));
+        } else {
+            assert!(output["text"].is_string());
+            assert_eq!(output["source_url"], input);
+        }
+        if path == "busy" {
+            assert_eq!(output["retry_after_seconds"], 0);
+        }
+        let expected = if path == "blocked" {
+            vec![]
+        } else {
+            vec![format!("/{path}")]
+        };
+        assert_eq!(hits, expected);
+    }
+    let input = format!("{base}/check");
+    for (target, kind, expected) in [
+        (
+            "http://127.0.0.1/prohibited".to_string(),
+            "invalid_url",
+            vec![],
+        ),
+        (
+            "http://user:password@example.com/".into(),
+            "invalid_url",
+            vec![],
+        ),
+        (format!("{input}#again"), "invalid_url", vec![]),
+        (format!("{base}/blocked"), "robots", vec![]),
+        (format!("{base}/bounce"), "redirect", vec!["/bounce"]),
+    ] {
+        site.hits.lock().unwrap().clear();
+        let output = site
+            .tool(
+                "direct",
+                "resolve_source",
+                json!({"input":input, "alternative_url":target}),
+            )
+            .await;
+        assert_eq!(output["error_kind"], kind, "{output}");
+        assert!(!output.to_string().contains("password"));
+        assert_eq!(*site.hits.lock().unwrap(), expected);
+    }
+    site.hits.lock().unwrap().clear();
+    let copy = site
+        .tool(
+            "direct",
+            "resolve_source",
+            json!({"input":input,"alternative_url":format!("{base}/published")}),
+        )
+        .await;
+    assert_eq!(copy["scope"], "alternative", "{copy}");
+    assert_eq!(copy["discovery_url"], input);
+    assert_eq!(copy["source_url"], format!("{base}/copy"));
+    assert_eq!(copy["source_kind"], "markdown");
+    assert!(copy["reason"].is_string());
+    assert!(copy["text"].as_str().unwrap().contains("authorizedcopy"));
+    let hits = site.hits.lock().unwrap().clone();
+    println!(
+        "alternative: {} ms, GET={hits:?}, documents={}",
+        copy["elapsed_ms"],
+        index.document_count()
+    );
+    assert_eq!(hits, ["/published", "/copy"]);
 }
