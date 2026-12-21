@@ -69,7 +69,8 @@ else
   echo "Skipped optional cutover proxy checks (requires Go 1.23+)" >&2
 fi
 if [[ "${CAPTURE_TEST:-0}" == 1 ]]; then
-  NODE_PATH="${NODE_PATH:-tools/page-renderer/node_modules}" node --test deploy/capture/sessions.test.cjs deploy/capture/accessibility.test.cjs
+  NODE_PATH="${NODE_PATH:-$PWD/tools/page-renderer/node_modules}" node --test deploy/capture/sessions.test.cjs deploy/capture/accessibility.test.cjs
+  NODE_PATH="${NODE_PATH:-$PWD/tools/page-renderer/node_modules}" cargo test --locked --test admin_dashboard -- --ignored --exact files::render_admin_dashboard --nocapture
 fi
 python3 tools/test_monitor.py "$binary"
 python3 tools/test_documents.py "$binary"
