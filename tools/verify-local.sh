@@ -30,7 +30,7 @@ python3 tools/test_agent.py "$binary"
 python3 tools/test_mcp_interop.py --binary "$binary"
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
   python3 -m unittest discover -s sdk/python/tests
-  for source in manual developer system php dotnet boost; do
+  for source in manual developer system php dotnet boost rustdoc; do
     python3 "tools/test_${source}_archives.py"
   done
   python3 -m unittest discover -s tools -p 'test_scale*.py'
