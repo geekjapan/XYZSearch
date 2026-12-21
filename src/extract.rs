@@ -806,15 +806,20 @@ fn jsonld_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> V
         return Vec::new();
     };
     let mut records = Vec::new();
-    let mut scripts = crate::content::selection::JsonScripts::new();
-    for (index, element) in document.select(&selector).take(32).enumerate() {
+    // Explicit records keep the extraction budget even when a data script
+    // is too large to serve as proof of the article body.
+    for (index, element) in document.select(&selector).enumerate() {
         if records.len() >= limit || budget.bytes.get() == 0 {
             break;
         }
         if !crate::content::visibility::displayed(element) {
             continue;
         }
-        let Some(value) = element.text().next().and_then(|raw| scripts.parse(raw)) else {
+        let Some(value) = element
+            .text()
+            .next()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        else {
             continue;
         };
         if crate::content::selection::restricted(&value) {
