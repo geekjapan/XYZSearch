@@ -241,6 +241,7 @@ async fn tools_are_listed_read_only_with_schemas() {
         [
             "deep_research",
             "get_capabilities",
+            "get_evidence",
             "get_job_results",
             "get_job_status",
             "read_page",

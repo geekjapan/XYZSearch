@@ -55,6 +55,45 @@ struct Line<'a> {
     text: &'a str,
 }
 
+/// One complete body block per citation. Offsets always refer to the
+/// rendered Markdown. Headings travel separately with the selected block.
+pub(crate) fn evidence_chunks(markdown: &str, truncated: bool) -> Vec<ContentChunk> {
+    let tokenizer = Tokenizer::Cl100kBase;
+    let mut blocks = parse_blocks(markdown, tokenizer);
+    if truncated {
+        blocks.pop();
+    }
+    let mut chunks = Vec::new();
+    let (mut cursor, mut position) = (0, 0);
+    for block in blocks.into_iter().take(crate::evidence::MAX_PARAGRAPHS) {
+        let body = &markdown[block.heading_end..block.byte_end];
+        let text = body.trim();
+        if block.heading || text.is_empty() {
+            continue;
+        }
+        let start = block.heading_end + body.len() - body.trim_start().len();
+        position += markdown[cursor..start].chars().count();
+        let end = position + text.chars().count();
+        chunks.push(ContentChunk {
+            index: chunks.len(),
+            id: format!("block-{}", chunks.len()),
+            heading_path: block
+                .heading_path
+                .iter()
+                .map(|h| h.chars().take(256).collect())
+                .collect(),
+            kind: block.kind,
+            text: text.to_owned(),
+            char_start: position,
+            char_end: end,
+            token_count: count_tokens(text, tokenizer),
+        });
+        cursor = start + text.len();
+        position = end;
+    }
+    chunks
+}
+
 /// Chunks Markdown without splitting ordinary fenced code blocks or tables.
 ///
 /// Blocks are packed toward `target_tokens`; twice that target is the hard cap

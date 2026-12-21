@@ -230,6 +230,9 @@ pub struct SearchOutput {
     /// True when auto or local_first had to ask web engines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_used: Option<bool>,
+    /// For a fallback, distinguish a miss, timeout and unavailable index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 /// Arguments of the `read_page` tool.
@@ -404,6 +407,7 @@ pub struct McpServer {
     browser_url: Option<String>,
     /// URLs returned by recent searches, oldest first.
     seen: Arc<Mutex<VecDeque<String>>>,
+    evidence: Arc<Mutex<agent::Ledger>>,
     pages: Arc<crate::fetch::PageReader>,
     tool_router: ToolRouter<Self>,
     owner: String,
@@ -454,6 +458,7 @@ impl McpServer {
                 .ok()
                 .filter(|url| !url.is_empty()),
             seen: Arc::new(Mutex::new(VecDeque::new())),
+            evidence: Arc::default(),
             pages,
             owner: String::new(),
             direct: agent::direct_fetch(),
@@ -1094,6 +1099,7 @@ fn compact_search(
         query_understanding: response.query_understanding.clone(),
         search_mode: response.search_mode,
         fallback_used: response.fallback_used,
+        fallback_reason: response.fallback_reason.map(String::from),
     }
 }
 
@@ -1119,6 +1125,7 @@ fn fit_search_payload(
         && output.fallback_used.is_some()
     {
         output.fallback_used = None;
+        output.fallback_reason = None;
         if fits(output)? {
             return Ok(());
         }
@@ -1140,6 +1147,9 @@ fn fit_search_payload(
         output.query_understanding = None;
         output.search_mode = None;
         output.fallback_used = preserve_fallback_when_trimming.then_some(true);
+        if !preserve_fallback_when_trimming {
+            output.fallback_reason = None;
+        }
         for item in &mut output.results {
             item.score = None;
             item.score_breakdown = None;
@@ -1746,6 +1756,7 @@ mod tests {
             query_understanding: None,
             search_mode: None,
             fallback_used: None,
+            fallback_reason: None,
         };
         fit_search_payload(&mut output, 700, 700, TokenBudget::default()).unwrap();
         assert!(output.truncated);

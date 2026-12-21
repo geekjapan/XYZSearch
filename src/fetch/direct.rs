@@ -1803,6 +1803,7 @@ impl PageReader {
         language: &AcceptLanguage,
     ) -> Result<reqwest::Response, String> {
         self.prepare_request(&url).await?;
+        crate::network::sent();
         let response = language
             .apply(self.page_client.request(method, url))
             .send()
@@ -1841,6 +1842,7 @@ impl PageReader {
             return Ok(policy);
         }
         self.pacing.reserve(url, Duration::ZERO).await?;
+        crate::network::sent();
         let mut response = self
             .client
             .get(format!("{site}/robots.txt"))
@@ -2182,6 +2184,7 @@ impl PageReader {
             } else {
                 request
             };
+            crate::network::sent();
             let received = language.apply(request).send().await.map_err(|error| {
                 format!("the page could not be fetched: {}", error.without_url())
             })?;
