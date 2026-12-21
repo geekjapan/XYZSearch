@@ -7,6 +7,8 @@ from urllib.parse import unquote, urlsplit
 from lxml import etree, html
 from lxml.cssselect import CSSSelector
 
+from row_recovery import identity, match_rows, recover, shape, tag, value_kind
+
 PUBLIC = {"href", "src", "alt", "title", "lang", "datetime", "itemprop", "data-sku", "data-product-id"}
 STRUCTURAL = {"id", "class", "role"}
 PRIVATE = {"script", "style", "noscript", "template", "input", "textarea", "select", "option",
@@ -89,27 +91,65 @@ def value_of(node, attribute):
     return " ".join(node.text_content().split()) or None
 
 
-def extract(markup, syntax, selector, fields, validator, *, attributes, generate):
+def extract(markup, syntax, selector, fields, validator, *, attributes, generate, capture, model):
     if (not isinstance(attributes, dict) or not attributes.keys() <= fields.keys()
             or not all(attr in PUBLIC for attr in attributes.values())):
         raise ValueError
     if any(not 1 <= len(name.encode()) <= 64 for name in fields):
         raise ValueError
+    if capture and model is not None or model is not None and not 1 <= len(model) <= 50:
+        raise ValueError
     document = public_document(markup)
     matches = elements(compile_selector(syntax, selector), document)
-    compiled = {k: compile_selector(syntax, expr, field=True) for k, expr in fields.items()}
-    rows = []
-    for position, original in enumerate(matches[:50], 1):
+    compiled = {k: compile_selector(syntax, fields[k], field=True) for k in sorted(fields)}
+    rows, learned = [], []
+    adaptive = capture or model is not None
+    for position, (original, prior, match) in enumerate(match_rows(document, matches, model or []), 1):
         row = deepcopy(original)
-        values, selectors = {}, {}
-        for name, select in compiled.items():
-            found = elements(select, row)
-            node = found[0] if found else None
-            values[name] = value_of(node, attributes.get(name)) if node is not None else None
-            if generate and node is not None:
+        if row is not None and adaptive and (key := identity(row)):
+            for child in list(row.iterdescendants()):
+                if identity(child) not in (0, key):
+                    child.drop_tree()
+        values, selectors, decisions, patterns = {}, {}, {}, []
+        for i, (name, select) in enumerate(compiled.items()):
+            saved = prior["fields"][i] if prior else None
+            found = elements(select, row) if row is not None else []
+            if row is None:
+                node, reason = None, match
+            elif not found:
+                node, reason = recover(row, saved)
+            elif adaptive and len(found) > 1:
+                node, reason = None, "ambiguous"
+            else:
+                node, reason = found[0], "exact"
+            value = value_of(node, attributes.get(name)) if node is not None else None
+            if value is None and node is not None:
+                reason = "missing"
+            elif saved and value is not None and value_kind(value) != saved[-1]:
+                value, reason = None, "type_mismatch"
+            if value is not None and generate:
                 selectors[name] = paths(node, row)
+            values[name], decisions[name] = value, reason
+            if capture:
+                patterns.append(shape(node, value) if value is not None else None)
+
+        if adaptive:
+            for error in list(validator.iter_errors(values)):
+                if error.path and error.path[0] in values and values[error.path[0]] is not None:
+                    name = error.path[0]
+                    values[name], decisions[name] = None, "type_mismatch"
+                    selectors.pop(name, None)
+                    if capture:
+                        patterns[list(compiled).index(name)] = None
         result = {"position": position, "values": values, "valid": validator.is_valid(values)}
-        if generate:
+        if adaptive:
+            result.update(row_match=match, decisions=decisions)
+        if generate and original is not None:
             result["selectors"] = {"row": paths(original), "fields": selectors}
+        if capture:
+            learned.append({"id": identity(original), "tag": tag(original), "fields": patterns})
         rows.append(result)
-    return {"rows": rows, "truncated": len(matches) > 50}
+    result = {"rows": rows, "truncated": len(matches) > 50}
+    if capture:
+        result["model"] = learned
+    return result

@@ -42,15 +42,17 @@ def validate(schema, data=...):
     return {"valid": data is ... or validator.is_valid(data)}
 
 
-def extract(html, syntax, selector, fields, schema, generate=False, attributes=None):
+def extract(html, syntax, selector, fields, schema, generate=False, attributes=None,
+            capture=False, model=None):
     if not (1 <= len(fields) <= 20 and 1 <= len(selector) <= 512):
         raise ValueError
     if len(html.encode()) > 2_000_000:
         raise ValueError
     validator = schema_validator(schema)
-    if generate or attributes:
+    if generate or attributes or capture or model is not None:
         return row_selectors.extract(html, syntax, selector, fields, validator,
-                                     attributes=attributes or {}, generate=generate)
+                                     attributes=attributes or {}, generate=generate,
+                                     capture=capture, model=model)
     document = Selector(html)
     if syntax == "css":
         elements = document.css(selector)
