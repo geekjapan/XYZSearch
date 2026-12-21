@@ -409,8 +409,8 @@ pub struct McpServer {
     owner: String,
     direct: bool,
     allow_index: bool,
-    /// Anonymous HTTP sessions have no durable extraction-rule namespace.
-    rule_access: bool,
+    /// Only stdio and authenticated HTTP sessions can use persistent rules and themes.
+    trusted_session: bool,
 }
 
 #[tool_router]
@@ -457,7 +457,7 @@ impl McpServer {
             pages,
             owner: String::new(),
             direct: agent::direct_fetch(),
-            rule_access: true,
+            trusted_session: true,
             allow_index: std::env::var("XYZ_ALLOW_INDEX").as_deref() == Ok("1"),
             tool_router: Self::profile_router(
                 &crate::TOOLS
@@ -479,7 +479,7 @@ impl McpServer {
         };
         if access.is_none() && server.searcher.settings.mcp.auth_token.trim().is_empty() {
             server.providers.restrict(&[], false);
-            server.rule_access = false;
+            server.trusted_session = false;
             if vectors::offline_enabled() {
                 server.tool_router.remove_route("semantic_search");
             }
@@ -1382,7 +1382,8 @@ impl McpServer {
         for tool in server.tool_router.list_all() {
             let name = tool.name.as_ref();
             if name != "get_capabilities"
-                && (!access.tools.iter().any(|t| t == name) || name == "crawl_theme")
+                && (!access.tools.iter().any(|t| t == name)
+                    || (name == "crawl_theme" && (!server.direct || !server.allow_index)))
             {
                 server.tool_router.remove_route(name);
             }

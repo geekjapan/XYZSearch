@@ -18,6 +18,7 @@ struct Capabilities {
     providers: BTreeMap<crate::settings::ResearchProvider, recent::Capability>,
     tools: Vec<String>,
     direct_fetch: bool,
+    index_write: bool,
     modes: Vec<String>,
     renderer: bool,
     research_llm: bool,
@@ -25,12 +26,23 @@ struct Capabilities {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct MapArgs {
-    url: String,
+pub(super) struct MapArgs {
+    /// An ordinary site map, or the seed for propose=true.
+    pub(super) url: Option<String>,
+    /// Propose candidates for this saved theme instead of a URL.
+    pub(super) theme: Option<String>,
+    /// Return candidate provenance, relevance and exclusions without indexing.
+    #[serde(default)]
+    propose: bool,
+    /// Optional topical words for URL proposals.
+    #[serde(default)]
+    pub(super) keywords: Vec<String>,
+    /// 0..10 pages and listings. Zero uses no direct fetches.
+    pub(super) max_fetches: Option<usize>,
     #[serde(flatten)]
-    discovery: crate::extract::Discovery,
+    pub(super) discovery: crate::extract::Discovery,
     #[serde(default = "default_map_limit")]
-    limit: usize,
+    pub(super) limit: usize,
 }
 fn default_map_limit() -> usize {
     100
@@ -458,6 +470,11 @@ impl McpServer {
                 .map(|t| t.name.to_string())
                 .collect(),
             direct_fetch: self.direct,
+            index_write: self.direct
+                && self.allow_index
+                && ["crawl_theme", "crawl_site", "batch_scrape"]
+                    .iter()
+                    .any(|name| self.tool_router.has_route(name)),
             modes: if self.searcher.is_local_only() {
                 vec!["local".into(), "local_only".into()]
             } else {
@@ -544,25 +561,41 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Map a site from sitemaps, links and optional search results. Search defaults to local.",
+        description = "Map a URL, or propose sources for a saved theme or URL (propose=true) without indexing. Optional search defaults to local.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn map_site(
         &self,
         Parameters(args): Parameters<MapArgs>,
     ) -> Result<Json<Evidence>, String> {
-        if !self.can_fetch(&args.url) {
-            return Err("search for this URL first or enable direct fetch".into());
-        }
         if !(1..=200).contains(&args.limit) {
             return Err("limit must be 1..200".into());
         }
         if args.discovery.uses_search() && !self.tool_router.has_route("search") {
             return Err("map search requires search permission".into());
         }
+        if args.theme.is_some() || args.propose {
+            let proposals = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                jobs::proposals::collect(self, args),
+            )
+            .await
+            .map_err(|_| "proposal deadline reached")??;
+            let mut evidence = Evidence::new(vec![json!(proposals)]);
+            evidence.fallback_used = proposals.fallback_used;
+            evidence.truncated = proposals.truncated;
+            return Ok(Json(evidence));
+        }
+        if !args.keywords.is_empty() || args.max_fetches.is_some() {
+            return Err("proposal options require propose=true".into());
+        }
+        let url = args.url.ok_or("provide a URL or theme")?;
+        if !self.can_fetch(&url) {
+            return Err("search for this URL first or enable direct fetch".into());
+        }
         let map = args
             .discovery
-            .run(&self.pages, &self.searcher, &args.url, args.limit)
+            .run(&self.pages, &self.searcher, &url, args.limit)
             .await?;
         let mut evidence = Evidence::new(vec![json!(map)]);
         evidence.fallback_used = map.fallback_used;

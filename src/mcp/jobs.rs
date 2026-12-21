@@ -4,6 +4,7 @@ use super::*;
 pub(crate) mod completion;
 mod coverage;
 mod discovery;
+pub(super) mod proposals;
 pub mod themes;
 use crate::localindex::{LocalIndex, Page};
 use chrono::Utc;
@@ -89,6 +90,8 @@ struct Progress {
     duplicates: usize,
     indexed: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     exploration: Option<coverage::Report>,
     message: String,
 }
@@ -105,6 +108,11 @@ struct Checkpoint {
     owner: String,
     #[serde(default)]
     theme: Option<themes::Theme>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<themes::Pending>,
+    /// Recomputed on each start. Never trust a stored operator grant.
+    #[serde(skip)]
+    operator: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     completion: Option<Completion>,
     progress: Progress,
@@ -245,6 +253,16 @@ fn update_index(
     page: &crate::web::crawl_api::CrawledPage,
     allowed: bool,
 ) -> Result<(), String> {
+    write_page(db, requested, page, allowed)?;
+    db.commit()
+}
+
+fn write_page(
+    db: &LocalIndex,
+    requested: &str,
+    page: &crate::web::crawl_api::CrawledPage,
+    allowed: bool,
+) -> Result<(), String> {
     if requested != page.url {
         db.remove(requested)?;
     }
@@ -263,10 +281,17 @@ fn update_index(
     } else {
         db.remove(&page.url)?;
     }
-    db.commit()
+    Ok(())
 }
 
 impl Checkpoint {
+    fn visible(&self, owner: &str, trusted: bool) -> bool {
+        self.owner == owner
+            && self
+                .theme
+                .as_ref()
+                .is_none_or(|theme| trusted && (!theme.isolated() || theme.current(owner).is_ok()))
+    }
     fn create(urls: Vec<String>, walk: Walk) -> Result<Self, String> {
         permission(walk.index)?;
         if urls.is_empty()
@@ -306,11 +331,14 @@ impl Checkpoint {
             unique_bodies: 0,
             duplicates: 0,
             indexed: 0,
+            generation: None,
             exploration: None,
             message: String::new(),
         };
         Ok(Self {
             theme: None,
+            pending: Vec::new(),
+            operator: false,
             completion: None,
             owner: String::new(),
             progress,
@@ -351,6 +379,7 @@ impl Checkpoint {
         };
         let ttl = ttl_ms()?;
         self.owner = server.owner.clone();
+        self.operator = server.trusted_session && self.owner.is_empty();
         let permit = WORKERS.try_acquire().map_err(|_| "all job slots busy")?;
         let folder = dir(&self.progress.job_id)?;
         let _ = fs::remove_file(folder.join("cancel"));
@@ -359,14 +388,21 @@ impl Checkpoint {
         self.progress.expires_at_ms = None;
         self.progress.message.clear();
         save(&folder.join("state"), &self)?;
+        if let Some(theme) = &self.theme {
+            theme.set_latest(&self.progress.job_id)?;
+        }
         let progress = self.progress.clone();
         let reader = server.pages.clone();
         let index_path = server.searcher.settings.search.local_index_path.clone();
-        let refresh = self.index.then(|| server.searcher.clone());
+        let isolated = self.theme.as_ref().is_some_and(themes::Theme::isolated);
+        let refresh = (self.index && !isolated).then(|| server.searcher.clone());
         let remote_vectors = !server.searcher.is_local_only() && !super::vectors::offline_enabled();
         tokio::spawn(async move {
             let (_permit, _guard) = (permit, guard);
-            let result = self.run(&folder, &reader, index_path, remote_vectors).await;
+            let result = match self.run(&folder, &reader, index_path, remote_vectors).await {
+                Ok(()) => self.publish_pending(&folder, None).await,
+                Err(error) => Err(error),
+            };
             // A delayed reader can still show a withdrawn excerpt. A job may
             // also have created the first index since the server started.
             let refreshed = if let Some(searcher) = refresh {
@@ -438,6 +474,10 @@ impl Checkpoint {
                 }
                 return Ok(());
             }
+            let isolated = self.theme.as_ref().filter(|t| t.isolated());
+            if let Some(theme) = isolated {
+                theme.current(&self.owner)?;
+            }
             let topic = self
                 .theme
                 .as_ref()
@@ -452,6 +492,9 @@ impl Checkpoint {
             } else {
                 crate::web::crawl_api::job_page(reader, &url, depth, topic, &self.paths).await?
             };
+            if let Some(theme) = isolated {
+                theme.current(&self.owner)?;
+            }
             if let Some(theme) = &self.theme {
                 links.retain(|link| !theme.excludes(link));
             }
@@ -502,46 +545,65 @@ impl Checkpoint {
                             || e.starts_with("the page answered 410")
                     }))
             {
-                let _guard = WRITER.lock().await;
-                let path = index_path.clone();
-                let theme = self.theme.clone();
-                let requested = url.clone();
-                let for_vectors = page.clone();
-                let outgoing = links.clone();
-                let page = page.clone();
-                let added = tokio::task::spawn_blocking(move || -> Result<bool, String> {
-                    let db = LocalIndex::open_for_write(Path::new(&path))?;
-                    let allowed = page.status == "ok" && !directives.noindex;
-                    if let Some(t) = &theme {
-                        t.update(&requested, &page, allowed && relevant)?;
+                if isolated.is_some() {
+                    let allowed = page.status == "ok" && !directives.noindex && relevant;
+                    let change = themes::Pending::new(pos, &url, &page.url, allowed);
+                    if page.status != "ok" || directives.noindex || directives.max_snippet.is_some()
+                    {
+                        self.publish_pending(folder, Some(change)).await?;
+                    } else {
+                        self.pending.push(change);
                     }
-                    let restricted = !allowed || directives.max_snippet.is_some();
-                    if restricted {
-                        themes::restrict_existing(theme.as_ref(), &requested, &page, allowed)?;
+                    indexed = allowed;
+                } else {
+                    let _guard = WRITER.lock().await;
+                    let path = index_path.clone();
+                    let theme = self.theme.clone();
+                    let requested = url.clone();
+                    let for_vectors = page.clone();
+                    let outgoing = links.clone();
+                    let operator = self.operator;
+                    let page = page.clone();
+                    let added = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                        let db = LocalIndex::open_for_write(Path::new(&path))?;
+                        let allowed = page.status == "ok" && !directives.noindex;
+                        if let Some(t) = &theme {
+                            t.update(&requested, &page, allowed && relevant)?;
+                        }
+                        let restricted = !allowed || directives.max_snippet.is_some();
+                        if restricted {
+                            themes::restrict_existing(
+                                theme.as_ref(),
+                                &requested,
+                                &page,
+                                allowed,
+                                operator,
+                            )?;
+                        }
+                        if !relevant && !restricted {
+                            return Ok(false);
+                        }
+                        let keep = allowed && (relevant || db.has_url(&page.url));
+                        update_index(&db, &requested, &page, keep)?;
+                        if relevant || !allowed {
+                            crate::ranking::record(&path, &page, &outgoing)?;
+                        }
+                        Ok(keep)
+                    })
+                    .await
+                    .map_err(err)??;
+                    drop(_guard);
+                    indexed = added && relevant;
+                    self.progress.indexed += usize::from(indexed);
+                    if remote_vectors
+                        && (added
+                            || for_vectors.status != "ok"
+                            || directives.noindex
+                            || directives.max_snippet.is_some())
+                        && let Err(error) = super::vectors::sync(&url, &for_vectors, added).await
+                    {
+                        self.progress.message = format!("Vector update failed: {error}");
                     }
-                    if !relevant && !restricted {
-                        return Ok(false);
-                    }
-                    let keep = allowed && (relevant || db.has_url(&page.url));
-                    update_index(&db, &requested, &page, keep)?;
-                    if relevant || !allowed {
-                        crate::ranking::record(&path, &page, &outgoing)?;
-                    }
-                    Ok(keep)
-                })
-                .await
-                .map_err(err)??;
-                drop(_guard);
-                indexed = added && relevant;
-                self.progress.indexed += usize::from(indexed);
-                if remote_vectors
-                    && (added
-                        || for_vectors.status != "ok"
-                        || directives.noindex
-                        || directives.max_snippet.is_some())
-                    && let Err(error) = super::vectors::sync(&url, &for_vectors, added).await
-                {
-                    self.progress.message = format!("Vector update failed: {error}");
                 }
             }
             // Only commit the digest together with the cursor, so retrying a
@@ -640,7 +702,7 @@ struct JobList {
 impl McpServer {
     fn owned_job(&self, id: &str) -> Result<Checkpoint, String> {
         let job = load(&dir(id)?)?;
-        if job.owner != self.owner {
+        if !job.visible(&self.owner, self.trusted_session) {
             return Err("unknown job".into());
         }
         job.progress.check_expiry()?;
@@ -679,6 +741,7 @@ impl McpServer {
     async fn list_jobs(&self) -> Result<Json<JobList>, String> {
         let root = root();
         let owner = self.owner.clone();
+        let trusted = self.trusted_session;
         tokio::task::spawn_blocking(move || {
             let mut entries = fs::read_dir(root)
                 .into_iter()
@@ -692,7 +755,7 @@ impl McpServer {
                 .into_iter()
                 .filter_map(|d| {
                     let id = d.file_name().into_string().ok()?;
-                    if load(&dir(&id).ok()?).ok()?.owner != owner {
+                    if !load(&dir(&id).ok()?).ok()?.visible(&owner, trusted) {
                         return None;
                     }
                     status(&id).ok()
@@ -752,7 +815,12 @@ impl McpServer {
         self.owned_job(&a.job_id)?;
         let guard = lock(&folder)?;
         let job = self.owned_job(&a.job_id)?;
-        if job.frontier.is_empty() {
+        let _theme_guard = job
+            .theme
+            .as_ref()
+            .map(|theme| theme.resume_guard(self, &a.job_id))
+            .transpose()?;
+        if job.frontier.is_empty() && job.pending.is_empty() {
             return Err("job has no remaining pages".into());
         }
         job.start(self, guard)
