@@ -9,6 +9,7 @@ use rustxng::{
     content,
     crawl::body_digest,
     evidence::{self, SourceDocument, SourceTimestamps},
+    localindex::{LocalIndex, Page},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +32,7 @@ struct Passage {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Observation {
+    rank: Option<usize>,
     text_digest: String,
     title_digest: String,
     quote: Option<Passage>,
@@ -83,10 +85,27 @@ pub(super) fn observe(
     records: &[Record],
     bodies: &[String],
 ) -> Result<Vec<Observation>> {
+    let docs = records
+        .iter()
+        .zip(bodies)
+        .enumerate()
+        .map(|(id, (entry, body))| extract(id, entry, body, version))
+        .collect::<Result<Vec<_>>>()?;
+    let pages = docs
+        .iter()
+        .map(|doc| Page {
+            url: &doc.url,
+            title: &doc.title,
+            body: &doc.text,
+            lang: "",
+            snippet: "",
+        })
+        .collect::<Vec<_>>();
+    let hits = LocalIndex::rank_snapshot(query, &pages)
+        .map_err(|_| "could not rank this archive query")?;
     let mut results = Vec::new();
-    for (id, (entry, body)) in records.iter().zip(bodies).enumerate() {
-        let doc = extract(id, entry, body, version)?;
-        let paragraphs = evidence::extract_paragraphs(&doc);
+    for doc in &docs {
+        let paragraphs = evidence::extract_paragraphs(doc);
         let quote = evidence::locate_quotes(query, &paragraphs, &Default::default(), 1)
             .into_iter()
             .find(|q| q.verified && !q.matched_terms.is_empty())
@@ -96,6 +115,10 @@ pub(super) fn observe(
                 char_end: q.char_end,
             });
         results.push(Observation {
+            rank: hits
+                .iter()
+                .position(|hit| hit.url == doc.url)
+                .map(|i| i + 1),
             text_digest: body_digest(doc.text.as_bytes()),
             title_digest: body_digest(doc.title.as_bytes()),
             quote,
@@ -112,6 +135,7 @@ pub(super) fn changes(before: &[Observation], after: &[Observation]) -> Vec<Valu
             ("text_digest", json!(a.text_digest), json!(b.text_digest)),
             ("title_digest", json!(a.title_digest), json!(b.title_digest)),
             ("quote", json!(a.quote), json!(b.quote)),
+            ("rank", json!(a.rank), json!(b.rank)),
         ] {
             if old != new {
                 diff[key] = json!({"before":old,"after":new});
