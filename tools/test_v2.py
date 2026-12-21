@@ -52,12 +52,31 @@ def check_search_deadline(query):
         conn.close()
 
 
+def reader_searches():
+    req = Request(base + "/api/v1/admin/stats", headers={"Authorization": "Bearer admin"})
+    with urlopen(req, timeout=5) as resp:
+        return json.load(resp)["agents"]["reader"]["searches"]
+
+
+def check_search_permissions(query):
+    # A late denial must not leave the caller's first search running.
+    before = reader_searches()
+    request("search", dict(query, sources=["web", "news"]), token="reader", status=400)
+    assert reader_searches() == before, "partial search before news denial"
+    for term in ("checkpoint", "unindexedtestxyz"):
+        req = dict(query, query=term, scrapeOptions={"formats": ["markdown"]})
+        request("search", req, token="reader", status=400)
+        assert reader_searches() == before, "partial search before Markdown denial"
+
+
 def check():
     request("search", {"query": "fixture"}, marked=True, status=508)
     request("scrape", {"url": "https://example.org/"}, marked=True, status=508)
     query = dict(query="checkpoint", mode="local", limit=2, sources=["web"])
     request("search", query, token="invalid", status=401)
+    check_search_permissions(query)
     result = request("search", query, token="reader")
+    assert reader_searches() > 0
     assert result["data"]["web"][0]["url"].endswith("/wiki/Recovery") and result["creditsUsed"] == 0
     check_search_deadline(query)
     timed = request("search", dict(query, timeout=15000), token="reader")
