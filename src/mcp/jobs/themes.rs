@@ -126,6 +126,35 @@ impl Theme {
         Ok(progress)
     }
 }
+/// A withdrawal or excerpt limit applies to every existing copy. Do not admit
+/// new URLs into other themes, including URLs learned through a redirect.
+pub(super) fn restrict_existing(
+    active: Option<&Theme>,
+    requested: &str,
+    page: &CrawledPage,
+    allowed: bool,
+) -> Result<(), String> {
+    for theme in all() {
+        if active.is_some_and(|current| current.name == theme.name) {
+            continue;
+        }
+        let dir = path(&theme.name)?.join("index");
+        if !dir.join("meta.json").is_file() {
+            continue;
+        }
+        let index = LocalIndex::open_for_write(&dir)?;
+        let present = index.has_url(&page.url);
+        if present || (requested != page.url && index.has_url(requested)) {
+            update_index(
+                &index,
+                requested,
+                page,
+                allowed && present && theme.matches(page),
+            )?;
+        }
+    }
+    Ok(())
+}
 fn read(name: &str) -> Result<Theme, String> {
     let mut t: Theme =
         serde_json::from_reader(File::open(path(name)?.join("theme.json")).map_err(err)?)

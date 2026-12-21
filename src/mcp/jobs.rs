@@ -374,22 +374,32 @@ impl Checkpoint {
                 let added = tokio::task::spawn_blocking(move || -> Result<bool, String> {
                     let db = LocalIndex::open_for_write(Path::new(&path))?;
                     let allowed = page.status == "ok" && !directives.noindex;
-                    if let Some(t) = theme {
+                    if let Some(t) = &theme {
                         t.update(&requested, &page, allowed && relevant)?;
                     }
-                    if allowed && !relevant {
+                    let restricted = !allowed || directives.max_snippet.is_some();
+                    if restricted {
+                        themes::restrict_existing(theme.as_ref(), &requested, &page, allowed)?;
+                    }
+                    if !relevant && !restricted {
                         return Ok(false);
                     }
-                    update_index(&db, &requested, &page, allowed)?;
-                    crate::ranking::record(&path, &page, &outgoing)?;
-                    Ok(allowed)
+                    let keep = allowed && (relevant || db.has_url(&page.url));
+                    update_index(&db, &requested, &page, keep)?;
+                    if relevant || !allowed {
+                        crate::ranking::record(&path, &page, &outgoing)?;
+                    }
+                    Ok(keep)
                 })
                 .await
                 .map_err(err)??;
                 drop(_guard);
-                indexed = added;
-                self.progress.indexed += usize::from(added);
-                if (added || for_vectors.status != "ok" || directives.noindex)
+                indexed = added && relevant;
+                self.progress.indexed += usize::from(indexed);
+                if (added
+                    || for_vectors.status != "ok"
+                    || directives.noindex
+                    || directives.max_snippet.is_some())
                     && let Err(error) = super::vectors::sync(&url, &for_vectors, added).await
                 {
                     self.progress.message = format!("Vector update failed: {error}");
