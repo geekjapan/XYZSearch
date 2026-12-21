@@ -341,6 +341,7 @@ async fn run_access_test(js: bool, local: bool) {
         .env("XYZ_LLM_URL", &server)
         .env("XYZ_EMBED_MODEL", "fixture")
         .env_remove("XYZ_WEBHOOK_URL")
+        .env_remove("XYZ_BROWSER_URL")
         .env("XYZ_JOB_DIR", root.path())
         .env(
             "XYZ_TEST_VECTOR_MODE",
@@ -508,6 +509,20 @@ async fn access_worker() {
     }
 
     let reopened = fixture(&index, false).await;
+    let url = format!("{}/article", reopened.base);
+    for route in ["/v1/scrape", "/v2/scrape"] {
+        let (status, page) = post(&reopened.app, route, json!({"url": url, "waitFor": 0})).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {page}");
+        assert!(
+            page["data"]["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("captchaexample")
+        );
+        let (status, error) = post(&reopened.app, route, json!({"url": url, "waitFor": 1})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {error}");
+    }
+
     for (query, count) in [
         ("blockedexample", 0),
         ("captchaexample", 1),
