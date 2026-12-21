@@ -1413,6 +1413,70 @@ mod tests {
     }
 
     #[test]
+    fn japanese_variants_rerank_only_matching_pages() {
+        let (_dir, index) = temp_index();
+        let intro = "入門者向けの解説";
+        for (url, title, body) in [
+            ("https://docs.example/", "Rust の所有権リファレンス", intro),
+            (
+                "https://guide.example/",
+                "Rust の所有権チュートリアル",
+                intro,
+            ),
+            ("https://other.example/", "Linux チュートリアル", ""),
+        ] {
+            index.add(&page(url, title, body)).unwrap();
+        }
+        index.commit().unwrap();
+        let search = |query| index.search(query, 5).unwrap();
+        let hits = search("Rust 入門 所有権");
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert_eq!(hits[0].title, "Rust の所有権チュートリアル", "{hits:?}");
+        assert!(search("Linux 入門").is_empty());
+        let filtered = index
+            .search_filtered("Rust 入門 所有権", 5, &[], &["guide.example".into()], false)
+            .unwrap();
+        assert_eq!(filtered, hits[1..]);
+
+        let single = search("入門");
+        assert_eq!(single.len(), 2);
+        assert_eq!(single[0].score, single[1].score);
+        for query in [
+            "Rust 所有権",
+            r#"Rust "入門" 所有権"#,
+            "Rust -入門 所有権",
+            "Rust NOT 入門 所有権",
+            "Rust title:入門 所有権",
+        ] {
+            assert_eq!(
+                search(query)[0].title,
+                "Rust の所有権リファレンス",
+                "{query}"
+            );
+        }
+        assert_eq!(
+            search("Rust 入門 チュートリアル"),
+            search(r#"Rust 入門 "チュートリアル""#)
+        );
+    }
+
+    #[test]
+    fn japanese_variants_reward_the_long_vowel_spelling() {
+        let (_dir, index) = temp_index();
+        index
+            .add(&page(
+                "https://docs.example/lua",
+                "Lua インタープリタの使い方",
+                "",
+            ))
+            .unwrap();
+        index.commit().unwrap();
+        let plain = index.search("Lua インタプリタの使い方", 5).unwrap();
+        let quoted = index.search(r#"Lua "インタプリタ"の使い方"#, 5).unwrap();
+        assert!(plain[0].score > quoted[0].score);
+    }
+
+    #[test]
     fn mixed_scripts_without_spaces_still_match_existing_indexes() {
         let (_dir, index) = temp_index();
         index
