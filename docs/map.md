@@ -1,5 +1,7 @@
 # サイトの URL を探す
 
+テーマや URL から関連サイトを提案する場合は、MCP または REST の `map_site` で `{"theme":"rust-guide"}` か `{"url":"https://doc.rust-lang.org/","propose":true}` を指定する。[発見経路、除外理由と専用テーマへの登録手順](theme-sources.md)を参照。以下は通常の URL マップの使い方。
+
 MCP の map_site、POST /api/v1/tools/map_site と GET /api/v1/map で利用できる。通常は robots.txt のサイトマップを調べ、URL が見つからなければ起点ページのリンクを収集する。MCP は最大200件、GET は最大5,000件。
 
 ```json

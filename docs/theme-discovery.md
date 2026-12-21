@@ -6,7 +6,7 @@
 {
   "action": "save",
   "theme": {
-    "name": "Rust 入門",
+    "name": "Rust_入門",
     "seeds": ["https://doc.rust-lang.org/book/"],
     "keywords": ["Rust", "所有権", "ownership"],
     "exclude": ["unrelated.example"],
@@ -25,6 +25,8 @@
   }
 }
 ```
+
+この例は従来の共有テーマを登録する。利用者を限定して登録する場合は [専用索引と利用者の設定](theme-sources.md) を参照。
 
 ## どのリンクをたどるか
 
