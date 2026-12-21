@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tantivy::collector::TopDocs;
+use tantivy::directory::error::LockError;
 use tantivy::directory::{
     Directory, DirectoryLock, INDEX_WRITER_LOCK, META_LOCK, ManagedDirectory, MmapDirectory,
 };
@@ -753,10 +754,12 @@ fn lock_meta(directory: &ManagedDirectory) -> Result<DirectoryLock, String> {
 }
 
 fn lock_writer(path: &Path) -> Result<DirectoryLock, String> {
-    MmapDirectory::open(path)
-        .map_err(|error| format!("open {path:?}: {error}"))?
-        .acquire_lock(&INDEX_WRITER_LOCK)
-        .map_err(|error| format!("another process writes to {path:?}: {error}"))
+    let directory = MmapDirectory::open(path).map_err(|error| format!("open {path:?}: {error}"))?;
+    with_lock_grace(
+        || directory.acquire_lock(&INDEX_WRITER_LOCK),
+        |error| matches!(error, LockError::LockBusy),
+    )
+    .map_err(|error| format!("another process writes to {path:?}: {error}"))
 }
 
 fn read_manifest(backup_dir: &Path) -> Result<BackupManifest, String> {
@@ -1328,7 +1331,11 @@ pub(super) fn lock_operation(path: &Path) -> Result<File, String> {
             .truncate(false),
     )
     .map_err(|error| format!("open operation lock {lock:?}: {error}"))?;
-    try_lock_with_grace(&file).map_err(|error| format!("lock index writer {path:?}: {error}"))?;
+    with_lock_grace(
+        || file.try_lock(),
+        |error| matches!(error, std::fs::TryLockError::WouldBlock),
+    )
+    .map_err(|error| format!("lock index writer {path:?}: {error}"))?;
     let recovery = sibling(path, "rxng-recovery")?;
     match recovery.symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(file),
@@ -1341,11 +1348,14 @@ pub(super) fn lock_operation(path: &Path) -> Result<File, String> {
 
 /// Retries briefly: a concurrent fork can hold an inherited copy of the lock
 /// until its child reaches exec, which only looks like a second writer.
-fn try_lock_with_grace(file: &File) -> Result<(), std::fs::TryLockError> {
+pub(super) fn with_lock_grace<T, E>(
+    mut acquire: impl FnMut() -> Result<T, E>,
+    busy: impl Fn(&E) -> bool,
+) -> Result<T, E> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
     loop {
-        match file.try_lock() {
-            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+        match acquire() {
+            Err(error) if busy(&error) && std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             result => return result,

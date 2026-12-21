@@ -158,9 +158,16 @@ pub fn has_cjk(text: &str) -> bool {
 }
 
 fn new_writer(index: &Index) -> Result<IndexWriter, String> {
-    index
-        .writer(WRITER_MEMORY_BYTES)
-        .map_err(|error| format!("writer: {error}"))
+    maintenance::with_lock_grace(
+        || index.writer(WRITER_MEMORY_BYTES),
+        |error| {
+            matches!(
+                error,
+                TantivyError::LockFailure(tantivy::directory::error::LockError::LockBusy, _)
+            )
+        },
+    )
+    .map_err(|error| format!("writer: {error}"))
 }
 
 /// Commits, waiting out readers that briefly hold `meta.json` open.

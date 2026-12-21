@@ -276,3 +276,59 @@ fn ranking_files_cannot_escape_the_index() {
     assert!(index.backup(&backup).is_err());
     assert!(!backup.exists());
 }
+
+/// Model a concurrent fork retaining a duplicate of a now-closed writer's
+/// file descriptor until exec. This can happen while another test spawns the CLI.
+#[cfg(unix)]
+#[test]
+fn inherited_writer_descriptor_is_not_a_second_writer() {
+    use std::{fs::OpenOptions, thread, time::Duration};
+    use tantivy::directory::INDEX_WRITER_LOCK;
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("index");
+    std::fs::create_dir(&dir).unwrap();
+    create_legacy(&dir, true);
+
+    for migrating in [false, true] {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(&INDEX_WRITER_LOCK.filepath))
+            .unwrap();
+        file.try_lock().unwrap();
+        let inherited = file.try_clone().unwrap();
+        drop(file);
+        let child = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            drop(inherited);
+        });
+        if migrating {
+            assert!(LocalIndex::migrate(&dir).unwrap().migrated);
+        } else {
+            let old = LocalIndex::open_for_write(&dir).unwrap();
+            old.add_crawled(&GUIDE, GUIDE.url).unwrap();
+            old.commit().unwrap();
+        }
+        child.join().unwrap();
+    }
+    assert_eq!(LocalIndex::open(&dir).unwrap().urls().unwrap(), [GUIDE.url]);
+}
+
+#[test]
+fn an_active_tantivy_writer_still_blocks_writer_open_and_migration() {
+    use tantivy::directory::{Directory, INDEX_WRITER_LOCK, MmapDirectory};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("index");
+    std::fs::create_dir(&dir).unwrap();
+    create_legacy(&dir, true);
+    let writer = MmapDirectory::open(&dir)
+        .unwrap()
+        .acquire_lock(&INDEX_WRITER_LOCK)
+        .unwrap();
+    assert!(LocalIndex::open_for_write(&dir).is_err());
+    assert!(LocalIndex::migrate(&dir).is_err());
+    drop(writer);
+    assert!(LocalIndex::migrate(&dir).unwrap().migrated);
+}
