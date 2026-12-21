@@ -4,7 +4,7 @@ use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode, header},
-    response::Html,
+    response::{Html, IntoResponse, Redirect},
     routing::get,
 };
 use http_body_util::BodyExt;
@@ -32,6 +32,7 @@ struct Site {
     entered: Arc<Notify>,
     release: Arc<Notify>,
     withdrawn: Arc<AtomicBool>,
+    converged: Arc<AtomicBool>,
 }
 
 impl Site {
@@ -49,7 +50,22 @@ impl Site {
         let release = Arc::new(Notify::new());
         let withdrawn = Arc::new(AtomicBool::new(false));
         let (notify, wait, removed) = (entered.clone(), release.clone(), withdrawn.clone());
+        let converged = Arc::new(AtomicBool::new(false));
+        let (duplicate, alias) = (converged.clone(), converged.clone());
+        const PRIMARY: &str = "<article>Rust currentmarker primary reference</article>";
         let server = Router::new()
+            .route("/a",get(||async { Html(PRIMARY) }))
+            .route("/b",get(move||{
+                let same=duplicate.load(Ordering::SeqCst);
+                async move {Html(if same {PRIMARY} else {"<article>Rust stalemarker old version</article>"})}
+            }))
+            .route("/alias",get(move||{
+                let redirect=alias.load(Ordering::SeqCst);
+                async move {
+                    if redirect {Redirect::temporary("/a").into_response()}
+                    else {Html("<article>Rust oldaliasmarker alternate source</article>").into_response()}
+                }
+            }))
             .route("/robots.txt", get(|| async { robots }))
             .route("/sitemap.xml",get(|| async { ([(header::CONTENT_TYPE, "application/xml")], sitemap) }))
             .route("/feed",get(||async { ([(header::CONTENT_TYPE,"application/rss+xml")],"<rss><channel><item><title>Rust</title><link>/feed-target</link></item><item><title>Rust</title><link>/article#again</link></item></channel></rss>") }))
@@ -149,6 +165,7 @@ impl Site {
             entered,
             release,
             withdrawn,
+            converged,
         }
     }
 
@@ -276,6 +293,7 @@ async fn scoped_worker() {
     reject_damaged_checkpoint(&site, &root, &partial).await;
     revoke_during_fetch(&site, &root, &rust, &initial["job_id"], &partial).await;
     withdraw_and_restrict(&site, &root, rust, &partial).await;
+    recrawl_converged_sources(&site).await;
 }
 
 async fn published_search_with_writes_disabled(site: &Site, root: &Path, selected: Value) {
@@ -768,4 +786,57 @@ async fn withdraw_and_restrict(site: &Site, root: &Path, mut rust: Value, partia
         site.find("reader", "rust", "extramarker").await["results"],
         json!([])
     );
+}
+
+async fn recrawl_converged_sources(site: &Site) {
+    async fn run(site: &Site, name: &str, paths: &[&str]) -> Value {
+        let urls = paths
+            .iter()
+            .map(|p| format!("{}/{p}", site.base))
+            .collect::<Vec<_>>();
+        let job = site
+            .tool("writer", "crawl_theme", json!({"name":name,"urls":urls}))
+            .await;
+        let status = site.wait("writer", &job["job_id"]).await;
+        assert_eq!(status["status"], "completed", "{status}");
+        status
+    }
+    let mut theme = site.theme("rust");
+    theme["max_depth"] = json!(0);
+    for name in ["changing", "unrelated"] {
+        theme["name"] = json!(name);
+        site.save(theme.clone()).await;
+    }
+    assert_eq!(
+        run(site, "changing", &["a", "b", "alias"]).await["indexed"],
+        3
+    );
+    assert_eq!(run(site, "unrelated", &["b"]).await["indexed"], 1);
+    for term in ["stalemarker", "oldaliasmarker"] {
+        assert_eq!(
+            site.find("reader", "changing", term).await["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    site.converged.store(true, Ordering::SeqCst);
+    for paths in [["a", "b", "alias"], ["alias", "a", "b"]] {
+        let recrawl = run(site, "changing", &paths).await;
+        assert_eq!(recrawl["duplicates"], 2);
+        assert_eq!(recrawl["indexed"], 1);
+        let current = site.find("reader", "changing", "currentmarker").await;
+        assert_eq!(current["generation"], recrawl["generation"]);
+        assert_eq!(current["results"][0]["url"], format!("{}/a", site.base));
+        for term in ["stalemarker", "oldaliasmarker"] {
+            assert_eq!(
+                site.find("reader", "changing", term).await["results"],
+                json!([]),
+                "{term}"
+            );
+        }
+        let other = site.find("reader", "unrelated", "stalemarker").await;
+        assert_eq!(other["results"][0]["url"], format!("{}/b", site.base));
+    }
 }
