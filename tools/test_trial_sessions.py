@@ -8,7 +8,7 @@ from compare_sdk_trial import local
 from mcp_http import mcp_client
 
 
-def run():
+def run(*, named=False, webhook=None):
     base = local('XYZ_BASE')
     token, other = os.environ['XYZ_MCP_TOKEN'], os.environ['XYZ_READER']
     http = requests.Session()
@@ -38,10 +38,17 @@ def run():
     time.sleep(6)
     v2('browser/' + stale + '/execute', dict(actions=[]), code=422)
     print('Browser expiry OK')
-    response = v2('agent', {'urls':[EXAMPLE], 'prompt':'Give the title of this page with the exact quote. Finish immediately.', 'maxSteps':1})
+    agent = {'urls':[EXAMPLE], 'prompt':'Give the title of this page with the exact quote. Finish immediately.', 'maxSteps':1}
+    if webhook:
+        agent['webhook'] = webhook
+    response = v2('agent', agent)
     assert response['data']['status'] == 'completed' and 'Example Domain' in response['data']['answer']
     print('Agent quoted title OK')
-    call = mcp_client(base, token)
+    if named:
+        call = mcp_client(base + '/agents/observer', other,
+                          required={'search', 'read_page', 'browser_create', 'interact', 'browser_close'})
+    else:
+        call = mcp_client(base, token)
     assert call('search', query='Python tutorial', mode='local')['results']
     read = call('read_page', url=EXAMPLE)
     assert 'documentation examples' in str(read).lower()

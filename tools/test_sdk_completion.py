@@ -20,6 +20,7 @@ class Worker(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        title = getattr(self.server, 'title', 'Manual')
         if self.path == '/completion':
             assert self.headers.get('Authorization') is None
             assert set(request) == {'id', 'type', 'success'}
@@ -28,10 +29,10 @@ class Worker(BaseHTTPRequestHandler):
             self.server.events.append(request)
             answer = {}
         elif self.path == '/validate':
-            answer = {'valid': 'data' not in request or request['data'] == {'title':'Manual'}}
+            answer = {'valid': 'data' not in request or request['data'] == {'title':title}}
         elif self.path == '/v1/chat/completions':
             self.server.completions += 1
-            answer = {'choices':[{'message':{'role':'assistant','content':'{"title":"Manual"}'}}]}
+            answer = {'choices':[{'message':{'role':'assistant','content':json.dumps({'title':title})}}]}
         elif self.path == '/session/create':
             self.server.sessions += 1
             answer = dict(id='4' * 32, url=request['url'], title='Manual',
