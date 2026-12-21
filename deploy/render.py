@@ -75,10 +75,16 @@ def render(page, env, robots=None):
         visible = re.sub(r"<(head|script|style|noscript)\b[^>]*>.*?</\1\s*>", "", html, flags=re.I | re.S)
         if len("".join(re.sub(r"<[^>]*>", "", visible).split())) >= 200:
             return html
+    policy = None
+    if page.get("check_navigation"):
+        print(json.dumps({"type": "navigate"}), flush=True)
+        policy = json.loads(sys.stdin.readline())
     if env.get("XYZ_RENDER_URL"):
         endpoint = env["XYZ_RENDER_URL"].rstrip("/") + "/session/scrape"
         params = {"url": page["url"], "owner": "renderer", "renderOnly": True,
                   "actions": [{"type": "wait", "milliseconds": 500}]}
+        if policy is not None:
+            params["robotsPolicy"] = policy
         if auto_snapshot:
             params["autoSnapshot"] = True
         reply = post_capture(endpoint, params, page)

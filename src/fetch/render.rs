@@ -98,6 +98,7 @@ impl Route {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Message {
+    Navigate,
     Fetch {
         id: u64,
         url: String,
@@ -264,7 +265,26 @@ async fn run(
     let output = child.stdout.take().ok_or("page renderer has no stdout")?;
     let mut lines = BufReader::new(output.take((max_bytes * 2) as u64)).lines();
     let rendering = async {
-        write_message(&mut input, &page.for_bridge(vars)).await?;
+        let mut navigation = (!vars.is_empty()).then(|| page.url.clone());
+        let page = page.for_bridge(vars);
+        if navigation.is_some() {
+            #[derive(serde::Serialize)]
+            struct CheckedBridge {
+                #[serde(flatten)]
+                page: RenderInput,
+                check_navigation: bool,
+            }
+            write_message(
+                &mut input,
+                &CheckedBridge {
+                    page,
+                    check_navigation: true,
+                },
+            )
+            .await?;
+        } else {
+            write_message(&mut input, &page).await?;
+        }
         let mut requests = 0;
         let mut remaining = MAX_RESOURCE_BYTES;
         let rendered = loop {
@@ -276,6 +296,15 @@ async fn run(
             let message: Message = serde_json::from_str(&line)
                 .map_err(|_| "invalid page renderer response".to_string())?;
             match message {
+                Message::Navigate => {
+                    let target = navigation.take().ok_or("unexpected renderer navigation")?;
+                    // The capture service cannot apply Rust regex filters to subresources.
+                    let document_only = scope.as_ref().is_some_and(|scope| {
+                        !scope.include.is_empty() || !scope.exclude.is_empty()
+                    });
+                    let policy = reader.browser_policy(&target, document_only).await?;
+                    write_message(&mut input, &policy).await?;
+                }
                 Message::Fetch { id, url, method } => {
                     requests += 1;
                     if requests > MAX_REQUESTS {

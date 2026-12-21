@@ -90,6 +90,9 @@ async function main() {
           await route.fulfill({ status: 200, contentType: `${contentType}; charset=utf-8`, body: html });
           return;
         }
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+          throw new Error('unexpected document navigation during rendering');
+        }
         if (!['GET', 'HEAD'].includes(request.method())) throw new Error('unsupported resource method');
         if (++nextId > 64) throw new Error('too many page resources');
         const reply = new Promise(resolve => pending.set(nextId, resolve));

@@ -1525,7 +1525,10 @@ impl PageReader {
 
     /// Check the navigation before handing it to the sandbox, which validates
     /// DNS, redirects and subresources at request time.
-    pub(crate) async fn check_browser_target(&self, target: &str) -> Result<(), String> {
+    pub(crate) async fn check_browser_target(
+        &self,
+        target: &str,
+    ) -> Result<(reqwest::Url, Arc<crate::robots::Robots>), String> {
         let url = reqwest::Url::parse(target).map_err(|_| "invalid browser URL")?;
         if self.proxy_blocked
             || target.len() > 4096
@@ -1535,9 +1538,22 @@ impl PageReader {
         {
             return Err("browser requires a public HTTP(S) URL without credentials".into());
         }
-        self.checked_policy(&url, "browser target disallowed by robots.txt")
-            .await
-            .map(|_| ())
+        let policy = self
+            .checked_policy(&url, "browser target disallowed by robots.txt")
+            .await?;
+        Ok((url, policy))
+    }
+
+    pub(crate) async fn browser_policy(
+        &self,
+        target: &str,
+        document_only: bool,
+    ) -> Result<serde_json::Value, String> {
+        let (url, policy) = self.check_browser_target(target).await?;
+        self.pacing
+            .reserve(&url, policy.crawl_delay().unwrap_or_default())
+            .await?;
+        Ok(policy.browser_policy(url.origin(), document_only))
     }
 
     async fn checked_policy(
