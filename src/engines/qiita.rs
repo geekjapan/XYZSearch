@@ -194,6 +194,8 @@ mod tests {
                     Some("Typst, Linux")
                 );
                 assert_eq!(result.metadata.get("likes").map(String::as_str), Some("12"));
+                assert_eq!(result.metadata["id"], "39f0654dcd771a2af1fb");
+                assert_eq!(result.metadata["updated_at"], "2026-10-31T09:30:00+09:00");
                 assert!(result.content.starts_with("## はじめに"));
                 assert!(result.content.contains("Typst は組版システムです。"));
             }

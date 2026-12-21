@@ -241,3 +241,26 @@ async fn measure_feed_sample() {
         assert_eq!(counts, BTreeSet::from([(5, 5, 4, 3)]));
     }
 }
+
+#[tokio::test]
+async fn metadata_reads_keep_ids_and_dates_without_turning_excerpts_into_articles() {
+    let (server, _) = site().await;
+    let client = connect(server).await;
+    let rss = call(&client, "get_feed", json!({"url":EN})).await;
+    assert_eq!(rss["scope"], "metadata");
+    assert_eq!(
+        rss["data"][0]["entry_id"],
+        "at://did:plc:sample/app.bsky.feed.post/abc"
+    );
+    assert_eq!(rss["data"][0]["language"], "en");
+    assert!(!rss.to_string().contains("release"));
+    let rdf = call(&client, "get_feed", json!({"url":RELAY})).await;
+    assert_eq!(rdf["source_kind"], "rss");
+    assert_eq!(rdf["data"][0]["entry_id"], ARTICLE);
+    assert!(rdf["data"][0]["published"].as_str().unwrap().ends_with("Z"));
+    let atom = call(&client, "get_feed", json!({"url":JP})).await;
+    assert!(!atom.to_string().contains("canary"));
+    assert!(!atom.to_string().contains("改訂版の目次"));
+    assert_eq!(atom["data"][0]["language"], "ja");
+    assert_eq!(atom["data"][0]["entry_id"], "urn:tech:1");
+}
