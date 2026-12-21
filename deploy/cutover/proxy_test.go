@@ -2,6 +2,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -423,6 +425,54 @@ func TestNoReplay(t *testing.T) {
 		if xyzCalls.Load() != int32(i+1) || legacyCalls.Load() != 0 {
 			t.Fatal("replayed request")
 		}
+	}
+}
+
+func TestJobTimeoutAfterAcceptIsNeverReplayed(t *testing.T) {
+	var legacyCalls, accepted atomic.Int32
+	old := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		legacyCalls.Add(1)
+	}))
+	defer old.Close()
+	cancelled := make(chan struct{}, 2)
+	candidate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil || r.Method != "POST" || r.URL.Path != "/v2/crawl" {
+			t.Error("unexpected request")
+			return
+		}
+		accepted.Add(1)
+		select {
+		case <-r.Context().Done():
+			cancelled <- struct{}{}
+		case <-time.After(3 * time.Second):
+			t.Error("target never saw client timeout")
+		}
+	}))
+	defer candidate.Close()
+	entry := httptest.NewServer(&proxy{legacy: origin(old.URL, false), xyz: origin(candidate.URL, true)})
+	defer entry.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", entry.URL+"/v2/crawl", strings.NewReader(`{"url":"https://example.org/"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer xyz_test")
+	if res, err := entry.Client().Do(req); !errors.Is(err, context.DeadlineExceeded) {
+		if res != nil {
+			res.Body.Close()
+		}
+		t.Fatalf("expected a timeout after acceptance, got %v", err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("request was not accepted or cancelled")
+	}
+	entry.Close() // Wait for the proxy to finish before counting.
+	if accepted.Load() != 1 || legacyCalls.Load() != 0 {
+		t.Fatal("a submitted crawl was replayed")
 	}
 }
 

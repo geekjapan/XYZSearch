@@ -62,6 +62,11 @@ def exercise(binary):
                 data = client.extract([site], schema=schema, prompt='Read the title')
                 assert data.status == 'completed' and data.data == {'title':'Manual'}
                 assert data.sources == {'urls':[site]}
+                from firecrawl import Firecrawl
+                wrapped = Firecrawl(api_key='xyz_sdk_fixture', api_url=base, max_retries=1,
+                                    origin='python-sdk.test-wrapper@4.63.0')
+                assert wrapped.extract([site], schema=schema,
+                                       prompt='Read the title').sources == {'urls':[site]}
                 headers = {'Authorization':'Bearer xyz_sdk_fixture'}
                 legacy = requests.post(base + '/v2/extract', json={'schema':schema, 'urls':[site],
                                         'prompt':'Read the title', 'webhook':HOOK},
@@ -72,6 +77,16 @@ def exercise(binary):
                 assert agent.status == 'completed' and agent.data['answer'] == 'Manual'
                 print('Extract and Agent support legacy and typed SDK completion')
                 denied(lambda: client.start_crawl(site, webhook=HOST+'/unknown'), 422)
+                for auth, hook, expected in [
+                    ('xyz_second_fixture', HOOK, 403),
+                    ('xyz_sdk_fixture', {'url':HOOK, 'events':['page']}, 422),
+                    ('xyz_sdk_fixture', {'url':HOOK, 'headers':{'Cookie':'fixture'}}, 422),
+                ]:
+                    refused = requests.post(base + '/v2/crawl',
+                                            json={'url':site, 'limit':1, 'webhook':hook},
+                                            headers={'Authorization':'Bearer ' + auth}, timeout=5)
+                    assert refused.status_code == expected, refused.status_code
+                    assert HOOK not in refused.text
                 crawl = client.start_crawl(site, limit=1, webhook=HOOK)
                 batch = client.start_batch_scrape([site], webhook=HOOK, formats=['markdown'])
                 for _ in range(2):
@@ -83,7 +98,7 @@ def exercise(binary):
                 assert sorted(row['type'] for row in worker.events) == [
                     'agent.completed', 'batch_scrape.completed', 'crawl.completed', 'extract.completed']
                 assert len({row['id'] for row in worker.events}) == 4
-                assert worker.completions == 2 and worker.sessions == 1
+                assert worker.completions == 3 and worker.sessions == 1
                 print('Four distinct completion events, no repeats on status requests')
         finally:
             worker.shutdown()
