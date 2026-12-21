@@ -26,6 +26,7 @@ type Session = {
   owner: string;
   page: Page;
   initialStatus: number;
+  readonly reloadStatus?: Promise<number | undefined>;
   initialDocument?: { url: string; contentType?: string };
   security: ContextSecurityState;
   state: 'idle' | 'busy' | 'closed';
@@ -91,15 +92,23 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     page.setDefaultTimeout(5000);
     context.on('page', popup => void popup.close().catch(() => {}));
     const initial = await readInitialDocument(url, token);
+    let reloadStatus: Session['reloadStatus'];
     if (initial) {
       await page.route(target => target.href === url, (route, request) => {
         if (request.url() !== url || !request.isNavigationRequest() || request.frame() !== page.mainFrame() ||
             request.method() !== 'GET' || request.redirectedFrom()) return route.fallback();
         // History updates also emit framenavigated. Only a new document request replaces the checked page.
         page.on('request', next => {
-          if (next !== request && next.isNavigationRequest() && next.frame() === page.mainFrame()) {
+          if (next === request || !next.isNavigationRequest() || next.frame() !== page.mainFrame()) return;
+          if (next.url() !== url || next.method() !== 'GET' || next.redirectedFrom()) {
             securityState.blockedNavigationRequestUrl = next.url();
+            return;
           }
+          // The guarded request is still paused here. Bind its load to this exact request.
+          reloadStatus = page.waitForNavigation({ waitUntil: 'load' }).then(
+            response => response?.request() === next && response.ok() ? response.status() : undefined,
+            () => undefined,
+          );
         });
         return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', ...initial });
       }, { times: 1 });
@@ -113,6 +122,7 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     const contentType = response.headers()['content-type'];
     const session: Session = {
       owner, page, initialStatus: response.status(), security: securityState, state: 'idle',
+      get reloadStatus() { return reloadStatus; },
       initialDocument: { url: response.url(), contentType: contentType && Buffer.byteLength(contentType) <= 512 ? contentType : undefined },
       expire: setTimeout(() => void dispose(id), lifetime),
     };
@@ -130,16 +140,19 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
 }
 
 async function snapshot(session: Session) {
-  const { page, security } = session;
+  const { page, security, reloadStatus } = session;
+  const statusCode = reloadStatus ? await reloadStatus : session.initialStatus;
+  if (!statusCode) throw new Error('Reload failed');
   const url = page.url();
   await assertSafeTargetUrl(url);
   const title = await page.title();
   const html = await page.content();
-  if (security.blockedNavigationRequestUrl || page.url() !== url || session.state === 'closed') {
+  if (security.blockedNavigationRequestUrl || session.reloadStatus !== reloadStatus ||
+      page.url() !== url || session.state === 'closed') {
     throw new Error('Page changed during read');
   }
   if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
-  return { url, title, html };
+  return { url, title, html, statusCode };
 }
 
 type BrowserAction =
@@ -178,9 +191,11 @@ function validActions(actions: unknown): actions is BrowserAction[] {
 }
 
 async function waitForAutoSnapshot(page: Page, timeout: number) {
-  const deadline = Date.now() + timeout;
-  try {
-    await page.waitForFunction(() => new Promise<boolean>(resolve => {
+  // A pending navigation can stall the document's execution context past its timeout.
+  const deadline = page.waitForTimeout(timeout);
+  await Promise.race([
+    deadline,
+    page.waitForFunction(() => new Promise<boolean>(resolve => {
       const check = () => {
         const body = document.body;
         if (body?.getClientRects().length && body.innerText.replace(/\s/g, '').length >= 200) {
@@ -194,11 +209,8 @@ async function waitForAutoSnapshot(page: Page, timeout: number) {
         timer = setTimeout(check, 100);
       });
       observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
-    }), undefined, { timeout });
-  } catch {
-    const remaining = deadline - Date.now();
-    if (remaining > 0) await page.waitForTimeout(remaining);
-  }
+    }), undefined, { timeout }).catch(() => deadline),
+  ]);
 }
 
 async function execute(session: Session, actions: BrowserAction[], autoSnapshot: boolean) {
@@ -267,16 +279,16 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
     const current = id;
     const timer = setTimeout(() => void dispose(current), 20000);
     try {
-      const result = await execute(session, actions, autoSnapshot);
+      const { statusCode, ...result } = await execute(session, actions, autoSnapshot);
       const original = session.initialDocument;
       if (operation === 'scrape' || res.destroyed) await dispose(id);
       else session.state = 'idle';
       if (renderOnly) {
         if (result.url !== url) throw new Error('Render target changed');
-        res.json({ ...result, statusCode: session.initialStatus });
+        res.json({ ...result, statusCode });
       } else if (operation === 'scrape' && original && original.url === result.url &&
                  actions.length > 0 && actions.every(action => action.type === 'wait')) {
-        res.json({ ...result, http: { status_code: session.initialStatus, content_type: original.contentType } });
+        res.json({ ...result, http: { status_code: statusCode, content_type: original.contentType } });
       } else {
         res.json(operation === 'scrape' ? result : { id, ...result });
       }
