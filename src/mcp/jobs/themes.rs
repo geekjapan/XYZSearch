@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
+mod access;
+mod generation;
 use crate::web::{AppState, crawl_api::CrawledPage};
 use axum::{
     Router,
@@ -8,6 +10,7 @@ use axum::{
     response::Html,
     routing::get,
 };
+pub(super) use generation::Pending;
 use serde_json::json;
 
 fn root() -> PathBuf {
@@ -26,9 +29,18 @@ fn path(name: &str) -> Result<PathBuf, String> {
     Ok(root().join(name))
 }
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Theme {
+    #[serde(
+        default,
+        deserialize_with = "access::provided",
+        skip_serializing_if = "Option::is_none"
+    )]
+    access: Option<access::Access>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
     name: String,
-    seeds: Vec<String>,
+    pub(super) seeds: Vec<String>,
     pub(super) keywords: Vec<String>,
     #[serde(default)]
     exclude: Vec<String>,
@@ -40,7 +52,7 @@ pub(super) struct Theme {
     pub(super) include_feeds: bool,
     #[serde(default)]
     pub(super) include_sitemaps: bool,
-    max_pages: usize,
+    pub(super) max_pages: usize,
     max_depth: usize,
     per_host: usize,
     #[serde(default)]
@@ -55,6 +67,9 @@ pub(super) fn host(u: &str) -> String {
 impl Theme {
     fn validate(&mut self) -> Result<(), String> {
         path(&self.name)?;
+        if let Some(access) = &mut self.access {
+            access.validate()?;
+        }
         if let Some(goal) = &mut self.stop_when {
             goal.validate(self.max_pages)?;
         }
@@ -105,6 +120,9 @@ impl Theme {
             && seen.iter().filter(|u| host(u) == name).count() + held < self.per_host
     }
     pub(super) fn excludes(&self, url: &str) -> bool {
+        !self.allowed_origin(url) || self.excluded_host(url)
+    }
+    pub(super) fn excluded_host(&self, url: &str) -> bool {
         let name = host(url);
         self.exclude
             .iter()
@@ -126,28 +144,37 @@ impl Theme {
         let base = path(&self.name)?;
         let idx = LocalIndex::open_for_write(&base.join("index"))?;
         update_index(&idx, requested, page, allowed)?;
+        self.record([(requested, page, allowed)])
+    }
+    fn record<'a>(
+        &self,
+        changes: impl IntoIterator<Item = (&'a str, &'a CrawledPage, bool)>,
+    ) -> Result<(), String> {
         if self.interval_hours > 0 {
+            let base = path(&self.name)?;
             let mut history = crate::crawler::metadata::UrlMetaStore::load(&base).map_err(err)?;
-            if !allowed || requested != page.url {
-                history.remove(requested);
-            }
-            if allowed {
-                let policy = crate::crawler::adaptive::AdaptivePolicy {
-                    default_interval_secs: u64::from(self.interval_hours) * 3600,
-                    ..Default::default()
-                };
-                history.record_check(
-                    &page.url,
-                    Utc::now().timestamp() as u64,
-                    crate::crawl::content_fingerprint(page.markdown.as_deref().unwrap_or("")),
-                    None,
-                    None,
-                    false,
-                    None,
-                    &policy,
-                );
-            } else {
-                history.remove(&page.url);
+            for (requested, page, allowed) in changes {
+                if !allowed || requested != page.url {
+                    history.remove(requested);
+                }
+                if allowed {
+                    let policy = crate::crawler::adaptive::AdaptivePolicy {
+                        default_interval_secs: u64::from(self.interval_hours) * 3600,
+                        ..Default::default()
+                    };
+                    history.record_check(
+                        &page.url,
+                        Utc::now().timestamp() as u64,
+                        crate::crawl::content_fingerprint(page.markdown.as_deref().unwrap_or("")),
+                        None,
+                        None,
+                        false,
+                        None,
+                        &policy,
+                    );
+                } else {
+                    history.remove(&page.url);
+                }
             }
             history.save(&base).map_err(err)?;
         }
@@ -162,12 +189,20 @@ impl Theme {
             .map_err(err)
     }
     fn run(self, server: &McpServer) -> Result<Json<Progress>, String> {
+        self.run_selected(server, Vec::new())
+    }
+    fn run_selected(self, server: &McpServer, urls: Vec<String>) -> Result<Json<Progress>, String> {
         let base = path(&self.name)?;
         let _guard = lock(&base)?;
+        self.manager(server)?;
+        let seeds = self.selected(urls)?;
         if let Ok(id) = fs::read_to_string(base.join("latest")) {
             if let Ok(p) = status(&id) {
                 if matches!(p.status, Phase::Running | Phase::Queued) {
-                    return Ok(Json(p));
+                    if server.owned_job(&id).is_ok() {
+                        return Ok(Json(p));
+                    }
+                    return Err("theme already running".into());
                 }
             }
         }
@@ -179,14 +214,25 @@ impl Theme {
             include_paths: vec![],
             url: String::new(),
         };
-        let mut job = Checkpoint::create(self.seeds.clone(), walk)?;
+        let mut job = Checkpoint::create(seeds, walk)?;
         job.progress.exploration = Some(coverage::Report::new(self.stop_when.as_ref()));
+        if self.isolated() {
+            job.progress.generation = self.active()?;
+        }
         job.theme = Some(self);
         let folder = dir(&job.progress.job_id)?;
         fs::create_dir_all(&folder).map_err(err)?;
-        let progress = job.start(server, lock(&folder)?)?;
-        fs::write(base.join("latest"), &progress.0.job_id).map_err(err)?;
-        Ok(progress)
+        job.start(server, lock(&folder)?)
+    }
+    /// Called under the same theme lock for new, scheduled and resumed jobs,
+    /// before spawning the worker. Never leave a running job untracked.
+    pub(super) fn set_latest(&self, id: &str) -> Result<(), String> {
+        use std::io::Write;
+        let base = path(&self.name)?;
+        let mut file = tempfile::NamedTempFile::new_in(&base).map_err(err)?;
+        file.write_all(id.as_bytes()).map_err(err)?;
+        file.persist(base.join("latest")).map_err(err)?;
+        Ok(())
     }
 }
 /// A withdrawal or excerpt limit applies to every existing copy. Do not admit
@@ -196,9 +242,16 @@ pub(super) fn restrict_existing(
     requested: &str,
     page: &CrawledPage,
     allowed: bool,
+    operator: bool,
 ) -> Result<(), String> {
     for theme in all() {
         if active.is_some_and(|current| current.name == theme.name) {
+            continue;
+        }
+        if theme.isolated() {
+            if operator {
+                theme.withdraw_existing(requested, &page.url)?;
+            }
             continue;
         }
         let dir = path(&theme.name)?.join("index");
@@ -225,6 +278,19 @@ fn read(name: &str) -> Result<Theme, String> {
     t.validate()?;
     Ok(t)
 }
+/// Frozen vector scopes query the shared index. An isolated theme by that
+/// name must never silently select shared vector or keyword results.
+pub(in crate::mcp) fn permits_vector_scope(name: &str) -> bool {
+    let Ok(base) = path(name) else {
+        return true;
+    };
+    match base.join("theme.json").try_exists() {
+        Ok(false) => true,
+        Ok(true) => read(name).is_ok_and(|theme| !theme.isolated()),
+        Err(_) => false,
+    }
+}
+
 fn all() -> Vec<Theme> {
     fs::read_dir(root())
         .into_iter()
@@ -237,6 +303,9 @@ fn all() -> Vec<Theme> {
 #[serde(deny_unknown_fields)]
 struct Topic {
     name: String,
+    /// Optional starting URLs within an isolated theme's origins and budgets.
+    #[serde(default)]
+    urls: Vec<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -246,16 +315,25 @@ struct Find {
 }
 #[derive(Serialize, JsonSchema)]
 struct Matches {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
     results: Vec<Value>,
 }
-fn find(args: Find) -> Result<Matches, String> {
-    let db = LocalIndex::open(&path(&args.name)?.join("index"))?;
+fn find(args: Find, owner: &str) -> Result<Matches, String> {
+    let theme = Theme::lookup(&args.name, owner)?;
+    theme.find(owner, &args.query)
+}
+fn search_index(path: &Path, query: &str, generation: Option<String>) -> Result<Matches, String> {
+    let db = LocalIndex::open(path)?;
     let results = db
-        .search(&args.query, 10)?
+        .search(query, 10)?
         .into_iter()
         .map(|h| json!({"url":h.url,"title":h.title,"snippet":h.snippet}))
         .collect();
-    Ok(Matches { results })
+    Ok(Matches {
+        generation,
+        results,
+    })
 }
 #[tool_router(router=theme_router,vis="pub(in crate::mcp)")]
 impl McpServer {
@@ -267,21 +345,28 @@ impl McpServer {
         Parameters(t): Parameters<Topic>,
     ) -> Result<Json<Progress>, String> {
         permission(true)?;
-        read(&t.name)?.run(self)
+        Theme::lookup(&t.name, &self.owner)?.run_selected(self, t.urls)
     }
     #[tool(
         description = "Search a local theme index by name.",
         annotations(read_only_hint = true)
     )]
     async fn search_theme(&self, Parameters(a): Parameters<Find>) -> Result<Json<Matches>, String> {
-        let hits = tokio::task::spawn_blocking(move || find(a))
+        if !self.trusted_session {
+            return Err("theme access requires authentication".into());
+        }
+        let owner = self.owner.clone();
+        let hits = tokio::task::spawn_blocking(move || find(a, &owner))
             .await
             .map_err(err)??;
-        self.remember(
-            hits.results
-                .iter()
-                .filter_map(|h| h["url"].as_str().map(str::to_owned)),
-        );
+        // A theme read grant is revocable and never confers fetch access.
+        if hits.generation.is_none() {
+            self.remember(
+                hits.results
+                    .iter()
+                    .filter_map(|h| h["url"].as_str().map(str::to_owned)),
+            );
+        }
         Ok(Json(hits))
     }
 }
@@ -318,9 +403,9 @@ async fn list(State(s): State<AppState>, h: HeaderMap) -> Response {
     Ok(axum::Json(json!(items)))
 }
 #[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    Save { theme: Theme },
+    Save { theme: Box<Theme> },
     Run { name: String },
     Search { name: String, query: String },
 }
@@ -331,13 +416,13 @@ async fn action(
 ) -> Response {
     auth(&s, &h)?;
     let result = match a {
-        Action::Save { mut theme } => {
-            theme.validate().map_err(bad)?;
-            let folder = path(&theme.name).map_err(bad)?;
-            fs::create_dir_all(&folder).map_err(|e| bad(err(e)))?;
-            save(&folder.join("theme.json"), &theme).map_err(bad)?;
-            json!(theme)
-        }
+        Action::Save { mut theme } => tokio::task::spawn_blocking(move || {
+            theme.persist()?;
+            Ok::<_, String>(json!(theme))
+        })
+        .await
+        .map_err(|e| bad(err(e)))?
+        .map_err(bad)?,
         Action::Run { name } => json!(
             read(&name)
                 .map_err(bad)?
@@ -345,7 +430,12 @@ async fn action(
                 .map_err(bad)?
                 .0
         ),
-        Action::Search { name, query } => json!(find(Find { name, query }).map_err(bad)?),
+        Action::Search { name, query } => json!(
+            tokio::task::spawn_blocking(move || find(Find { name, query }, ""))
+                .await
+                .map_err(|e| bad(err(e)))?
+                .map_err(bad)?
+        ),
     };
     Ok(axum::Json(result))
 }

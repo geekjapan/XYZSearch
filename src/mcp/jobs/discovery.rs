@@ -127,48 +127,63 @@ impl Listing {
     }
 }
 
+pub(super) async fn advertised(
+    reader: &PageReader,
+    page: &CrawledPage,
+    mut data: ThemeData,
+    feeds: bool,
+    sitemaps: bool,
+) -> Vec<(String, Listing)> {
+    let Ok(origin) = Url::parse(&page.url) else {
+        return Vec::new();
+    };
+    if page.status != "ok" || page.directives().nofollow || page.directives().noindex {
+        return Vec::new();
+    }
+    let mut urls = Vec::new();
+    if feeds {
+        for link in &page.alternatives {
+            if matches!(
+                link.kind,
+                crate::content::SourceKind::Rss | crate::content::SourceKind::Atom
+            ) {
+                urls.push((link.url.clone(), Listing::Feed));
+            }
+        }
+    }
+    if sitemaps {
+        if page.depth == 0
+            && let Ok(policy) = reader.fetch_robots(&origin).await
+        {
+            data.sitemaps.extend(policy.sitemaps().iter().cloned());
+        }
+        urls.extend(data.sitemaps.into_iter().map(|url| (url, Listing::Sitemap)));
+    }
+    urls.retain(|(u, _)| Url::parse(u).is_ok_and(|v| crate::crawl::same_origin(&origin, &v)));
+    urls
+}
+
 impl Checkpoint {
     pub(super) async fn advertised(
         &self,
         reader: &PageReader,
         page: &CrawledPage,
-        mut data: ThemeData,
+        data: ThemeData,
     ) -> Vec<(String, Listing)> {
         let Some(theme) = &self.theme else {
             return Vec::new();
         };
-        let Ok(origin) = Url::parse(&page.url) else {
-            return Vec::new();
-        };
-        if page.status != "ok"
-            || page.directives().nofollow
-            || page.directives().noindex
-            || theme.restrict_css.is_some()
-            || page.depth >= self.depth
-        {
+        if theme.restrict_css.is_some() || page.depth >= self.depth {
             return Vec::new();
         }
-        let mut urls = Vec::new();
-        if theme.include_feeds {
-            for link in &page.alternatives {
-                if matches!(
-                    link.kind,
-                    crate::content::SourceKind::Rss | crate::content::SourceKind::Atom
-                ) {
-                    urls.push((link.url.clone(), Listing::Feed));
-                }
-            }
-        }
-        if theme.include_sitemaps {
-            if page.depth == 0
-                && let Ok(policy) = reader.fetch_robots(&origin).await
-            {
-                data.sitemaps.extend(policy.sitemaps().iter().cloned());
-            }
-            urls.extend(data.sitemaps.into_iter().map(|url| (url, Listing::Sitemap)));
-        }
-        urls.retain(|(u, _)| Url::parse(u).is_ok_and(|v| crate::crawl::same_origin(&origin, &v)));
-        urls
+        advertised(
+            reader,
+            page,
+            data,
+            theme.include_feeds,
+            theme.include_sitemaps,
+        )
+        .await
     }
 
     pub(super) fn enqueue(

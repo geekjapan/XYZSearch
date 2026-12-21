@@ -122,3 +122,24 @@ credential handling, SSE parsing across chunk boundaries, SSE size limits
 and timeout behavior.
 
 License: AGPL-3.0-or-later.
+
+## Reuse a connection for repeated calls
+
+For repeated requests to one trusted server, set `reuse_connections=True` on
+the client and keep it open for the sequence.
+
+```python
+from rustxng import RustXNGClient
+
+with RustXNGClient("http://127.0.0.1:29483", reuse_connections=True) as client:
+    ja = client.search("Python チュートリアル", mode="local")
+    en = client.search("Python tutorial", mode="local")
+```
+
+Each client keeps at most one idle HTTP/1.1 connection. Use a separate client
+per identity. Parallel calls can open their own connections. Leaving the
+context or calling `close()` releases the idle connection. A later call can
+open a new one. The SDK never silently retries a lost submission. HTTPS uses
+the standard certificate checks. Requests through proxies, clients with
+redirect following enabled and SSE streams keep their existing urllib path.
+The default is unchanged. See the [paired timings](../../docs/latency.md).
