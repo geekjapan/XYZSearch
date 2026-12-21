@@ -1670,6 +1670,39 @@ mod tests {
     }
 
     #[test]
+    fn comparing_members_of_a_named_type_surfaces_both_members() {
+        let pages = [
+            page(
+                "https://guide.example/SampleGroup/choose",
+                "SampleGroup: choose()",
+                "Select a single item.",
+            ),
+            page(
+                "https://guide.example/SampleGroup/chooseAll",
+                "SampleGroup: chooseAll()",
+                "Select every item.",
+            ),
+            page(
+                "https://guide.example/SampleGroup",
+                "SampleGroup",
+                "A collection of items.",
+            ),
+            page(
+                "https://guide.example/other/choose",
+                "Other: choose()",
+                "SampleGroup can do this too.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("Compare SampleGroup choose with chooseAll", &pages).unwrap();
+        assert!(
+            hits[..2]
+                .iter()
+                .all(|hit| hit.url.contains("/SampleGroup/"))
+        );
+    }
+
+    #[test]
     fn a_named_method_outranks_mentions_in_a_mixed_question() {
         let reference = "https://guide.example/ja/Archive/writeEntry";
         let pages = [
@@ -1800,6 +1833,66 @@ mod tests {
     }
 
     #[test]
+    fn a_short_name_finds_both_editions_beyond_a_crowded_member_list() {
+        let (_dir, index) = temp_index();
+        for i in 0..160 {
+            index
+                .add(&page(
+                    &format!("https://api.example/parcel/entry{i}"),
+                    &format!("Parcel.entry{i}"),
+                    "Parcel",
+                ))
+                .unwrap();
+        }
+        for (lang, title) in [
+            ("en", "Parcel — Sending a package to another country"),
+            ("ja", "Parcel --- 海外に小包を発送する方法"),
+        ] {
+            index
+                .add(&page(
+                    &format!("https://guide.example/{lang}/parcel.html"),
+                    title,
+                    "Parcel",
+                ))
+                .unwrap();
+        }
+        index.commit().unwrap();
+
+        let hits = index.search("parcel", 2).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter().all(|hit| hit.url.ends_with("/parcel.html")),
+            "{hits:?}"
+        );
+        let all = index.search("parcel", 200).unwrap();
+        assert_eq!(
+            index
+                .search_range("parcel", 127..162, &[], &[], false)
+                .unwrap(),
+            all[127..]
+        );
+    }
+
+    #[test]
+    fn a_name_and_a_translated_topic_prefer_the_standalone_heading() {
+        let pages = [
+            page(
+                "https://manual.example/store.html",
+                "store --- 記憶域を構成する方法",
+                "データを管理します。",
+            ),
+            page(
+                "https://manual.example/store.entry.html",
+                "store.entry --- 記憶域",
+                "store.entry は store 記憶域の一部です。",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("store 記憶域", &pages).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, pages[0].url);
+    }
+
+    #[test]
     fn translated_headings_with_ascii_punctuation_keep_the_same_signal() {
         let words = vec!["buffer".to_owned()];
         let hit = |title: &str, url: &str| Hit {
@@ -1903,6 +1996,109 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
+    fn a_heading_covering_the_question_beats_words_scattered_across_a_lead() {
+        let pages = [
+            page(
+                "https://manual.example/render",
+                "Processing multiple image formats",
+                "Which format should I choose?",
+            ),
+            page(
+                "https://api.example/image",
+                "image",
+                "An image format intended for multiple graphics applications.",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("image format multiple", &pages).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, pages[0].url);
+    }
+
+    #[test]
+    fn a_lead_that_distinguishes_one_result_beats_repeated_generic_terms() {
+        let mut pages = vec![page(
+            "https://travel.example/safari/trip",
+            "An evening safari trip",
+            "See desert elephants on this evening wildlife safari.",
+        )];
+        let urls: Vec<_> = (0..12)
+            .map(|i| format!("https://travel.example/safari/{i}"))
+            .collect();
+        for url in &urls {
+            pages.push(Page {
+                snippet: "Wildlife safari destinations in the desert.",
+                ..page(
+                    url,
+                    "Safari",
+                    "Wildlife safari destinations in the desert, including elephants.",
+                )
+            });
+        }
+        let hits = LocalIndex::rank_snapshot("wildlife safari desert elephants", &pages).unwrap();
+        assert_eq!(hits[0].url, pages[0].url);
+    }
+
+    #[test]
+    fn complete_body_evidence_can_beat_a_partial_title_match() {
+        let pages = [
+            page(
+                "https://guide.example/birds",
+                "Waterfowl guide",
+                "Cranes in winter migrate south to visit small islands.",
+            ),
+            page(
+                "https://guide.example/centre",
+                "Cranes",
+                "Cranes in winter. Visit the information centre.",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("cranes visit islands in winter", &pages).unwrap();
+        assert_eq!(hits[0].url, pages[0].url);
+    }
+
+    #[test]
+    fn a_decimal_in_the_lead_must_match_the_whole_number() {
+        let pages = [
+            page(
+                "https://guide.example/writer",
+                "Nova file formats",
+                "Nova 1.6 added the binary archive format.",
+            ),
+            page(
+                "https://guide.example/reader",
+                "Nova archive formats",
+                "Nova 1.60 includes six formats, including a binary archive.",
+            ),
+        ];
+        for query in [
+            "Nova 1.6 binary archive",
+            "Nova 1.6 binary archive compression",
+        ] {
+            let hits = LocalIndex::rank_snapshot(query, &pages).unwrap();
+            assert_eq!(hits[0].url, pages[0].url);
+        }
+    }
+
+    #[test]
+    fn a_version_number_without_the_requested_name_cannot_outweigh_the_topic() {
+        let pages = [
+            page(
+                "https://guide.example/atlas",
+                "Atlas の図版",
+                "Nova の図版と記号について調べる。版は 1.5 以降に対応する。",
+            ),
+            page(
+                "https://guide.example/glossary",
+                "Nova の図版",
+                "Nova 1.6 の図版と記号を調べる。",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("Nova 1.6 の Atlas で図版の記号を調べる", &pages).unwrap();
+        assert_eq!(hits[0].url, pages[0].url);
     }
 
     #[test]
@@ -2119,6 +2315,67 @@ mod tests {
             );
         }
         assert!(index.search("findNode missing", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_mixed_question_about_a_plain_symbol_needs_context_in_either_edition() {
+        let pages = [
+            page(
+                "https://manual.example/en/network/device/scan",
+                "Device: scan()",
+                "Scan searches for a nearby connection.",
+            ),
+            page(
+                "https://manual.example/ja/network/device/scan",
+                "Device: scan()",
+                "scan は近くの接続を探して機器を検出します。",
+            ),
+            page(
+                "https://manual.example/en/device/scan",
+                "Device: scan()",
+                "Inspect an image.",
+            ),
+            page(
+                "https://manual.example/en/network/other",
+                "Device: scan()",
+                "Inspect an image.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("scan の network で使える機器を検出する方法を調べる", &pages)
+                .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter()
+                .all(|hit| hit.url.ends_with("network/device/scan"))
+        );
+    }
+
+    #[test]
+    fn a_broad_category_needs_visible_context_to_admit_a_translation() {
+        let mut pages = vec![
+            page(
+                "https://guide.example/nova/atlas",
+                "Nova: Atlas",
+                "星座を調べるための資料。",
+            ),
+            page(
+                "https://guide.example/nova/about",
+                "Nova",
+                "A list of topics, including Atlas.",
+            ),
+        ];
+        let urls: Vec<_> = (0..150)
+            .map(|i| format!("https://guide.example/nova/{i}"))
+            .collect();
+        for url in &urls {
+            pages.push(page(url, "Nova", "Documentation."));
+        }
+        let hits =
+            LocalIndex::rank_snapshot("Nova の Atlas で星の名前を調べる方法を知りたい", &pages)
+                .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, pages[0].url);
     }
 
     #[test]
