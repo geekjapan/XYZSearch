@@ -10,7 +10,7 @@
 | `search_maps` | 地名などを `query` に渡す。`map` カテゴリを使う。外部検索を許可する場合は地図検索エンジンを有効にする。 |
 | `search_suggest` | `query` と任意の `locale`、`limit`（最大10）。設定済みの補完サービスに入力を送る。最初に候補を返したサービス名を `source` に記す。 |
 | `find_similar` | `url` のタイトルの語で検索し、元の URL を除く。外部検索を避けるには `mode` を `local` にする。検索結果から元ページを除く前の順位でページを区切る。 |
-| `get_feed` | RSS または Atom の URL を指定する。タイトル、リンク、公開日、更新日を返す。 |
+| `get_feed` | RSS 1.0・2.0、Atom、JSON Feed の URL を指定する。タイトル、リンク、公開日、更新日、取得できた項目 ID と言語を返す。期間指定と重複の整理には[公開フィードの調査](public-feeds.md)を使う。 |
 | `get_sitemap` | XML サイトマップかサイトマップ索引の URL を指定する。子サイトマップは自動でたどらない。 |
 | `get_site_graph` | ページから同じオリジンへの直接リンクを `from` と `to` で返す。 |
 | `extract_tables`、`extract_lists`、`extract_schema` | HTML の表の行、リスト項目、有効な JSON-LD ブロックをそれぞれ文書順に返す。表は[型付きセルとグラフの出典](tables.md)も選べる。 |

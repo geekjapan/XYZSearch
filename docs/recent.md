@@ -7,6 +7,7 @@ Start a research client with `xyzsearch mcp --tools research`. Call `get_capabil
 | Local index | `search` with `mode: "local"` | Indexed links and search snippets |
 | General web | `search` with `mode: "external"` | Links and search snippets from enabled engines |
 | Domain filter | Add `include_domains: ["x.com", "twitter.com"]` to either search | Matching links only. A `site:` query alone does not enforce the filter |
+| [Public feed](#public-feeds) | Select `feed` and supply `feed_urls` in external mode | Feed metadata and permitted excerpts, with links to the feed and the referenced item |
 | Official API | Use a research tool with `mode: "external"` and explicit provider names in `sources` | Only the returned public data, subject to provider limits |
 
 A social link from general search establishes URL discovery only. An account, channel, or site homepage does not establish a post or video. No search route automatically switches to an official API.
@@ -47,6 +48,24 @@ Each official API requires explicit selection in `sources`, server credentials, 
 | `x` | `XYZ_ALLOW_X` | `XYZ_X_BEARER_TOKEN` and a budget for [pay-per-use reads](https://docs.x.com/x-api/getting-started/pricing). [Recent search](https://docs.x.com/x-api/posts/search/introduction) covers at most seven days |
 | `reddit` | `XYZ_ALLOW_REDDIT` | [Prior approval](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy), a registered OAuth token in `XYZ_REDDIT_TOKEN` and an accurate `XYZ_REDDIT_USER_AGENT` in [Reddit's required format](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki) `platform:app-id:version (by /u/contact)` |
 | `youtube` | `XYZ_ALLOW_YOUTUBE` | `XYZ_YOUTUBE_API_KEY`. The [default search.list quota](https://developers.google.com/youtube/v3/determine_quota_cost) is 100 calls per day in a separate bucket. Each page costs one call. Check the project's actual limits |
+
+## Public feeds
+
+Use a publisher-provided feed that you have permission to read. `get_capabilities.discovery.feed` requires external search, a direct page reader, `XYZ_ALLOW_FETCH=1`, a research tool and either `resolve_source` or `get_feed`. Named agents also need `fetch = true` and the corresponding tools. This source stays off by default, even for a previously seen URL.
+
+```json
+{
+  "query": "Rust",
+  "mode": "external",
+  "sources": ["feed"],
+  "feed_urls": ["https://example.org/releases.xml"],
+  "days": 7
+}
+```
+
+Supply one to four public URLs. Search terms are matched locally against the feed titles and permitted excerpts. Adding `web` or other sources also sends the query to the selected engines. No article URL, pagination link, embedded URL or cross-origin redirect is followed by the feed reader.
+
+Use `timeline[].url` for the linked item and `timeline[].feed_sources[].source_url` when citing feed evidence. Publication and update dates belong to the feed entry. An RSS 1.0 bookmark may be newer than its target. `feed_summary` and `feed_metadata` do not establish the linked article's content. `verify_claim` excludes these from exact mentions. Inspect `comparison.feed.feeds` for retrieval details and `comparison.feed.omitted_by_limit` for matches beyond the ten-item sample. See [feed sources, limits and measurements](public-feeds.md).
 
 ## X post lookup
 
