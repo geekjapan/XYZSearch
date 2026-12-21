@@ -31,7 +31,7 @@
 
 [Search で指定できる既定値](v2.md) は、入力に明記されていても互換転送できる。`scrapeOptions` が空の場合や `formats` が空配列の場合も、従来形式の要求を移すのは `live` 段階に限る。既存の入口の判定と XYZSearch の入力処理は組み合わせて確認する。古い XYZSearch はこれらを拒否したり、形式を省略した検索で本文を取得したりするため、ゲートウェイだけを先に更新しない。
 
-ゲートウェイは `backend`、`route`、`status`、`ms`、`reason` を記録する。`reason` が `unknown_field` なら未対応の引数、`unsupported_value` なら未対応の値、`not_ready` なら準備未完了を示す。実際のキー名、検索語、URL、認証情報は含めない。[判定の定数](../deploy/cutover/proxy.go)で集計する。新系の取得処理では `rustxng::scrape` に分類と、判明した場合は相手先の HTTP ステータスを記録する。旧版のアクセス記録から過去の失敗理由は復元できない。
+ゲートウェイは `backend`、`route`、`status`、`ms`、`reason` を記録する。`reason` が `unknown_field` なら未対応の引数、`unsupported_value` なら未対応の値、`not_ready` なら準備未完了を示す。実際のキー名、検索語、URL、認証情報は含めない。[手元での転送判定](retirement.md#検索の転送原因を手元で調べる)には架空の入力を使う。[判定の定数](../deploy/cutover/proxy.go)で集計する。新系の取得処理では `rustxng::scrape` に分類と、判明した場合は相手先の HTTP ステータスを記録する。旧版のアクセス記録から過去の失敗理由は復元できない。
 
 通常の互換転送では、POST の前に1秒以内の匿名 GET で Azure の `/readyz` と自前索引を確認する。停止中や索引未準備なら旧系に1回送る。明示した `mode` と専用 Bearer は必ず新系へ送り、到達不能なら 502 を返す。送信後の切断・タイムアウト・拒否では再送しない。Azure の検索モードは別の判断で、`local` は自前限定、既定の `auto` は0件・タイムアウト・検索障害時に外部検索を許可する。検索語を外部に出せない場合は専用認証で `mode=local` を選ぶ。
 
