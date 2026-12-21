@@ -2,9 +2,11 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -124,5 +126,36 @@ func TestOnlyVerifiedLocalSearchCanFailOver(t *testing.T) {
 	check("/v2/search", local, reader, 200, "xyzsearch")
 	if primary.Load() != 3 || standby.Load() != 2 || probes.Load() != 1 || legacyCalls.Load() != 0 {
 		t.Fatalf("primary %d standby %d probes %d legacy %d", primary.Load(), standby.Load(), probes.Load(), legacyCalls.Load())
+	}
+}
+
+// An unresponsive primary must not kill all subsequent standby reads. A
+// connection accepted by the primary with a delayed response is different.
+func TestHealthProbeDistinguishesSilentDialAndSilentResponse(t *testing.T) {
+	old := upstream
+	defer func() { upstream = old }()
+	hanging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer hanging.Close()
+	origin, _ := url.Parse(hanging.URL)
+	if ready, offline := probe(context.Background(), origin, ""); ready || offline {
+		t.Fatal("a connected but slow primary was treated as unreachable")
+	}
+	done := make(chan struct{})
+	defer close(done)
+	transport := old.Clone()
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		<-done
+		return nil, context.DeadlineExceeded
+	}
+	upstream = transport
+	if ready, offline := probe(context.Background(), origin, ""); ready || !offline {
+		t.Fatal("an unresponsive dial ended standby search")
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ready, offline := probe(canceled, origin, ""); ready || offline {
+		t.Fatal("client cancellation became a failover")
 	}
 }
