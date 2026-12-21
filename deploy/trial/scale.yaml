@@ -10,6 +10,8 @@ services:
       - /bin-trial/xyzsearch
       - --work
       - /out/measure
+      - --report-sha256
+      - ${XYZ_REPORT_SHA256:?trusted digest of report.json}
       - trial
       - --previous
       - /baseline

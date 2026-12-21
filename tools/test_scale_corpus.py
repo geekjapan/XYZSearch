@@ -27,13 +27,15 @@ class ScaleTests(unittest.TestCase):
         self.source = self.root / 'source'
         self.source.mkdir()
         self.index = self.root / 'inventory.json'
-        self.current = self.root / 'existing.jsonl'
+        self.current = self.root / 'previous'
         self.next = self.root / 'candidate'
         first = page('one')
-        self.current.write_text(json.dumps(first) + '\n')
+        self.current.mkdir()
+        self.bundle([first], self.current, notice='previous.LICENSE')
         self.index.write_text(json.dumps({first['url']: {'lang': 'en', 'hash': fingerprint(first)}}))
 
-    def bundle(self, rows):
+    def bundle(self, rows, folder=None, notice=None):
+        folder = folder or self.source
         records = [
             {
                 'source': 'api',
@@ -50,15 +52,20 @@ class ScaleTests(unittest.TestCase):
             }
             for r in rows
         ]
+        if notice:
+            for row in records:
+                row['notice'] = notice
+        if notice and '/' not in notice:
+            (folder / notice).write_text('required terms')
         report = {}
         for name, data in [('pages', rows), ('manifest', records)]:
-            path = self.source / (name + '.jsonl')
+            path = folder / (name + '.jsonl')
             path.write_text(''.join(json.dumps(x) + '\n' for x in data))
             report[name + '_sha256'] = sha256(path.read_bytes()).hexdigest()
-        (self.source / 'report.json').write_text(json.dumps(report))
+        (folder / 'report.json').write_text(json.dumps(report))
 
     def build(self, target):
-        return prepare(self.index, [self.current], [self.source], self.next, target)
+        return prepare(self.index, self.current, [self.source], self.next, target)
 
     def test_quota_excludes_duplicates_and_rejects_a_shortage(self):
         self.bundle([page('one'), page('copy', page('one')['body'].upper()), page('two')])
@@ -86,7 +93,7 @@ class ScaleTests(unittest.TestCase):
             )
         )
         second = self.root / 'second'
-        report = prepare(self.index, [current], [self.source], second, 4)
+        report = prepare(self.index, self.next, [self.source], second, 4)
         self.assertEqual(report['added'], 2)
         self.assertTrue((second / 'pages.jsonl').read_bytes().startswith(current.read_bytes()))
 
@@ -100,6 +107,11 @@ class ScaleTests(unittest.TestCase):
         for bad in (
             dict(summary, languages={'ja': 3}),
             dict(summary, hosts={}),
+            dict(summary, inputs=[]),
+            dict(summary, eligible=0),
+            dict(summary, duplicate_url=9999),
+            dict(summary, duplicate_body=-1),
+            dict(summary, excluded=-1),
             dict(summary, added=1),
             dict(summary, removed=[page('one')['url']]),
         ):
@@ -110,6 +122,43 @@ class ScaleTests(unittest.TestCase):
         (self.next / 'manifest.jsonl').write_text('{}')
         with self.assertRaisesRegex(ValueError, 'manifest'):
             validate_selection(self.next, summary, inventory)
+
+    def test_cumulative_credits_and_transferred_notices_are_bound_to_the_report(self):
+        from scale_corpus import sha, validate_selection
+        from scale_credits import check_credits, copy_credits
+
+        self.bundle([page('two')], notice='guide.LICENSE')
+        report = self.build(2)
+        self.assertEqual(len((self.next / 'manifest.jsonl').read_text().splitlines()), 2)
+        receipt = sha(self.next / 'report.json')
+        bundle = self.root / 'credits'
+        copy_credits(self.next, bundle, receipt)
+        check_credits(bundle, receipt)
+        for filename in ('guide.LICENSE', 'previous.LICENSE'):
+            self.assertEqual((bundle / 'rights' / filename).read_text(), 'required terms')
+        self.assertFalse((bundle / 'pages.jsonl').exists())
+        with self.assertRaises(ValueError):
+            check_credits(bundle, 'a' * 64)
+        (self.next / 'rights' / 'previous.LICENSE').unlink()
+        with self.assertRaises((OSError, ValueError)):
+            validate_selection(self.next, report, json.loads(self.index.read_text()))
+        (bundle / 'rights' / 'guide.LICENSE').write_text('changed')
+        with self.assertRaises(ValueError):
+            check_credits(bundle, receipt)
+
+    def test_notices_cannot_escape_the_selected_public_inputs(self):
+        outside = self.root / 'unapproved.LICENSE'
+        outside.write_text('unapproved')
+        self.bundle([page('two')], notice='../unapproved.LICENSE')
+        with self.assertRaises(ValueError):
+            self.build(2)
+        self.bundle([page('two')], notice='guide.LICENSE')
+        source = self.source / 'guide.LICENSE'
+        source.unlink()
+        source.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            self.build(2)
+        self.assertFalse(self.next.exists())
 
     def test_corrupt_inputs_and_wrong_generation_fail_before_creating_files(self):
         self.bundle([page('two')])

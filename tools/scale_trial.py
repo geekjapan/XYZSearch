@@ -23,7 +23,8 @@ from compare_firecrawl import origin
 from eval_extended import digest
 from evaluate_search import probe
 from index_update import command, reconcile, scope_ids
-from scale_corpus import sha, validate_selection
+from scale_corpus import validate_selection
+from scale_credits import check_credits, copy_credits, sha
 
 
 def load(path):
@@ -52,7 +53,7 @@ def summarize(times):
     return {
         'n': n,
         'p50_ms': round(values[math.ceil(0.50 * n) - 1], 3),
-        'p95_ms': round(values[math.ceil(0.95 * n) - 1], 3),
+        'p95_ms': values[math.ceil(0.95 * n) - 1],
         'max_ms': round(values[-1], 3),
     }
 
@@ -218,7 +219,10 @@ def during_revisit(binary, pages, work, server, token, ranks):
 
             result = latency(server, token, ranks, n, done=completed)
             after = load(progress)
-            result['pages_during_search'] = check_progress(before, after)
+            # The first completed batch may already have started when the
+            # window opened. Only later ones ran entirely within the window.
+            result['completed_pages'] = check_progress(before, after)
+            result['overlap_lower_bound'] = result['completed_pages'] - 18
             sample[f'c{n}'] = result
         (control / 'stop').touch(exist_ok=False)
         require(child.wait(timeout=12) == 0, 'concurrent crawl failed')
@@ -229,7 +233,8 @@ def during_revisit(binary, pages, work, server, token, ranks):
         finish(child)
 
 
-def sync(binary, indexer, bundle, target, expected, stamp):
+def sync(binary, indexer, bundle, target, expected, stamp, report_sha256):
+    selection = check_credits(bundle.parent / 'credits', report_sha256)
     start = monotonic()
     standby.execute(['init', '--target', str(target)])
     status = standby.execute(
@@ -247,13 +252,20 @@ def sync(binary, indexer, bundle, target, expected, stamp):
     )
     require(status['active'] == stamp and status['readers'] == 1, 'invalid standby')
     ms = elapsed(start)
-    reference = load(target / 'store' / 'generations' / stamp / 'quality.json')
+    generation = target / 'store' / 'generations' / stamp
+    actual = command(indexer, generation / 'index', 'inventory')
+    require(
+        digest(actual) == selection['snapshot'] and len(actual) == selection['selected'],
+        'standby content and attributions differ',
+    )
+    reference = load(generation / 'quality.json')
     token = (target / 'reader.token').read_text()
     with serving(binary, target / 'reader.toml', stamp) as (server, child, ready):
         checked = check90(server, token, reference, same=True)
         rss = memory_kib(Path(f'/proc/{child.pid}/status'))
     return {
         'generation': stamp,
+        'report_sha256': report_sha256,
         'sync_ms': ms,
         'startup_ms': ready,
         'rss_kib': rss,
@@ -300,18 +312,22 @@ def evidence_files(path):
     return {name: sha(path / name) for name in ('gate90.json', 'extended618.json', 'inventory.json')}
 
 
-def complete(work):
+def complete(work, report_sha256):
     # An update can pass quality but fail under load, during rollback or on
     # the replica. Only make this candidate available after the whole trial.
     pending = work / 'pending'
-    dump(pending / 'completed.json', evidence_files(pending))
+    dump(pending / 'completed.json', {'files': evidence_files(pending), 'report_sha256': report_sha256})
     pending.rename(work / 'candidate')
 
 
-def require_completion(previous):
+def require_completion(previous, report_sha256):
     receipt = previous / 'completed.json'
     require(receipt.is_file() and not receipt.is_symlink(), 'incomplete previous trial')
-    require(load(receipt) == evidence_files(previous), 'previous trial results changed')
+    proof = load(receipt)
+    require(
+        proof['files'] == evidence_files(previous) and proof['report_sha256'] == report_sha256,
+        'previous trial results changed',
+    )
 
 
 def restore_previous(indexer, previous, path, selection):
@@ -330,7 +346,7 @@ def restore_previous(indexer, previous, path, selection):
     inventory = command(indexer, local / 'index', 'inventory')
     check_selection(len(inventory), selection['selected'], selection['removed'])
     if len(inventory) >= 30_000:
-        require_completion(previous)
+        require_completion(previous, selection['prior_report'])
         require(load(previous / 'inventory.json') == inventory, 'prior trial has a different index')
     require(
         digest(inventory) == selection['previous'] == snapshot['snapshot'],
@@ -388,7 +404,8 @@ def expand(indexer, local, path, pages, selection, inventory):
     )
     actual = command(indexer, candidate / 'index', 'inventory')
     require(
-        inventory.keys() - actual.keys() == set(selection['removed'])
+        digest(actual) == selection['snapshot']
+        and inventory.keys() - actual.keys() == set(selection['removed'])
         and all(actual[k] == v for k, v in inventory.items() if k in actual),
         'previous material changed',
     )
@@ -396,11 +413,12 @@ def expand(indexer, local, path, pages, selection, inventory):
     return candidate, summary
 
 
-def cycle(binary, indexer, revisit, previous, selection_dir, work):
-    selection = load(selection_dir / 'report.json')
+def cycle(binary, indexer, revisit, previous, selection_dir, work, report_sha256):
+    selection = check_credits(selection_dir, report_sha256)
     pages = selection_dir / 'pages.jsonl'
     local, old, reference = restore_previous(indexer, previous, work, selection)
     validate_selection(selection_dir, selection, old)
+    copy_credits(selection_dir, work / 'credits', report_sha256)
     target = selection['selected']
     store = work / 'store'
     spec = ['--store', str(store), '--indexer', indexer, '--binary', str(binary)]
@@ -416,6 +434,7 @@ def cycle(binary, indexer, revisit, previous, selection_dir, work):
         'indexer_sha256': sha(Path(indexer)),
         'revisit_sha256': sha(revisit),
         'input_sha256': selection['pages_sha256'],
+        'report_sha256': report_sha256,
         'free_before': shutil.disk_usage(work).free,
     }
     token = 'xyz_' + secrets.token_hex(32)
@@ -491,7 +510,9 @@ def cycle(binary, indexer, revisit, previous, selection_dir, work):
         )
         require(exported['generation'] == active, 'exported a different generation')
         results.update(export_ms=elapsed(start), export=exported)
-    results['standby'] = sync(binary, indexer, bundle, work / 'replica', exported['grants_sha256'], active)
+    results['standby'] = sync(
+        binary, indexer, bundle, work / 'replica', exported['grants_sha256'], active, report_sha256
+    )
     results['free_after'] = shutil.disk_usage(work).free
     return results
 
@@ -512,6 +533,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True, help='new scratch directory')
+    parser.add_argument('--report-sha256', required=True, help='trusted digest from the selection builder')
     actions = parser.add_subparsers(dest='action', required=True)
     run = actions.add_parser('trial')
     run.add_argument('--previous', type=Path, required=True)
@@ -525,13 +547,25 @@ def main():
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
     indexer = str(binary.with_name('rustxng-index'))
-    inputs = [args.selection, args.previous] if args.action == 'trial' else [args.bundle]
+    inputs = (
+        [args.selection, args.previous]
+        if args.action == 'trial'
+        else [args.bundle, args.bundle.resolve(strict=True).parent / 'credits']
+    )
     work = scratch(args.work, inputs)
     tempfile.tempdir = str(work)
     start = monotonic()
     if args.action == 'trial':
         selection, previous = args.selection.resolve(strict=True), args.previous.resolve(strict=True)
-        report = cycle(binary, indexer, args.revisit.resolve(strict=True), previous, selection, work)
+        report = cycle(
+            binary,
+            indexer,
+            args.revisit.resolve(strict=True),
+            previous,
+            selection,
+            work,
+            args.report_sha256,
+        )
     else:
         report = sync(
             binary,
@@ -540,6 +574,7 @@ def main():
             work / 'replica',
             args.expect,
             args.generation,
+            args.report_sha256,
         )
     report.update(
         elapsed_ms=elapsed(start),
@@ -548,7 +583,7 @@ def main():
     )
     dump(work / 'result.json', report)
     if args.action == 'trial':
-        complete(work)
+        complete(work, args.report_sha256)
     print(json.dumps(report, ensure_ascii=False))
 
 

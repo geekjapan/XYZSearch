@@ -96,7 +96,7 @@ if [[ "${LOAD_TEST:-0}" == 1 ]]; then
   cargo test --locked --test integration local_search_100k -- --ignored --nocapture
 fi
 validate_compose() {
-  XYZ_IMAGE=local-test XYZ_UID=1000 XYZ_GID=1000 XYZ_CODE="$PWD" XYZ_BIN_DIR=/tmp/bin \
+  XYZ_IMAGE=local-test XYZ_REPORT_SHA256=check XYZ_UID=1000 XYZ_GID=1000 XYZ_CODE="$PWD" XYZ_BIN_DIR=/tmp/bin \
     XYZ_PREVIOUS=/tmp/prior XYZ_SELECTION=/tmp/selection XYZ_OUTPUT=/tmp/output \
     "$@" -f deploy/trial/scale.yaml config -q
   "$@" --profile extraction --profile ai config -q

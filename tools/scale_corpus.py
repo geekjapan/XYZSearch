@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,11 +11,9 @@ from urllib.parse import urlsplit
 
 from eval_extended import digest, normalized, public_url
 from index_update import fingerprint
+from scale_credits import Credits, check_credits, sha
 
-
-def sha(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+DEMOS = {'https://quotes.toscrape.com/', 'https://books.toscrape.com/'}
 
 
 def records(path):
@@ -25,14 +24,16 @@ def records(path):
             yield json.loads(line)
 
 
-def approved(folder, *, pages='pages'):
+def approved(folder):
     """The caller selects an archive builder's output, never anonymous URL lists."""
     report = json.loads((folder / 'report.json').read_text())
-    for name in (pages, 'manifest'):
+    if 'notices_sha256' in report and 'selected' in report:
+        check_credits(folder, sha(folder / 'report.json'))
+    for name in ('pages', 'manifest'):
         if sha(folder / (name + '.jsonl')) != report[name + '_sha256']:
             raise ValueError(f'invalid {name} checksum')
     for row, entry in zip(
-        records(folder / (pages + '.jsonl')), records(folder / 'manifest.jsonl'), strict=True
+        records(folder / 'pages.jsonl'), records(folder / 'manifest.jsonl'), strict=True
     ):
         if (
             any(
@@ -59,11 +60,22 @@ def identity(page):
 
 
 def validate_selection(folder, report, previous):
-    """Check the entire transfer, including the credits for every new page.
+    """Check the entire transfer, including credits for new and retained pages.
 
     The source build and its hashes must already be trusted by the caller.
     Verification here catches corruption or mixing files from different runs.
     """
+    fields = ('eligible', 'added', 'selected', 'excluded', 'duplicate_url', 'duplicate_body', 'scanned')
+    if (
+        any(type(report[k]) is not int or report[k] < 0 for k in fields)
+        or report['eligible'] < report['added']
+        or not report['inputs']
+        or not all(re.fullmatch('[0-9a-f]{64}', h) for h in [report['prior_report'], *report['inputs']])
+        or report['scanned']
+        != sum(report[k] for k in ('duplicate_url', 'duplicate_body', 'excluded', 'eligible'))
+        - len(report['removed'])
+    ):
+        raise ValueError('invalid selection counts or sources')
     if digest(previous) != report['previous'] or set(report['removed']) - previous.keys():
         raise ValueError('wrong baseline')
     for name in ('pages', 'additions', 'manifest'):
@@ -71,11 +83,13 @@ def validate_selection(folder, report, previous):
         if path.is_symlink() or sha(path) != report[name + '_sha256']:
             raise ValueError(f'invalid {name} checksum')
 
-    urls, bodies = set(), set()
+    if report != json.loads((folder / 'report.json').read_text()):
+        raise ValueError('report mismatch')
+    urls, bodies, actual = set(), set(), {}
     languages, hosts = Counter(), Counter()
-    additions = iter(approved(folder, pages='additions'))
+    additions = records(folder / 'additions.jsonl')
     new = 0
-    for page in records(folder / 'pages.jsonl'):
+    for page, _ in approved(folder):
         url, body = page['url'], identity(page)
         if url in urls or body in bodies:
             raise ValueError('duplicate selection')
@@ -83,15 +97,17 @@ def validate_selection(folder, report, previous):
         bodies.add(body)
         languages[page['lang']] += 1
         hosts[urlsplit(url).hostname] += 1
+        actual[url] = {'lang': page['lang'], 'hash': fingerprint(page)}
         if url in previous:
-            if previous[url] != {'lang': page['lang'], 'hash': fingerprint(page)}:
+            if previous[url] != actual[url]:
                 raise ValueError('prior document changed')
         else:
-            if next(additions, (None,))[0] != page:
+            if next(additions, None) != page:
                 raise ValueError('missing credited addition')
             new += 1
     if (
         next(additions, None) is not None
+        or digest(actual) != report['snapshot']
         or new != report['added']
         or previous.keys() - urls != set(report['removed'])
         or len(urls) != report['selected']
@@ -114,41 +130,47 @@ def prepare(index, prior, folders, output, target):
     languages, origins, removed, candidates = Counter(), Counter(), [], []
     with TemporaryDirectory(dir=output.parent) as d:
         path = Path(d)
+        credits = Credits(path)
+        selected = {}
         with (
             (path / 'pages.jsonl').open('w', encoding='utf-8') as pages,
             (path / 'additions.jsonl').open('w', encoding='utf-8') as additions,
             (path / 'manifest.jsonl').open('w', encoding='utf-8') as sources,
         ):
 
-            def retain(row):
+            def retain(row, entry, source):
+                entry = credits.collect(source, entry)
+                sources.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + '\n')
+                selected[row['url']] = {'lang': row['lang'], 'hash': fingerprint(row)}
                 languages[row['lang']] += 1
                 origins[urlsplit(row['url']).hostname] += 1
                 line = json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n'
                 pages.write(line)
                 return line
 
-            for stream in prior:
-                for row in records(stream):
-                    url, key = row['url'], identity(row)
-                    if url in previous or inventory.get(url) != {
-                        'lang': row['lang'],
-                        'hash': fingerprint(row),
-                    }:
-                        raise ValueError('document does not match prior inventory')
-                    previous.add(url)
-                    if urlsplit(url).hostname in ('quotes.toscrape.com', 'books.toscrape.com'):
-                        removed.append(url)
-                        counts['excluded'] += 1
-                        continue
-                    if key in bodies:
-                        raise ValueError('prior inventory contains duplicate content')
-                    urls.add(url)
-                    bodies.add(key)
-                    retain(row)
-            if previous != inventory.keys():
+            removed = sorted(inventory.keys() & DEMOS)
+            counts['excluded'] = len(removed)
+            for row, entry in approved(prior):
+                url, key = row['url'], identity(row)
+                if url in previous or inventory.get(url) != {
+                    'lang': row['lang'],
+                    'hash': fingerprint(row),
+                }:
+                    raise ValueError('document does not match prior inventory')
+                previous.add(url)
+                if url in DEMOS:
+                    continue
+                if key in bodies:
+                    raise ValueError('prior inventory contains duplicate content')
+                urls.add(url)
+                bodies.add(key)
+                retain(row, entry, prior)
+            if previous - DEMOS != inventory.keys() - DEMOS:
                 raise ValueError('incomplete prior inventory')
+            scanned = 0
             for folder in folders:
                 for row, entry in approved(folder):
+                    scanned += 1
                     url, key = row['url'], identity(row)
                     if url in urls:
                         counts['duplicate_url'] += 1
@@ -159,20 +181,23 @@ def prepare(index, prior, folders, output, target):
                     else:
                         urls.add(url)
                         bodies.add(key)
-                        candidates.append((hashlib.sha256(url.encode()).digest(), row, entry))
+                        candidates.append((hashlib.sha256(url.encode()).digest(), row, entry, folder))
             needed = target - sum(languages.values())
             if len(candidates) < needed:
                 raise ValueError(f'only {len(candidates)} eligible additions, need {needed}')
             # Select before querying the engine. Relevance labels never enter the sample.
             candidates.sort(key=lambda c: c[0])
-            for _, row, entry in candidates[:needed]:
-                additions.write(retain(row))
-                sources.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + '\n')
+            for _, row, entry, folder in candidates[:needed]:
+                additions.write(retain(row, entry, folder))
                 counts['added'] += 1
 
         summary = dict(
             counts,
             previous=digest(inventory),
+            snapshot=digest(selected),
+            prior_report=sha(prior / 'report.json'),
+            notices_sha256=credits.hashes,
+            scanned=scanned,
             selected=sum(languages.values()),
             eligible=len(candidates),
             languages=languages,
@@ -185,6 +210,7 @@ def prepare(index, prior, folders, output, target):
             },
         )
         (path / 'report.json').write_text(json.dumps(summary, indent=2, sort_keys=True) + '\n')
+        validate_selection(path, summary, inventory)
         path.rename(output)
     return summary
 
@@ -192,13 +218,15 @@ def prepare(index, prior, folders, output, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inventory', type=Path, required=True)
-    parser.add_argument('--prior', action='append', type=Path, required=True)
+    parser.add_argument(
+        '--prior', type=Path, required=True, help='credited baseline or previous selection'
+    )
     parser.add_argument('--approved', action='append', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--target', type=int, choices=[30_000, 50_000, 100_000], required=True)
     args = parser.parse_args()
     summary = prepare(args.inventory, args.prior, args.approved, args.out, args.target)
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    print(json.dumps({'documents': summary['selected'], 'report_sha256': sha(args.out / 'report.json')}))
 
 
 if __name__ == '__main__':
