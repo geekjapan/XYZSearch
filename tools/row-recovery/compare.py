@@ -48,13 +48,15 @@ def run_python(extract, adaptive, samples):
             return rows[0]["values"]["price"] if len(rows) == 1 else None
 
         expected = run()
-        timings = []
+        timings, cpu = [], []
         for _ in range(samples):
+            cpu_start = time.process_time_ns()
             start = time.perf_counter_ns()
             value = run()
             timings.append(time.perf_counter_ns() - start)
+            cpu.append(time.process_time_ns() - cpu_start)
             assert value == expected
-        yield {"value":expected, "ns":timings}
+        yield {"value":expected, "ns":timings, "cpu":cpu}
 
 
 def run_upstream(binary, samples):
@@ -70,7 +72,7 @@ def p95(timings):
 
 def summary(name, records):
     recovered = held = errors = 0
-    times = []
+    times, cpu = [], []
     for (case, _, target), record in zip(CASES, records, strict=True):
         found = record["value"]
         state = "held" if found is None else "correct" if found == target else "wrong"
@@ -78,12 +80,15 @@ def summary(name, records):
         held += found is None
         errors += state == "wrong"
         times.extend(record["ns"])
+        cpu.extend(record.get("cpu", []))
         print(f"{name:10} {case:15} {state:7} p95_us={p95(record['ns']):.1f}")
         if name == "plain":
             assert state != "wrong", case
         if name == "adaptive":
             assert found == target, case
-    print(f"{name:10} recovered={recovered}/4 held={held}/{len(CASES)} wrong={errors} p95_us={p95(times):.1f}")
+    process = f" cpu_p95_us={p95(cpu):.1f}" if cpu else ""
+    print(f"{name:10} recovered={recovered}/4 held={held}/{len(CASES)} "
+          f"wrong={errors} p95_us={p95(times):.1f}{process}")
 
 
 if __name__ == "__main__":
