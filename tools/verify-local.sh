@@ -55,7 +55,11 @@ fi
 python3 tools/test_themes.py "$binary"
 python3 tools/test_browser_policy.py
 python3 tools/test_access.py "$binary"
-python3 tools/test_v2.py "$binary"
+if [[ -n "${FIRECRAWL_SDK_PYTHON:-}" ]]; then
+  "$FIRECRAWL_SDK_PYTHON" tools/test_v2.py "$binary" --firecrawl-sdk
+else
+  python3 tools/test_v2.py "$binary"
+fi
 python3 tools/test_compare_firecrawl.py
 python3 -m unittest discover -s tools -p test_measure_latency.py
 python3 tools/test_retirement.py

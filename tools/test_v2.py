@@ -52,6 +52,16 @@ def check_search_deadline(query):
         conn.close()
 
 
+def check_sdk_search():
+    from firecrawl import Firecrawl
+
+    # The SDK serializes source names as objects. Use the disposable local index.
+    client = Firecrawl(api_key="reader", api_url=base, max_retries=1)
+    result = client.search("checkpoint", limit=2, sources=["web"])
+    assert result.web and result.web[0].url.endswith("/wiki/Recovery")
+    print("Firecrawl SDK search OK")
+
+
 def reader_searches():
     req = Request(base + "/api/v1/admin/stats", headers={"Authorization": "Bearer admin"})
     with urlopen(req, timeout=5) as resp:
@@ -79,9 +89,12 @@ def check():
     request("scrape", {"url": "https://example.org/"}, marked=True, status=508)
     query = dict(query="checkpoint", mode="local", limit=2, sources=["web"])
     request("search", query, token="invalid", status=401)
+    if "--firecrawl-sdk" in sys.argv[2:]:
+        check_sdk_search()
     check_search_permissions(query)
+    before = reader_searches()
     result = request("search", query, token="reader")
-    assert reader_searches() > 0
+    assert reader_searches() == before + 1
     assert result["data"]["web"][0]["url"].endswith("/wiki/Recovery") and result["creditsUsed"] == 0
     check_search_deadline(query)
     timed = request("search", dict(query, timeout=15000), token="reader")
