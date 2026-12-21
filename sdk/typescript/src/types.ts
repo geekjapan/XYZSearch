@@ -84,6 +84,7 @@ export type ScrapeStatus = "ok" | "error" | "not_modified";
 /** Answer of `GET /scrape` (also one entry of a batch scrape). */
 export interface ScrapeResult {
   url: string;
+  visibility?: "html_only" | "computed_styles";
   status: ScrapeStatus;
   elapsed_ms?: number;
   truncated?: boolean;
@@ -130,6 +131,7 @@ export interface ScrapeBatchReport {
 /** One page visited by `/crawl` (url is the post-redirect URL). */
 export interface CrawledPage {
   url: string;
+  visibility?: "html_only" | "computed_styles";
   depth: number;
   status: "ok" | "error";
   truncated?: boolean;
