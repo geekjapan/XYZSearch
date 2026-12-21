@@ -180,6 +180,18 @@ python3 tools/exercise_retirement.py --edge "$TRIAL/edge" --binary "$TRIAL/xyzse
 
 管理者はクライアントごとに、通常の処理と最長周期の定期処理の両方を照合する。特に旧形式の認証を使うジョブやセッションは、[移行表](sdk-trial.md)で発行元と照会先を確認する。結果の消失、期限切れ、待機件数0のいずれからも受領を推測しない。確認できていない場合は `clients_verified`、`authority_verified`、`results_collected` や関連件数に `null` を残す。
 
+### 旧系の期限と結果回収を分けて確認する
+
+**期限の観測だけを目的に、実ジョブの状態 API をポーリングしない。** Firecrawl v2.11.162 は [Crawl と Batch で同じ状態照会処理を使う](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L301-L335)。[状態照会](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/controllers/v2/crawl-status.ts#L199-L210)で呼ばれる [`getCrawl`](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/lib/crawl-redis.ts#L112-L145) は、保存済みの情報があると Redis の期限をその時点から24時間に設定し直す。応答の `expiresAt` は Redis の残り時間から求める。
+
+- PostgreSQL で NuQ を使う構成では、ジョブグループの `expires_at` と、Redis の保存期限を別に集計する。Redis の期限が残っていても、[グループ](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/services/worker/nuq.ts#L1631-L1652)がなければ状態照会は404になる。片方の時刻から結果を取得できる期間を保証しない。
+- 監視時は権限のある環境内で、DB は読み取り専用、Redis は対象を絞った走査と [`PTTL`](https://redis.io/docs/latest/commands/pttl/) で残り時間だけを調べる。重複を除き、外に出すのは UTC の時間帯別件数だけにする。本文やキー名を出力しない。走査中の消失、無期限、未完了の走査を0件扱いにしない。
+- 回収時は各所有者が期限前に発行元へ接続する。[応答の `status`、`next`、`data`](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/controllers/v2/crawl-status.ts#L388-L399) を確認する。`completed` でも[次ページがあれば](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/controllers/v2/crawl-status.ts#L324-L331)元の入口と同じオリジンの正しい照会先を使い、最終ページまで成功分と失敗分を照合する。必要な結果を受領したことを確認できてから `results_collected` を記入する。
+
+2026年12月21日、外部通信を遮断した Redis 7.0.15 で同版の `getCrawl` と `getCrawlExpiry` を確認した。90秒で失効する試験用の1件は、残り時間の集計前に89,985 ms、集計後に89,748 ms、`getCrawl` の後に86,399,996 ms となった。別の64件は2回の走査で、本文の取得や期限変更をせず集計できた。稼働中のジョブには状態照会を送っていない。
+
+Browser と Interact も個別に確認する。ページ描画用のサービスが稼働していても、[セッションの新規作成](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/controllers/v2/browser.ts#L226-L232)には別のサービスが必要になる。[一覧](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/controllers/v2/browser.ts#L653-L665)は認証されたチームの範囲に限られ、[セッション記録](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/lib/browser-sessions.ts#L115-L132)には [API の DB 接続](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/db/connection.ts#L68-L79)が必要。`live_sessions` は発行元で確認する。新規作成が無効、一覧を取得できない、ジョブキューが空といった情報だけなら `null` のままにする。
+
 ### 10万件までの経路の再試験
 
 12月21日、リリース候補 `dea0120` を使い、19,324件、3万件、5万件、10万件の独立した索引コピーで、上記の隔離試験を公開ページの追加取得なしで再実行した。各回でゲートウェイと検索サーバーを起動し直した。旧系の代役への送信は、遮断前の経路確認と切り戻しの2回に限った。実際の運用ログには加えていない。
