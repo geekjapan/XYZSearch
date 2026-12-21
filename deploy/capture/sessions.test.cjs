@@ -50,6 +50,10 @@ test('capture sessions', async t => {
       await context.route('**/*', (route, request) => {
         guarded.push(request.url());
         if (request.url().startsWith('https://ads.fixture.invalid/')) return route.abort();
+        if (request.url().endsWith('/restricted')) {
+          return route.fulfill({ status: 200, contentType: 'text/html', body: fixture,
+                                 headers: { 'X-Robots-Tag': 'nosnippet' } });
+        }
         if (request.url().endsWith('/redirect')) return route.fulfill({ status: 302, headers: { location: '/ready' } });
         if (request.url().endsWith('/error')) return route.fulfill({ status: 503, contentType: 'text/html', body: fixture });
         if (request.url().endsWith('/no-content')) return route.fulfill({ status: 204 });
@@ -87,6 +91,13 @@ test('capture sessions', async t => {
     const moved = await scrape('navigate', { renderOnly: false });
     assert.equal(moved.url, 'https://fixture.invalid/other');
     assert.equal(moved.http, undefined);
+  });
+
+  await t.test('the navigation robots headers survive a rendering or an action', async () => {
+    for (const renderOnly of [true, false]) {
+      const page = await scrape('restricted', { renderOnly, actions: [] });
+      assert.deepEqual(page.xRobotsTag, ['nosnippet']);
+    }
   });
 
   const token = '0123456789abcdef'.repeat(2);

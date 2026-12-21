@@ -32,6 +32,14 @@ fn app(overrides: &[(String, std::net::SocketAddr)]) -> Router {
 }
 
 fn indexed_app(overrides: &[(String, std::net::SocketAddr)], index: &str) -> Router {
+    configured_app(overrides, index, vec![])
+}
+
+fn configured_app(
+    overrides: &[(String, std::net::SocketAddr)],
+    index: &str,
+    renderer: Vec<String>,
+) -> Router {
     let mut settings = Settings::defaults();
     settings.engines.clear();
     settings.search.wikipedia_index_path.clear();
@@ -40,6 +48,11 @@ fn indexed_app(overrides: &[(String, std::net::SocketAddr)], index: &str) -> Rou
     settings.server.secret_key = "test".into();
     let mut searcher = Searcher::new(settings).unwrap();
     searcher.page_reader = PageReader::new(&searcher.settings.outgoing, overrides).unwrap();
+    if !renderer.is_empty() {
+        searcher.page_reader = searcher
+            .page_reader
+            .with_renderer(renderer, rustxng::settings::PageRendererFallback::None);
+    }
     router(AppState::new(searcher))
 }
 
@@ -537,5 +550,84 @@ async fn a_changed_robots_file_blocks_cached_pages_and_redirects() {
                 .contains("robots.txt")
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+}
+
+fn mock_renderer() -> Vec<String> {
+    vec![
+        "python3".into(),
+        "-c".into(),
+        r#"
+import base64, json, sys, urllib.parse
+page = json.loads(input())
+path = urllib.parse.urlparse(page['url']).path
+if path != '/document':
+    target = urllib.parse.urljoin(page['url'], path[1:] + '.js')
+    print(json.dumps(dict(type='fetch', id=1, url=target, method='GET')), flush=True)
+    assert json.loads(input())['status'] == 200
+markup = b'<meta name="robots" content="nofollow"><main>Rendered text</main>'
+print(json.dumps(dict(type='html', body=base64.b64encode(markup).decode(),
+                      xRobotsTag=['unrelated-bot: none', 'nosnippet'])))
+"#
+        .into(),
+    ]
+}
+
+#[tokio::test]
+async fn rendering_cannot_discard_static_meta_or_navigation_response_directives() {
+    let site = Router::new().route(
+        "/document",
+        get(|| async { axum::response::Html("<meta name=robots content=noindex><p>Original</p>") }),
+    );
+    let address = serve(site).await;
+    let app = configured_app(&[("example.com".into(), address)], "", mock_renderer());
+    let url = format!("http://example.com:{}/document", address.port());
+    let (status, result) = get_response(app, "/scrape", &url).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(
+        result["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Rendered text")
+    );
+    assert_eq!(result["robots"], "noindex,nofollow,nosnippet");
+}
+
+#[tokio::test]
+async fn rendering_stops_before_disallowed_resources_redirects_and_excluded_paths() {
+    let hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = hits.clone();
+    let site = Router::new()
+        .route(
+            "/robots.txt",
+            get(|| async { "User-agent: *\nDisallow: /blocked.js" }),
+        )
+        .route(
+            "/jump.js",
+            get(|| async { axum::response::Redirect::temporary("/blocked.js") }),
+        )
+        .fallback(get(move |uri: axum::http::Uri| {
+            let path = uri.path().to_owned();
+            if path.ends_with(".js") {
+                observed.lock().unwrap().push(path);
+            }
+            async { axum::response::Html("<p>Static</p>") }
+        }));
+    let address = serve(site).await;
+    let app = configured_app(&[("example.com".into(), address)], "", mock_renderer());
+    for path in ["allowed", "blocked", "jump", "excluded"] {
+        let url = format!("http://example.com:{}/{path}", address.port());
+        let (status, result) =
+            get_response(app.clone(), "/crawl?exclude_paths=excluded%5C.js", &url).await;
+        assert_eq!(*hits.lock().unwrap(), ["/allowed.js"], "{path}");
+        assert_eq!(
+            status,
+            if path == "allowed" {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            },
+            "{result}"
+        );
     }
 }

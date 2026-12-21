@@ -473,6 +473,7 @@ mod tests {
             "scrape" if body["actions"] == json!([{"type":"wait","milliseconds":50}]) => {
                 return axum::Json(json!({
                     "url":url,"title":"Waited","html":"<main>Ready</main>",
+                    "xRobotsTag":["another-bot: noindex", "nosnippet"],
                     "http":{"status_code":203,"content_type":"text/html; charset=utf-8"}
                 }));
             }
@@ -598,6 +599,7 @@ mod tests {
         .await
         .structured_content
         .unwrap();
+        assert_eq!(waited["robots"], "nosnippet");
         assert_eq!(waited["http"]["status_code"], 203);
         assert_eq!(waited["http"]["content_type"], "text/html; charset=utf-8");
 

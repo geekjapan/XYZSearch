@@ -50,7 +50,7 @@ class Bridge(unittest.TestCase):
             [sys.executable, str(Path(__file__).with_name("render.py"))],
             input=json.dumps({"url": target, "html": html, "max_bytes": 1024, **fields}).encode(),
             env=env, timeout=15)
-        message = json.loads(result)
+        self.message = message = json.loads(result)
         if message["type"] == "error":
             raise ValueError(message["message"])
         return base64.b64decode(message["body"]).decode()
@@ -94,6 +94,14 @@ class Bridge(unittest.TestCase):
             self.assertTrue(params["renderOnly"])
             self.assertIs(params.get("autoSnapshot", False), auto)
             self.assertEqual(params["actions"], [{"type": "wait", "milliseconds": 500}])
+
+    def test_capture_preserves_each_robots_header_for_the_reader(self):
+        self.renderer()
+        tags = ["unrelated: none", "nosnippet"]
+        self.server.snapshot = {"url": "https://example.org/", "html": "<main>Read</main>",
+                                "statusCode": 200, "xRobotsTag": tags}
+        self.render(None, capture=True)
+        self.assertEqual(self.message.get("xRobotsTag"), tags)
 
     def test_capture_rejects_invalid_snapshot_without_firecrawl_retry(self):
         self.renderer()
