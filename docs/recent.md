@@ -60,3 +60,5 @@ Each official API requires explicit selection in `sources`, server credentials, 
 ## Verification
 
 Run `cargo test --locked --lib mcp::recent` for MCP tool discovery, access checks, and loopback HTTP fixtures. Live authenticated and billable requests remain unverified.
+
+To inspect coverage without contacting any provider, open [research-report.html](../tools/research-report.html) locally in a browser and paste the JSON returned by a recent research tool. The viewer accepts the MCP envelope or its structured content. It renders only the period, fixed source names, sampled counts, page limits, timing and status. It discards the input after use. The offline viewer has no network access or browser storage.

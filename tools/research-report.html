@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>情報源ごとの調査範囲 · XYZSearch</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f3f6f8;color:#18303c;font:16px/1.65 system-ui,sans-serif;margin:0}
+main{max-width:70rem;margin:3rem auto;padding:0 1.2rem}
+header{border-top:4px solid #087361;padding-top:.8rem;color:#087361;font-weight:700}
+h1{font-size:clamp(1.5rem,4vw,2.25rem);margin:.5rem 0}
+p{margin:.3rem 0 1rem}
+textarea,button{font:inherit;border-radius:.4rem;padding:.5rem .9rem}
+textarea{width:100%;display:block;resize:vertical;border:1px solid #9ab1bb;margin:.45rem 0}
+button{color:white;background:#075f53;border:0;cursor:pointer}
+section{overflow:auto;background:white;border-radius:.5rem}
+table{width:100%;text-align:left;border-collapse:collapse;font-size:.92rem}
+th,td{padding:1rem .8rem;white-space:pre-line;border-bottom:1px solid #dae4e8;min-width:7rem}
+thead th{background:#e2ecef}
+tr[data-status=error] td:nth-child(2){color:#9c321d}
+tr[data-status=partial] td:nth-child(2){color:#825000}
+#period{font-weight:600;margin:1.5rem 0 .6rem}
+small{color:#476472}
+</style>
+</head>
+<body>
+<main>
+<header>XYZSearch　/　オフライン表示</header>
+<h1>情報源ごとの調査範囲</h1>
+<p>MCP の調査結果から集計だけを表示します。入力内容は送信・保存しません。</p>
+<label>research_sources などの応答（JSON）
+<textarea rows="3" spellcheck="false" autocomplete="off" maxlength="4000000"></textarea></label>
+<button type="button">集計を表示</button>
+<div id="period" role="status"></div>
+<section hidden aria-label="調査結果" tabindex="0">
+<table>
+<thead><tr><th>情報源</th><th>結果</th><th>対象期間</th><th>確認できた日付</th><th>取得件数</th><th>ページ / 上限</th><th>要求数・時間</th></tr></thead>
+<tbody></tbody>
+</table>
+</section>
+<small>日付は UTC。件数は期間内に確認した資料の標本です。投稿総数や未観測日の活動量は分かりません。</small>
+</main>
+<script>
+'use strict';
+const names = {local:'自前索引', web:'Web', news:'ニュース', github:'GitHub',
+               hackernews:'Hacker News', x:'X', reddit:'Reddit', youtube:'YouTube'};
+const statusLabels = {ok:'取得済み', partial:'一部取得', error:'取得不可', empty:'正常・0件'};
+const reasons = {recent_window_only:'直近の期間のみ', authentication_failed:'認証失敗',
+  invalid_user_agent:'利用者情報の設定不備', quota_exceeded:'利用枠不足', rate_limited:'頻度制限',
+  missing_credentials:'認証未設定', approval_required:'承認待ち', timeout:'期限超過',
+  external_disabled:'外部検索無効', access_denied:'権限なし', tool_denied:'ツール利用不可',
+  no_dated_evidence:'日付付き資料なし', provider_unavailable:'サービス利用不可'};
+const input = document.querySelector('textarea'), table = document.querySelector('section');
+const period = document.querySelector('#period'), rows = document.querySelector('tbody');
+const count = n => Number.isSafeInteger(n) && n >= 0 ? String(n) : '—';
+function dates(a, b) {
+  return [a,b].every(x => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x))
+    ? (a === b ? a : a + ' 〜 ' + b) : '—';
+}
+document.querySelector('button').addEventListener('click', () => {
+  rows.replaceChildren();
+  table.hidden = true;
+  try {
+    const data = JSON.parse(input.value);
+    const report = data.result?.structuredContent ?? data.structuredContent ?? data;
+    const requested = dates(report.start, report.end);
+    if (requested === '—') throw new Error();
+    for (const [source, name] of Object.entries(names)) {
+      const r = report.comparison[source];
+      if (!r || typeof r.status !== 'string' || !Object.hasOwn(statusLabels, r.status)) continue;
+      const reason = Object.hasOwn(reasons, r.warning) ? reasons[r.warning] : '詳細は応答を確認';
+      const row = rows.insertRow();
+      row.dataset.status = r.status;
+      for (const value of [name, statusLabels[r.status] + (r.warning ? '\n' + reason : ''),
+          dates(r.effective_start, r.effective_end), dates(r.observed_start, r.observed_end),
+          r.status === 'error' ? '—' : count(r.articles) + '件',
+          count(r.pages) + ' / ' + count(r.page_limit) + (r.has_more ? '\n続きあり' : ''),
+          count(r.requests) + ' 回\n' + count(r.elapsed_ms) + ' ms']) {
+        row.insertCell().textContent = value;
+      }
+    }
+    if (!rows.childElementCount) throw new Error();
+    period.textContent = '指定期間　' + requested;
+    table.hidden = false;
+  } catch {
+    rows.replaceChildren();
+    period.textContent = '調査結果を読み込めません。期間と comparison を含む応答を入力してください。';
+  } finally {
+    input.value = '';
+  }
+});
+</script>
+</body>
+</html>
