@@ -230,10 +230,57 @@ struct Search {
     mode: Option<String>,
     lang: Option<String>,
     country: Option<String>,
-    scrape_options: Option<pages::Options>,
+    #[serde(default, rename = "ignoreInvalidURLs")]
+    _ignore_invalid_urls: pages::SdkDefault<false>,
+    #[serde(default, rename = "asyncScraping")]
+    _async_scraping: pages::SdkDefault<false>,
+    #[serde(default, rename = "highlights")]
+    _highlights: pages::SdkDefault<false>,
+    #[serde(default, deserialize_with = "search_scrape")]
+    scrape_options: SearchScrape,
     include_domains: Option<Vec<String>>,
     exclude_domains: Option<Vec<String>>,
     sources: Option<Vec<String>>,
+}
+
+// Even empty scrapeOptions require a web-only search. Only an explicit
+// Markdown request should invoke scrape_page and its permission check.
+#[derive(Default, PartialEq)]
+enum SearchScrape {
+    #[default]
+    Omitted,
+    NoFormats,
+    Markdown,
+}
+
+fn search_scrape<'de, D: serde::Deserializer<'de>>(input: D) -> Result<SearchScrape, D::Error> {
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+    struct Options {
+        formats: Vec<String>,
+        wait_for: u32,
+        #[serde(rename = "skipTlsVerification")]
+        _skip_tls_verification: pages::SdkDefault<false>,
+        #[serde(rename = "onlyMainContent")]
+        _only_main_content: pages::SdkDefault<true>,
+        // Use the shared SDK defaults and action checks. The search-specific
+        // fields above reject null and distinguish an empty format list.
+        #[serde(flatten)]
+        page: pages::Options,
+    }
+
+    let opts = Options::deserialize(input)?;
+    match (
+        opts.wait_for,
+        opts.page.markdown_only(),
+        opts.formats.as_slice(),
+    ) {
+        (0, true, []) => Ok(SearchScrape::NoFormats),
+        (0, true, [format]) if format == "markdown" => Ok(SearchScrape::Markdown),
+        _ => Err(serde::de::Error::custom(
+            "Search supports Markdown extraction only",
+        )),
+    }
 }
 
 fn search_timeout<'de, D: serde::Deserializer<'de>>(
@@ -267,13 +314,6 @@ async fn search_results(session: Session, input: Search) -> Answer {
             format!("{lang}-{country}")
         }
     };
-    if input
-        .scrape_options
-        .as_ref()
-        .is_some_and(|o| !o.markdown_only())
-    {
-        return Err(invalid("Search supports Markdown extraction only"));
-    }
     let args = json!({
         "query":input.query, "limit":input.limit.unwrap_or(10),
         "mode":input.mode.unwrap_or_default(),
@@ -287,7 +327,7 @@ async fn search_results(session: Session, input: Search) -> Answer {
     if sources.is_empty() || sources.len() > 3 {
         return Err(invalid("Expected one to three sources"));
     }
-    if input.scrape_options.is_some() && (sources.len() != 1 || sources[0] != "web") {
+    if input.scrape_options != SearchScrape::Omitted && sources != ["web"] {
         return Err(invalid("scrapeOptions requires web as the sole source"));
     }
     for source in sources {
@@ -307,7 +347,7 @@ async fn search_results(session: Session, input: Search) -> Answer {
             let mut item = json!({
                 "url":hit["url"],"title":hit["title"],"description":hit["snippet"],"position":hit["rank"]
             });
-            if input.scrape_options.is_some() {
+            if input.scrape_options == SearchScrape::Markdown {
                 let page = session
                     .call("scrape_page", json!({"url":hit["url"],"max_chars":20000}))
                     .await?;

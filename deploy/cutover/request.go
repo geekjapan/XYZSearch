@@ -50,9 +50,10 @@ var (
 		"fastMode": oneOf(false), "mobile": oneOf(false),
 		"storeInCache": boolean, "maxAge": unsigned(0, math.MaxUint64),
 	}
-	markdown = schema{
-		"onlyMainContent": oneOf(true),
-		"formats":         list(1, 1, oneOf("markdown")),
+	searchScrape = schema{
+		"onlyMainContent": oneOf(true), "skipTlsVerification": oneOf(false),
+		"formats": list(0, 1, oneOf("markdown")), "waitFor": unsigned(0, 0),
+		"actions": list(0, 0, nil),
 	}
 	scrape = schema{
 		"url": text, "timeout": unsigned(1, math.MaxUint32), "waitFor": unsigned(0, 5000),
@@ -67,6 +68,7 @@ var (
 	search = schema{
 		"query": text, "limit": unsigned(1, 10), "lang": text, "mode": mode,
 		"country": text, "timeout": unsigned(1, 300000),
+		"ignoreInvalidURLs": oneOf(false), "asyncScraping": oneOf(false), "highlights": oneOf(false),
 		"includeDomains": list(0, math.MaxInt, text), "excludeDomains": list(0, math.MaxInt, text),
 		"sources":       list(1, 3, oneOf("web", "images", "news")),
 		"scrapeOptions": func(v any) bool { _, ok := v.(fields); return ok },
@@ -131,7 +133,7 @@ func (f fields) unsupported(route string) routeReason {
 			if !f.webOnly() {
 				return reasonSourceCombination
 			}
-			return opt.mismatch(markdown, sdk)
+			return opt.mismatch(searchScrape, sdk)
 		}
 		return ""
 	}
