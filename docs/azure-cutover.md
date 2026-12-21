@@ -1,6 +1,8 @@
 # Firecrawl の接続先を維持した Azure への切り替え
 
 既存クライアントは Tailscale 内の `http://firecrawl:3002` を使う。旧機の Tailscale Serve がループバックのゲートウェイに渡し、ゲートウェイが HTTP 要求ごとに転送先を決める。新規の AI エージェントは同じホストの `/agents/agent/mcp` を使う。Azure の公開ポートを追加する必要はない。
+主系の接続障害時も自前限定の検索を続けるには、[旧機の予備索引](standby.md)を設定する。
+
 
 [初回の切り替え](azure-cutover-results.md)と[日英索引の拡充後の実測](azure-bilingual-results.md)に、試験した経路と未移行の機能を記録している。
 
