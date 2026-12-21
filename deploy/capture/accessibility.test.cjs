@@ -202,6 +202,25 @@ test('scoped role references bind to the observed control, owner and document', 
     await request('close', { id });
   });
 
+  await t.test('a changed link destination invalidates the old control', async () => {
+    const { id } = await request('create');
+    const panel = pages.at(-1).locator('#branch');
+    await panel.evaluate(el => { el.innerHTML = '<a href="/safe">Details</a><input type=submit value="Send">'; });
+    const options = { scope: '#branch' };
+    const result = await request('interact', { id, accessibility: options });
+    const [link, send] = result.accessibility.items;
+    assert.equal(link.name, 'Details');
+    await panel.locator('a').evaluate(el => { el.href = '/different'; });
+    const before = requests.length;
+    await request('interact', { id, actions: [reference(link.ref)] }, 422);
+    assert.equal(requests.length, before);
+    const updated = await request('interact', { id, accessibility: { ...options, diff: true } });
+    assert.deepEqual(updated.accessibility.removed, [link.ref]);
+    assert.equal(updated.accessibility.added[0].name, 'Details');
+    assert.equal(send.name, 'Send');
+    await request('close', { id });
+  });
+
   await t.test('reading a page does not instantiate its custom elements or send another request', async () => {
     const { id } = await request('create');
     const page = pages.at(-1);
