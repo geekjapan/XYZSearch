@@ -40,7 +40,7 @@ small{color:#476472}
 <tbody></tbody>
 </table>
 </section>
-<small>日付は UTC。件数は期間内に確認した資料の標本です。投稿総数や未観測日の活動量は分かりません。</small>
+<small>日付は UTC。件数は確認した資料の標本です。投稿総数や未観測日の活動量は分かりません。</small>
 </main>
 <script>
 'use strict';
@@ -82,7 +82,8 @@ document.querySelector('button').addEventListener('click', () => {
       }
     }
     if (!rows.childElementCount) throw new Error();
-    period.textContent = '指定期間　' + requested;
+    period.textContent = report.count_scope === 'known_ids'
+      ? '既知IDの照会　日付による絞り込みなし' : '指定期間　' + requested;
     table.hidden = false;
   } catch {
     rows.replaceChildren();
