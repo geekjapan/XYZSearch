@@ -1,0 +1,72 @@
+"""Exercise HTTP validators, robots, cache integrity and holdoff without networking."""
+import tempfile
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import python_archives as docs
+
+
+class Archives(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = Path(tmp.name)
+        self.calls = []
+        self.status = 200
+        self.rules = b'User-agent: *\nDisallow: /release\n'
+        for target, fake in [('request', self.request), ('pause', lambda seconds: None)]:
+            mock = patch.object(docs, target, fake)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def request(self, path, headers):
+        self.calls.append((path, headers))
+        if path == '/robots.txt':
+            return 200, {}, self.rules
+        if self.status == 304 and not headers:
+            return 200, {}, b'new'
+        if self.status == 'timeout':
+            raise TimeoutError()
+        return self.status, {'etag': '"v1"', 'last-modified': 'Thu, 17 Dec 2026 08:12:54 GMT',
+                             'retry-after': '600'}, b'document' if self.status == 200 else b''
+
+    def fetch(self):
+        return docs.fetch_pair(self.cache, '3.15')
+
+    def test_304_requires_intact_cache_and_uses_both_validators(self):
+        paths, downloaded = self.fetch()
+        self.assertEqual(downloaded, 16)
+        self.status = 304
+        self.assertEqual(self.fetch()[1], 0)
+        self.assertEqual(self.calls[-1][1], {'If-None-Match': '"v1"',
+                                             'If-Modified-Since': 'Thu, 17 Dec 2026 08:12:54 GMT'})
+        paths['ja'].write_bytes(b'tampered')
+        self.assertEqual(self.fetch()[1], 3)
+        self.assertFalse(self.calls[-1][1])
+        self.assertEqual(paths['ja'].read_bytes(), b'new')
+
+    def test_robots_prevents_both_requests_before_download(self):
+        self.rules = b'User-agent: *\nDisallow: /ja/\n'
+        with self.assertRaises(ValueError):
+            self.fetch()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_failure_does_not_replace_content_or_allow_immediate_retries(self):
+        for status in [429, 503, 'timeout']:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                self.cache = Path(directory)
+                self.status = 200
+                paths, _ = self.fetch()
+                self.status = status
+                with self.assertRaises((ValueError, OSError)):
+                    self.fetch()
+                before = len(self.calls)
+                with self.assertRaises(ValueError):
+                    self.fetch()
+                self.assertEqual(before, len(self.calls))
+                self.assertEqual(paths['en'].read_bytes(), b'document')
+
+
+if __name__ == '__main__':
+    unittest.main()
