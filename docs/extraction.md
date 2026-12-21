@@ -9,9 +9,10 @@ XYZ_EXTRACTOR_URL=http://extractor:8090 docker compose --profile extraction up -
 Only XYZSearch needs access to the page. Its standard page reader fetches a URL from
 the current session's search results, subject to the same public-address checks as
 `read_page`. Direct URLs require `XYZ_ALLOW_FETCH=1`. The worker receives the HTML
-snapshot and extraction rules over an internal Compose network. It uses Scrapling
-to select rows and Crawl4AI to read the first matching child element's text per
-field. No browser, LLM credentials or external extraction service is needed.
+snapshot and extraction rules over an internal Compose network. Text extraction
+uses Scrapling and Crawl4AI. Generated paths, public attributes and structural
+recovery use the worker's existing lxml DOM. These operations require no browser,
+LLM credentials or external extraction service.
 
 Pass these MCP tool arguments, replacing the example URL with a search result.
 
@@ -36,6 +37,100 @@ constraint to reject nulls. Remote schema retrieval is disabled.
 The worker returns the first 50 matches and sets `truncated` when more exist.
 Requests exceeding 20 fields, 2 MB HTML, 16 KiB schema or 120,000 response
 bytes fail. The worker allows two simultaneous requests and eight seconds each.
+
+## Generate selectors and read public attributes
+
+Use MCP `extract_rows` or authenticated `POST /api/v1/tools/extract_rows`.
+The arguments below read the text of the matching price and the item's link.
+
+```json
+{
+  "url": "https://example.org/catalog",
+  "syntax": "css",
+  "selector": "article.card",
+  "fields": {"price": "b.sale", "link": "a"},
+  "attributes": {"link": "href"},
+  "generate": true,
+  "schema": {"properties": {"price": {"type": "string"}}}
+}
+```
+
+Both additions are optional. Each `attributes` key must name a field. Public
+attributes are `href` on anchors, `src` on images, `alt`, `title`, `lang`,
+`datetime`, `itemprop`, `data-sku` and `data-product-id`. Links and image paths
+remain relative when provided that way. Query strings, fragments, credentials
+and non-HTTP schemes are excluded. A field XPath must select elements inside
+the detached row. Choose the attribute with `attributes`, outside the XPath.
+
+With `generate`, each row includes `selectors.row` and `selectors.fields` with
+`css` and `xpath` candidates for this snapshot. Pass the row path as `selector`
+and the field paths as `fields`. Paths use tag names and sibling positions.
+Unrepresentable paths or paths over 512 bytes yield null. Missing fields have
+no candidate. Position-based paths may change when siblings change.
+
+All selector modes exclude inputs, textareas, scripts, hidden markup and
+nonpublic attributes before evaluating predicates. In addition to the public
+attributes, selectors can use `class`, `id`, `role`, `aria-label`, `itemtype`,
+`itemscope`, `rel`, `scope`, `data-field`, `data-type`, `data-testid`, `data-id`,
+`data-role` and `data-test`. A nested product with a different public identifier
+is excluded from its parent's fields. It remains eligible as a separate row.
+
+## Recover fields after markup changes
+
+Add one `rule` object to the preceding request to register a version.
+
+```json
+{"action":"save","id":"catalog","version":1,"ttl_seconds":86400}
+```
+
+- Saving and deleting require `XYZ_ALLOW_INDEX=1`. A named HTTP account
+  also needs `index = true` and the tool in its allowlist. Anonymous HTTP
+  sessions cannot use rules. Every page read retains its usual fetch checks.
+  A page marked `noindex` cannot supply a saved rule.
+- Scope is the owner, final origin after redirects (scheme, host and port),
+  rule ID and positive integer version. Use 1–64 ASCII letters, digits, underscores
+  or hyphens for the ID. Changing a registered template requires a new
+  version or deletion. Repeating the same save keeps its original deadline.
+- The server stores numeric structural fingerprints under
+  `$XYZ_JOB_DIR/row-rules` (default `.xyz-jobs/row-rules`). Stored fields
+  include tag and role fingerprints, public product identity, neighbors,
+  value category, a digest of the extraction specification and the expiry.
+  Text, input values and raw attributes stay out of these files. Save TTL
+  ranges from 1 to 2,592,000 seconds, default 86,400. Check
+  `rule.expires_at_ms` for the deadline. The running server schedules
+  deletion. After a restart, an expired file is unusable and is removed
+  on access or replaced on a new save.
+
+To use the template, repeat the same syntax, selector, field map, attributes
+and schema with the following `rule`. The URL may change within the final origin.
+The call reads a fresh snapshot. A direct field match takes precedence.
+Only a missing selector triggers recovery.
+
+```json
+{"action":"apply","id":"catalog","version":1}
+```
+
+If the row selector fails, matching the original product requires a unique
+`data-sku` or `data-product-id` on the same row tag. Use stable identifiers of
+up to 80 ASCII letters, digits, underscores, hyphens or periods. In this
+case `position` follows the saved order. A directly selected new product
+is marked `row_match: "unregistered"` and gets no borrowed fields.
+
+`row_match` and per-field `decisions` distinguish `exact` and `relocated`.
+A missing, ambiguous or incompatible match yields null and a reason such as
+`missing`, `ambiguous`, `near_tie`, `identity_mismatch` or `type_mismatch`.
+The JSON Schema still determines `valid`. See the
+[comparison and reproduction notes](row-recovery.md).
+
+To delete a rule, pass only its final origin and key. This operation needs
+neither a working source nor a running extractor. Repeating it is safe.
+
+```json
+{
+  "url": "https://example.org",
+  "rule": {"action": "delete", "id": "catalog", "version": 1}
+}
+```
 
 ## Extract across pages using a configured LLM
 
