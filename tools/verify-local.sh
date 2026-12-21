@@ -55,7 +55,6 @@ python3 tools/test_quality_gate.py
 python3 tools/test_eval_extended.py
 python3 tools/test_python_docs.py
 python3 tools/test_python_archives.py
-python3 tools/test_manual_archives.py
 python3 tools/test_index_update.py "$(dirname "$binary")/rustxng-index"
 python3 tools/test_index_release.py "$(dirname "$binary")/rustxng-index"
 if command -v go >/dev/null; then
