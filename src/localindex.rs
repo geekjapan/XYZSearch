@@ -16,15 +16,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use tantivy::collector::{DocSetCollector, TopDocs};
+use tantivy::collector::{Count, DocSetCollector, TopDocs};
 use tantivy::directory::MmapDirectory;
 use tantivy::indexer::UserOperation;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, Occur, PhraseQuery, Query, QueryParser,
-    RangeQuery, RegexQuery, TermQuery,
+    RangeQuery, RegexQuery, TermQuery, TermSetQuery,
 };
 use tantivy::schema::{Field, IndexRecordOption, Value};
 use tantivy::{
@@ -124,7 +124,15 @@ pub struct LocalIndex {
     /// the writer out while it waits for running merges.
     writer: Option<Mutex<Option<IndexWriter>>>,
     vectors: Mutex<Option<vector::CachedVectors>>,
+    covered: Mutex<Option<ScopeCoverage>>,
     _operation_lock: Option<File>,
+}
+
+/// One proof per reader that a specific immutable URL set covers every live
+/// document. A weak reference neither retains the set nor aliases a new one.
+struct ScopeCoverage {
+    urls: Weak<HashSet<String>>,
+    generation: u64,
 }
 
 /// Restrictions and preferences of one search.
@@ -269,6 +277,7 @@ impl LocalIndex {
             fields,
             writer: writer.map(|writer| Mutex::new(Some(writer))),
             vectors: Mutex::new(None),
+            covered: Mutex::default(),
             _operation_lock: operation_lock,
         })
     }
@@ -671,8 +680,20 @@ impl LocalIndex {
         exclude_domains: &[String],
         loose: bool,
     ) -> Result<Vec<Hit>, String> {
+        self.search_scoped_range(query, range, include_domains, exclude_domains, loose, None)
+    }
+
+    pub(crate) fn search_scoped_range(
+        &self,
+        query: &str,
+        range: std::ops::Range<usize>,
+        include_domains: &[String],
+        exclude_domains: &[String],
+        loose: bool,
+        urls: Option<&Arc<HashSet<String>>>,
+    ) -> Result<Vec<Hit>, String> {
         check_query_size(query)?;
-        self.search_with_options(
+        self.search_lexical(
             query,
             &SearchOptions {
                 range,
@@ -682,6 +703,8 @@ impl LocalIndex {
                 prefer_recent: query::wants_recent(query),
                 indexed_after: None,
             },
+            true,
+            urls,
         )
     }
 
@@ -709,6 +732,7 @@ impl LocalIndex {
             fields,
             writer: Some(Mutex::new(Some(writer))),
             vectors: Mutex::new(None),
+            covered: Mutex::default(),
             _operation_lock: None,
         };
         for page in pages {
@@ -722,6 +746,7 @@ impl LocalIndex {
                 ..Default::default()
             },
             false,
+            None,
         )
     }
 
@@ -731,7 +756,49 @@ impl LocalIndex {
         query: &str,
         options: &SearchOptions<'_>,
     ) -> Result<Vec<Hit>, String> {
-        self.search_lexical(query, options, true)
+        self.search_lexical(query, options, true, None)
+    }
+
+    fn url_filter(
+        &self,
+        searcher: &tantivy::Searcher,
+        urls: &Arc<HashSet<String>>,
+    ) -> Result<Option<TermSetQuery>, String> {
+        if urls.is_empty() {
+            return Err("empty local URL scope".into());
+        }
+        let generation = searcher.generation().generation_id();
+        let identity = Arc::downgrade(urls);
+        let may_cover = searcher.num_docs() <= urls.len() as u64;
+        if may_cover
+            && self
+                .covered
+                .lock()
+                .map_err(|_| "scope lock poisoned")?
+                .as_ref()
+                .is_some_and(|proof| proof.generation == generation && proof.urls.ptr_eq(&identity))
+        {
+            return Ok(None);
+        }
+        let query = TermSetQuery::new(
+            urls.iter()
+                .map(|url| Term::from_field_text(self.fields.url, url)),
+        );
+        // Equal counts alone cannot prove coverage. Use this exact query on
+        // the same snapshot that will run TopDocs, including committed deletes.
+        if may_cover
+            && searcher
+                .search(&query, &Count)
+                .map_err(|e| format!("URL scope: {e}"))? as u64
+                == searcher.num_docs()
+        {
+            *self.covered.lock().map_err(|_| "scope lock poisoned")? = Some(ScopeCoverage {
+                urls: identity,
+                generation,
+            });
+            return Ok(None);
+        }
+        Ok(Some(query))
     }
 
     fn search_lexical(
@@ -739,6 +806,7 @@ impl LocalIndex {
         query: &str,
         options: &SearchOptions<'_>,
         use_local_signals: bool,
+        urls: Option<&Arc<HashSet<String>>>,
     ) -> Result<Vec<Hit>, String> {
         check_query_size(query)?;
         let range = &options.range;
@@ -861,8 +929,16 @@ impl LocalIndex {
                 Box::new(ConstScoreQuery::new(Box::new(recent), 0.0)),
             ));
         }
-        let query = BooleanQuery::new(clauses);
         let searcher = self.reader.searcher();
+        if let Some(urls) = urls
+            && let Some(filter) = self.url_filter(&searcher, urls)?
+        {
+            clauses.push((
+                Occur::Must,
+                Box::new(ConstScoreQuery::new(Box::new(filter), 0.0)),
+            ));
+        }
+        let query = BooleanQuery::new(clauses);
         // Always rerank the same prefix before slicing, including across page boundaries.
         const CANDIDATES: usize = 128;
         let graph = if use_local_signals && range.start < CANDIDATES {
