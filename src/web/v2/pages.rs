@@ -12,9 +12,7 @@ impl<'de, const VALUE: bool> Deserialize<'de> for SdkDefault<VALUE> {
         if bool::deserialize(input)? == VALUE {
             Ok(Self)
         } else {
-            Err(serde::de::Error::custom(
-                "Unsupported non-default scrape option",
-            ))
+            Err(serde::de::Error::custom("Unsupported non-default option"))
         }
     }
 }
