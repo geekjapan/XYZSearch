@@ -4,6 +4,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from scale_trial import (
     check_progress,
@@ -60,6 +61,38 @@ class Trial(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 check_progress(first, update)
+
+    def test_only_progress_bracketed_by_search_responses_counts(self):
+        from scale_trial import latency
+
+        probes = []
+        samples = []
+
+        def measure(*_):
+            probes.append(True)
+            return {'success': True, 'rank': 1}
+
+        def progress():
+            samples.append(len(probes))
+            # A batch that ends before the first search must not count.
+            n = 5 + len(probes) // 90
+            return {
+                'pages': 18 * n,
+                'errors': 0,
+                'robots': 1,
+                'batches': n,
+                'languages': {'ja': 9 * n, 'en': 9 * n},
+            }
+
+        cases = [(['rank'], {}, 'target')] * 90
+        with patch('scale_trial.probe', measure), patch('scale_trial.gate.CASES', cases):
+            stats = latency(None, None, {'rank': 1}, 5, progress=progress)
+        self.assertGreater(samples[0], 0)
+        self.assertLess(samples[-1], len(probes))
+        self.assertEqual(stats['n'], len(probes))
+        self.assertEqual(stats['n'] % 90, 0)
+        self.assertEqual(stats['completed_pages'], 36)
+        self.assertEqual(stats['overlap_lower_bound'], 18)
 
     def test_scratch_is_never_created_in_a_source_even_via_alias(self):
         from scale_trial import scratch
