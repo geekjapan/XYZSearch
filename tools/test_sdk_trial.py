@@ -1,6 +1,10 @@
 """Limit the SDK comparison to its intended trial servers."""
 from argparse import ArgumentTypeError
 from os import environ
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace as Record
 from unittest import TestCase, main
 from unittest.mock import Mock, patch
@@ -21,6 +25,16 @@ class TrialTest(TestCase):
         client.get_crawl_status_page.return_value = Record(
             data=[Record(metadata=Record(source_url='b'), markdown='B')], next=None)
         return client
+
+    def test_failed_rehearsal_never_echoes_private_paths_or_sdk_payloads(self):
+        script = Path(__file__).with_name('exercise_retirement.py')
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / 'private-fixture'
+            run = subprocess.run([sys.executable, script, '--edge', missing, '--binary', missing,
+                                  '--index', missing], text=True, capture_output=True, timeout=20)
+        self.assertEqual(run.returncode, 1)
+        self.assertFalse(run.stdout)
+        self.assertRegex(run.stderr, r'^Trial failed FileNotFoundError \[[0-9, ]+\]\n\Z')
 
     def test_client_never_sends_credentials_to_a_different_service(self):
         for url in ('https://example.org', 'http://127.0.0.1:5/', self.base + '/v2/crawl/other?skip=1'):
