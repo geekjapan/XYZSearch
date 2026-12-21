@@ -4,7 +4,7 @@ use reqwest::header::HeaderValue;
 
 pub(super) const SEARCH_LIMIT: usize = 10;
 pub(super) const TIMEOUT_SECONDS: u64 = 8;
-const RESEARCH_TOOLS: [&str; 5] = [
+pub(super) const RESEARCH_TOOLS: [&str; 5] = [
     "research_sources",
     "compare_sources",
     "get_timeline",
@@ -17,6 +17,7 @@ pub(in crate::mcp) struct Discovery {
     general_search: bool,
     domain_search: bool,
     external: bool,
+    feed: bool,
     social_evidence: &'static str,
     official_sources: BTreeSet<&'static str>,
 }
@@ -56,6 +57,9 @@ pub(super) enum Reason {
     ToolDenied,
     ExternalDisabled,
     AccessDenied,
+    LoginRequired,
+    Challenge,
+    RobotsBlocked,
     MissingCredentials,
     InvalidUserAgent,
     ApprovalRequired,
@@ -222,6 +226,7 @@ impl McpServer {
             .collect();
         Discovery {
             official_sources,
+            feed: self.feed_access().is_ok(),
             general_search: search,
             domain_search: search,
             external: search && !self.searcher.is_local_only(),

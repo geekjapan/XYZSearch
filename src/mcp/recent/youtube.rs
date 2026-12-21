@@ -181,6 +181,7 @@ fn video_item(row: &Value, id: &str, lookup: bool) -> Item {
             published_date: published.map(String::from),
             ..Default::default()
         },
+        feed_sources: Vec::new(),
         details: Some(Details::Youtube(Video {
             id: id.into(),
             statistics,

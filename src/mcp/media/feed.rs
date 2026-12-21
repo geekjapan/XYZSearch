@@ -104,7 +104,7 @@ struct Entry {
     guid: String,
     #[serde(rename = "@about")]
     about: String,
-    #[serde(rename = "@lang")]
+    #[serde(rename = "@xml:lang")]
     lang: String,
     summary: String,
     description: String,

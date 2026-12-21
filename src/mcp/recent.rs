@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod api;
+mod feed;
 mod official;
 mod policy;
 mod reddit;
@@ -31,6 +32,7 @@ enum Source {
     Hackernews,
     Egov,
     Worldbank,
+    Feed,
     Reddit,
     Youtube,
     X,
@@ -48,6 +50,7 @@ impl Source {
             | Self::Github
             | Self::Hackernews
             | Self::Egov
+            | Self::Feed
             | Self::Worldbank => None,
         }
     }
@@ -63,6 +66,11 @@ struct Recent {
     #[serde(default)]
     #[schemars(length(max = 10))]
     lookup: Vec<String>,
+    /// One to four permitted public feed URLs. Select feed and external mode.
+    /// Search terms are matched locally. Linked articles are never requested.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 4))]
+    feed_urls: Option<Vec<String>>,
     /// For one known YouTube video, request an authorized caption track in this language.
     #[serde(default)]
     caption_language: Option<String>,
@@ -121,18 +129,25 @@ enum Details {
 
 struct Item {
     hit: SearchResult,
+    feed_sources: Vec<feed::Citation>,
     details: Option<Details>,
 }
 
 impl From<SearchResult> for Item {
     fn from(hit: SearchResult) -> Self {
-        Self { hit, details: None }
+        Self {
+            hit,
+            details: None,
+            feed_sources: Vec::new(),
+        }
     }
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Article {
     evidence: Evidence,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    feed_sources: Vec<feed::Citation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     details: Option<Details>,
     date: String,
@@ -175,6 +190,8 @@ enum Status {
 #[derive(Serialize, JsonSchema, Default)]
 struct Comparison {
     operation: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    feeds: Vec<feed::Coverage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -411,6 +428,7 @@ impl McpServer {
         {
             return Err("sources conflict with mode".into());
         }
+        let feed_urls = feed::validate(&args)?;
         let plan = self.plan_recent(&args, verify)?;
         let lookup = !matches!(plan, Plan::Search(_));
         let end = Utc::now().date_naive();
@@ -423,6 +441,7 @@ impl McpServer {
         let documents_only = args.sources.iter().all(|s| s.official_engine().is_some());
         let batches = futures::future::join_all(args.sources.iter().map(|&source| {
             let plan = plan.clone();
+            let feed_urls = &feed_urls;
             let page_limit = if source == Reddit {
                 args.reddit_pages
             } else {
@@ -432,7 +451,7 @@ impl McpServer {
                 let timer = std::time::Instant::now();
                 let window = requested.for_source(source);
                 let (results, mut stats) = self
-                    .recent_batch(source, plan, window.start, page_limit)
+                    .recent_batch(source, plan, window, page_limit, feed_urls)
                     .await;
                 stats.elapsed_ms = timer.elapsed().as_millis() as u64;
                 (results, stats, window)
@@ -447,7 +466,12 @@ impl McpServer {
             }
             let mut observed = None::<Window>;
             let returned = results.len();
-            for Item { hit, details } in results {
+            for Item {
+                hit,
+                details,
+                feed_sources,
+            } in results
+            {
                 let Some(date) = hit.published_date.as_deref().and_then(parse_date) else {
                     if let Some(Details::Youtube(video)) = details {
                         undated_videos.push(youtube::UndatedVideo::new(hit, video));
@@ -472,10 +496,14 @@ impl McpServer {
                     Youtube => Evidence::ProviderMetadata,
                     Reddit if hit.content.is_empty() => Evidence::ProviderMetadata,
                     Reddit => Evidence::ProviderBody,
+                    Feed if hit.content.is_empty() => Evidence::FeedMetadata,
+                    Feed => Evidence::FeedSummary,
                     _ if social::classify(url).is_some() => Evidence::UrlOnly,
                     _ => Evidence::SearchSnippet,
                 };
+                let key = feed::article_key(&articles, url, &feed_sources);
                 let incoming = Article {
+                    feed_sources,
                     date: date.to_string(),
                     source_dates: BTreeMap::new(),
                     url: url.clone(),
@@ -489,10 +517,11 @@ impl McpServer {
                     evidence,
                     details,
                 };
-                let article = match articles.entry(dedup_key(url)) {
+                let article = match articles.entry(key) {
                     std::collections::btree_map::Entry::Vacant(entry) => entry.insert(incoming),
                     std::collections::btree_map::Entry::Occupied(entry) => {
                         let current = entry.into_mut();
+                        current.feed_sources.extend(incoming.feed_sources);
                         if source.provider().is_some() && current.details.is_none() {
                             current.evidence = incoming.evidence;
                             current.details = incoming.details;
@@ -570,9 +599,11 @@ impl McpServer {
                 .iter()
                 .filter_map(|article| match &article.details {
                     Some(Details::Youtube(video)) => video.mention(&claim),
-                    _ if article.evidence != Evidence::UrlOnly
-                        && (article.title.to_lowercase().contains(&claim)
-                            || article.snippet.to_lowercase().contains(&claim)) =>
+                    _ if !matches!(
+                        article.evidence,
+                        Evidence::UrlOnly | Evidence::FeedMetadata | Evidence::FeedSummary
+                    ) && (article.title.to_lowercase().contains(&claim)
+                        || article.snippet.to_lowercase().contains(&claim)) =>
                     {
                         Some(article.url.clone())
                     }
@@ -599,10 +630,11 @@ impl McpServer {
             timeline
                 .iter()
                 .filter(|article| {
-                    article
-                        .engagement
-                        .keys()
-                        .all(|source| source.provider().is_none())
+                    article.engagement.keys().any(|source| *source != Feed)
+                        && article
+                            .engagement
+                            .keys()
+                            .all(|source| source.provider().is_none())
                 })
                 .map(|a| a.url.clone()),
         );
@@ -631,8 +663,9 @@ impl McpServer {
         &self,
         source: Source,
         plan: Plan,
-        start: NaiveDate,
+        window: Window,
         page_limit: usize,
+        feed_urls: &[url::Url],
     ) -> (Vec<Item>, Comparison) {
         use Source::*;
         let mut stats = Comparison {
@@ -651,6 +684,13 @@ impl McpServer {
             page_limit,
             ..Comparison::default()
         };
+        if source == Feed
+            && let Plan::Search(request) = &plan
+        {
+            return self
+                .feed_batch(feed_urls, &request.query.raw, window, stats)
+                .await;
+        }
         if source != Local && self.searcher.is_local_only() {
             stats.warning = Some(Reason::ExternalDisabled);
             return (Vec::new(), stats);
@@ -659,7 +699,7 @@ impl McpServer {
             let results = match self.api(provider, &mut stats) {
                 Err(reason) => Err(reason),
                 Ok(mut api) => match &plan {
-                    Plan::Search(request) => api.search(&request.query.raw, start).await,
+                    Plan::Search(request) => api.search(&request.query.raw, window.start).await,
                     Plan::Youtube {
                         ids,
                         caption_language,

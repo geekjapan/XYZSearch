@@ -150,6 +150,7 @@ fn post(row: &Value, users: &[Value], requested: Option<&str>) -> Result<Item, R
     }
     Ok(Item {
         hit,
+        feed_sources: Vec::new(),
         details: Some(Details::X(Post {
             id,
             published_at,

@@ -33,6 +33,8 @@ pub enum Evidence {
     SearchSnippet,
     ProviderBody,
     ProviderMetadata,
+    FeedMetadata,
+    FeedSummary,
 }
 
 pub(super) fn provider(host: &str) -> Option<Provider> {
