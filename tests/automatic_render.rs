@@ -293,3 +293,7 @@ async fn auto_worker() {
         }
     }
 }
+
+// Reuse the identical fixtures for the opt-in timing trial on an isolated host.
+#[path = "fixtures/latency.rs"]
+mod latency;
