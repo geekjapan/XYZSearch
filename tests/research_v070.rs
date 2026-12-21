@@ -451,6 +451,7 @@ async fn depth_two_reads_extracts_follows_up_and_grounds_evidence() {
         .unwrap();
     assert_eq!(alpha["published"], "2024-03-14T09:26:53Z");
     assert!(alpha["fetched_at"].is_string());
+    assert_eq!(alpha["body_source"], "html");
 
     let evidence = &report["evidence"];
     assert_eq!(evidence["independence"]["independent_clusters"], 3);
@@ -633,6 +634,7 @@ async fn textless_pages_keep_structured_records_and_snippets() {
     )
     .await;
     assert_eq!(report["sources"][0]["content"], "Textless search snippet.");
+    assert!(report["sources"][0].get("body_source").is_none());
     assert!(report["sources"][0]["fetched_at"].is_string(), "{report}");
     assert_eq!(
         report["extracted_records"][0]["fields"]["name"],
@@ -761,6 +763,8 @@ async fn a_request_budget_returns_what_was_gathered() {
     let sources = report["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 2, "the unread source keeps its snippet");
     assert!(sources[0]["fetched_at"].is_string());
+    assert_eq!(sources[0]["body_source"], "html");
+    assert!(sources[1].get("body_source").is_none());
     assert!(sources[1].get("fetched_at").is_none());
     assert_eq!(report["evidence"]["sources"].as_array().unwrap().len(), 2);
 }

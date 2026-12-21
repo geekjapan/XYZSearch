@@ -67,6 +67,7 @@ const SCRAPE_RESPONSE = {
   truncated: false,
   title: "Docs",
   visibility: "html_only",
+  body_source: "json_ld",
   description: "The guide",
   canonical: "https://example.com/docs",
   image: "https://example.com/og.png",
@@ -115,6 +116,7 @@ const CRAWL_RESPONSE = {
       truncated: false,
       title: "Home",
       visibility: "computed_styles",
+      body_source: "browser",
       markdown: "# Home",
       fingerprint: "ffffffffffffffff",
       links: ["https://example.com/about"],
@@ -162,6 +164,7 @@ const RESEARCH_RESPONSE = {
       url: "https://example.com/tokio",
       title: "Tokio",
       content: "An async runtime",
+      body_source: "markdown",
       query: "rust async runtime",
     },
   ],
@@ -580,6 +583,7 @@ test("scrape response is parsed with records", async () => {
   const result = await makeClient().scrape("https://example.com/docs", { formats: "markdown" });
   assert.equal(result.title, "Docs");
   assert.equal(result.visibility, "html_only");
+  assert.equal(result.body_source, "json_ld");
   assert.equal(result.markdown, "# Docs\n\nHello");
   assert.equal(result.fingerprint, "0123456789abcdef");
   assert.deepEqual(result.feeds, ["https://example.com/feed.xml"]);
@@ -665,6 +669,7 @@ test("crawl encodes parameters and parses pages", async () => {
   assert.equal(page.depth, 0);
   assert.equal(page.title, "Home");
   assert.equal(page.visibility, "computed_styles");
+  assert.equal(page.body_source, "browser");
   assert.deepEqual(page.links, ["https://example.com/about"]);
   assert.equal(page.records?.[0].source, "document");
 });
@@ -722,6 +727,7 @@ test("research GET parameters and response parsing", async () => {
   assert.equal(report.llm_used, true);
   assert.equal(report.report, "Summary [1]");
   assert.equal(report.sources[0].url, "https://example.com/tokio");
+  assert.equal(report.sources[0].body_source, "markdown");
 });
 
 test("research keeps tokenizer/max_tokens on GET", async () => {
