@@ -212,3 +212,6 @@ fn sufficient(html: &Html) -> bool {
     }
     paragraphs > 0 && headings > 0 && chars >= 64
 }
+
+#[cfg(test)]
+mod tests;
