@@ -7,7 +7,7 @@ use super::{AppState, tools};
 use crate::mcp::jobs::completion::{Completion, Destination};
 use axum::{
     Json, Router,
-    extract::{FromRequest, FromRequestParts, Request},
+    extract::{FromRequest, FromRequestParts, Request, rejection::JsonRejection},
     http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -240,7 +240,34 @@ struct Search {
     scrape_options: SearchScrape,
     include_domains: Option<Vec<String>>,
     exclude_domains: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "search_sources")]
     sources: Option<Vec<String>>,
+    #[serde(rename = "origin")]
+    _origin: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "integration")]
+    _integration: Option<serde::de::IgnoredAny>,
+}
+
+fn search_sources<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    enum Source {
+        #[serde(rename = "type")]
+        Type(String),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sources {
+        Names(Vec<String>),
+        Objects(Vec<Source>),
+    }
+
+    Ok(Some(match Sources::deserialize(input)? {
+        Sources::Names(names) => names,
+        Sources::Objects(objects) => objects.into_iter().map(|Source::Type(name)| name).collect(),
+    }))
 }
 
 // Even empty scrapeOptions require a web-only search. Only an explicit
@@ -293,7 +320,9 @@ fn search_timeout<'de, D: serde::Deserializer<'de>>(
     Ok(Some(ms))
 }
 
-async fn search(session: Session, Input { data: input, .. }: Input<Search>) -> Answer {
+async fn search(session: Session, body: Result<Json<Search>, JsonRejection>) -> Answer {
+    // Parsing as Value first would collapse duplicate source keys.
+    let Json(input) = body.map_err(|err| Error(err.status(), err.body_text()))?;
     with_timeout(
         session.started,
         input.timeout,
@@ -330,6 +359,7 @@ async fn search_results(session: Session, input: Search) -> Answer {
     if input.scrape_options != SearchScrape::Omitted && sources != ["web"] {
         return Err(invalid("scrapeOptions requires web as the sole source"));
     }
+    let mut searches = Vec::with_capacity(sources.len());
     for source in sources {
         let tool = match source.as_str() {
             "web" => "search",
@@ -337,6 +367,9 @@ async fn search_results(session: Session, input: Search) -> Answer {
             "images" => "search_images",
             _ => return Err(invalid("Supported sources are web, images and news")),
         };
+        searches.push((source, tool));
+    }
+    for (source, tool) in searches {
         let result = session.call(tool, args.clone()).await?;
         fallback |= result["fallback_used"] == true;
         let hits = result["results"]
