@@ -10,6 +10,7 @@ use axum::{
 };
 use rmcp::{ServiceExt, model::CallToolRequestParams};
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 pub async fn invoke(
     State(state): State<AppState>,
@@ -27,8 +28,30 @@ pub async fn invoke(
     }
 }
 
-pub(super) type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
 pub(super) type Error = (StatusCode, Value);
+
+pub(super) struct Client {
+    service: rmcp::service::RunningService<rmcp::RoleClient, ()>,
+    server: Arc<McpServer>,
+}
+
+fn rejected_tool() -> Error {
+    (
+        StatusCode::BAD_REQUEST,
+        json!("Unknown tool, denied access or invalid arguments"),
+    )
+}
+
+impl Client {
+    // Check the same filtered router that will serve the call.
+    pub(super) fn require_tool(&self, name: &str) -> Result<(), Error> {
+        if self.server.has_tool(name) {
+            Ok(())
+        } else {
+            Err(rejected_tool())
+        }
+    }
+}
 
 pub(super) async fn connect(state: &AppState, headers: &HeaderMap) -> Result<Client, Error> {
     let mcp = &state.settings().mcp;
@@ -51,17 +74,20 @@ pub(super) async fn connect(state: &AppState, headers: &HeaderMap) -> Result<Cli
         ));
     };
     let (input, output) = tokio::io::duplex(64 * 1024);
+    let server = Arc::new(server.stateless());
+    let handler = server.clone();
     tokio::spawn(async move {
-        if let Ok(running) = server.stateless().serve(input).await {
+        if let Ok(running) = handler.serve(input).await {
             let _ = running.waiting().await;
         }
     });
-    ().serve(output).await.map_err(|_| {
+    let service = ().serve(output).await.map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             json!("Tool service unavailable"),
         )
-    })
+    })?;
+    Ok(Client { service, server })
 }
 
 pub(super) async fn call(
@@ -70,6 +96,7 @@ pub(super) async fn call(
     args: Map<String, Value>,
 ) -> Result<Value, Error> {
     let result = client
+        .service
         .call_tool(CallToolRequestParams::new(name).with_arguments(args))
         .await;
     match result {
@@ -77,10 +104,7 @@ pub(super) async fn call(
             .structured_content
             .unwrap_or_else(|| json!(call.content))),
         Ok(call) => Err((StatusCode::UNPROCESSABLE_ENTITY, json!(call.content))),
-        Err(_) => Err((
-            StatusCode::BAD_REQUEST,
-            json!("Unknown tool, denied access or invalid arguments"),
-        )),
+        Err(_) => Err(rejected_tool()),
     }
 }
 

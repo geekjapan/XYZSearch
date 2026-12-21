@@ -369,6 +369,13 @@ async fn search_results(session: Session, input: Search) -> Answer {
         };
         searches.push((source, tool));
     }
+    // A denied later tool must not send the query to an earlier engine.
+    for (_, tool) in &searches {
+        session.client.require_tool(tool)?;
+    }
+    if input.scrape_options == SearchScrape::Markdown {
+        session.client.require_tool("scrape_page")?;
+    }
     for (source, tool) in searches {
         let result = session.call(tool, args.clone()).await?;
         fallback |= result["fallback_used"] == true;
