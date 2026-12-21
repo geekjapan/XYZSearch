@@ -46,6 +46,8 @@ The result also carries `url` (final served address), `redirects`, `elapsed_ms`,
 `if_modified_since`/`if_none_match` send those validators back for a conditional re-fetch
 (`status` `not_modified` when fresh; they apply only to the first origin). Fetch-level errors
 end the tool answer with `[kind]` for retry decisions.
+[`body_source`](automatic-render.md) identifies the selected text as
+`html`, `markdown`, `json_ld`, `next_js`, `nuxt`, `svelte_kit` or `browser`.
 For HTML, `visibility` reports whether text selection used HTML alone
 (`html_only`) or matching browser observations (`computed_styles`). Both
 have [limits](visibility.md). The original HTML remains available under

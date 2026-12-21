@@ -47,7 +47,7 @@ docker compose -p xyztrial up -d --build --no-deps capture xyzsearch
 
 ## ブラウザ描画
 
-`XYZ_RENDER_URL` が未設定の場合、ページリーダーの `XYZ_RENDER=auto` はスクリプトがあり、静的本文が 200 文字未満の HTML を Firecrawl の `/v2/scrape` に再取得させる。`off` は描画を無効化する。描画が必要と分かっているパスを指定すると、静的本文の先行ダウンロードを省ける。
+`XYZ_RENDER=auto` は、[取得済みの本文と公開記事データ](automatic-render.md)で内容を確認できないスクリプト付き HTML を描画する。`XYZ_RENDER_URL` が未設定の場合、描画先は Firecrawl の `/v2/scrape` となり、対象ページを再取得する。`off` は描画を無効化する。描画が必要と分かっているパスを指定すると、静的本文の先行ダウンロードを省ける。
 
 ```sh
 XYZ_RENDER_PREFIXES=https://quotes.toscrape.com/js/ docker compose up -d xyzsearch
