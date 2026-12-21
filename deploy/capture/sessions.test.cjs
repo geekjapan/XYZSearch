@@ -1,12 +1,20 @@
 // Node 22.18+ with Playwright and Chromium installed.
 // NODE_PATH=tools/page-renderer/node_modules node --test deploy/capture/sessions.test.cjs
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 const { chromium } = require('playwright');
 
-test('only a stable, visible article ends the automatic wait early', async t => {
+test('capture sessions', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xyz-render-'));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  process.env.XYZ_RENDER_DIR = directory;
+  const guarded = [];
+  let responseHeaders;
   const article = 'An article rendered by JavaScript. '.repeat(12);
   const fixture = `<main></main><aside hidden>${article}</aside>
     <script>
@@ -23,37 +31,152 @@ test('only a stable, visible article ends the automatic wait early', async t => 
   let handler;
   // The capture image appends sessions.ts to Firecrawl's api.ts.
   Object.assign(globalThis, {
-    ALLOW_LOCAL_WEBHOOKS: false, PROXY_SERVER: undefined,
+    ALLOW_LOCAL_WEBHOOKS: false, PROXY_SERVER: undefined, AD_SERVING_DOMAINS: ['ads.fixture.invalid'],
     app: { post: (path, callback) => { handler = callback; } },
     pageSemaphore: { getAvailablePermits: () => 1, acquire() {}, release() {} },
     InsecureConnectionError: class extends Error {},
-    assertSafeTargetUrl: url => assert.equal(new URL(url).hostname, 'fixture.invalid'),
+    assertSafeTargetUrl(url) {
+      if (!['fixture.invalid', 'ads.fixture.invalid'].includes(new URL(url).hostname)) {
+        throw new InsecureConnectionError();
+      }
+    },
     async createContext() {
       const context = await browser.newContext({ offline: true, serviceWorkers: 'block' });
-      await context.route('**/*', route => route.fulfill({ status: 203, contentType: 'text/html', body: fixture }));
+      context.on('response', response => {
+        if (response.request().isNavigationRequest() && !response.frame().parentFrame()) {
+          responseHeaders = response.headers();
+        }
+      });
+      await context.route('**/*', (route, request) => {
+        guarded.push(request.url());
+        if (request.url().startsWith('https://ads.fixture.invalid/')) return route.abort();
+        if (request.url().endsWith('/app.js')) {
+          return route.fulfill({ contentType: 'application/javascript',
+                                 body: "document.title = document.querySelector('main').innerText" });
+        }
+        return route.fulfill({ status: 203, contentType: 'text/html', body: fixture });
+      });
       return { context, securityState: {} };
     },
   });
   await import('./sessions.ts');
 
-  async function scrape(path, options) {
+  async function scrape(path, options, expected = 200, operation = 'scrape') {
     const body = { url: 'https://fixture.invalid/' + path, owner: 'renderer', renderOnly: true,
                    actions: [{ type: 'wait', milliseconds: 500 }], ...options };
-    let reply;
-    await handler({ params: { operation: 'scrape' }, body }, {
-      status: code => assert.fail('Capture returned ' + code),
+    let reply, status = 200;
+    await handler({ params: { operation }, body }, {
+      status(code) { status = code; return this; },
       json: result => { reply = result; },
     });
+    assert.equal(status, expected);
     return reply;
   }
 
-  assert.ok((await scrape('ready', { autoSnapshot: true })).html.includes(`<main>${article}</main>`));
-  assert.match((await scrape('delayed', { autoSnapshot: true })).html, /<main>Late update<\/main>/);
-  assert.match((await scrape('ready')).html, /<main>Late update<\/main>/);
-  const waited = await scrape('ready', { renderOnly: false });
-  assert.match(waited.html, /<main>Late update<\/main>/);
-  assert.deepEqual(waited.http, { status_code: 203, content_type: 'text/html' });
-  const moved = await scrape('navigate', { renderOnly: false });
-  assert.equal(moved.url, 'https://fixture.invalid/other');
-  assert.equal(moved.http, undefined);
+  await t.test('only a stable, visible article ends the automatic wait early', async () => {
+    assert.ok((await scrape('ready', { autoSnapshot: true })).html.includes(`<main>${article}</main>`));
+    assert.match((await scrape('delayed', { autoSnapshot: true })).html, /<main>Late update<\/main>/);
+    assert.match((await scrape('ready')).html, /<main>Late update<\/main>/);
+    const waited = await scrape('ready', { renderOnly: false });
+    assert.match(waited.html, /<main>Late update<\/main>/);
+    assert.deepEqual(waited.http, { status_code: 203, content_type: 'text/html' });
+    const moved = await scrape('navigate', { renderOnly: false });
+    assert.equal(moved.url, 'https://fixture.invalid/other');
+    assert.equal(moved.http, undefined);
+  });
+
+  const token = '0123456789abcdef'.repeat(2);
+  const file = path.join(directory, token);
+  const options = { autoSnapshot: true, initialDocument: token };
+  const document = { url: 'https://fixture.invalid/ready',
+                     html: '<main>記事</main><script src="app.js"></script><iframe src="child"></iframe>',
+                     headers: { 'strict-transport-security': 'max-age=31536000' } };
+  await t.test('the checked document runs scripts through the normal request guards', async () => {
+    guarded.length = 0;
+    fs.writeFileSync(file, JSON.stringify(document));
+    const result = await scrape('ready', { ...options, html: '<title>posted content</title>' });
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.title, '記事');
+    assert.deepEqual(guarded.sort(), ['https://fixture.invalid/app.js', 'https://fixture.invalid/child']);
+    assert.equal(responseHeaders['content-type'], 'text/html; charset=utf-8');
+    assert.equal(responseHeaders['strict-transport-security'], 'max-age=31536000');
+  });
+
+  await t.test('a same-document history update keeps the checked snapshot', async () => {
+    fs.writeFileSync(file, JSON.stringify({ ...document, headers: {},
+      html: '<title>Original</title><script>history.replaceState({}, "", location.href)</script>' }));
+    const result = await scrape('ready', options);
+    assert.equal(result.title, 'Original');
+    assert.equal(responseHeaders['strict-transport-security'], undefined);
+  });
+
+  await t.test('a same-URL reload goes through the guards and invalidates the checked snapshot', async () => {
+    for (const script of ['location.reload()', 'setTimeout(() => location.reload(), 30)']) {
+      guarded.length = 0;
+      fs.writeFileSync(file, JSON.stringify({ ...document, headers: {}, html: `<script>${script}</script>` }));
+      const result = await scrape('ready', options, 502);
+      assert.deepEqual(result, { error: 'Browser operation failed' });
+      assert.deepEqual(guarded, [document.url]);
+    }
+  });
+
+  async function fresh(overrides = {}) {
+    guarded.length = 0;
+    const result = await scrape('ready', { ...options, ...overrides });
+    assert.deepEqual(guarded, [overrides.url ?? document.url]);
+    assert.equal(result.statusCode ?? result.http.status_code, 203);
+  }
+
+  await t.test('interactive, explicit and non-renderer requests always navigate normally', async () => {
+    fs.writeFileSync(file, JSON.stringify(document));
+    await fresh({ autoSnapshot: false });
+    await fresh({ owner: 'another' });
+    await fresh({ renderOnly: false });
+    await fresh({ actions: [{ type: 'wait', milliseconds: 1 }] });
+    await fresh({ actions: [{ type: 'wait', milliseconds: 500 }, { type: 'scrape' }] });
+    guarded.length = 0;
+    const session = await scrape('ready', options, 200, 'create');
+    await scrape('ready', { id: session.id }, 200, 'close');
+    assert.deepEqual(guarded, [document.url]);
+  });
+
+  await t.test('the posted body cannot provide HTML or name an arbitrary file', async () => {
+    fs.writeFileSync(file, JSON.stringify(document));
+    await fresh({ initialDocument: document, html: document.html });
+    await fresh({ initialDocument: `../${path.basename(directory)}/${token}` });
+    await fresh({ initialDocument: 'f'.repeat(32), html: document.html });
+    const link = 'e'.repeat(32);
+    fs.symlinkSync(file, path.join(directory, link));
+    await fresh({ initialDocument: link });
+    fs.utimesSync(file, 1, 1);
+    await fresh();
+    fs.writeFileSync(file, 'broken JSON');
+    await fresh();
+  });
+
+  await t.test('invalid bodies, URLs and headers fall back to the guarded response', async () => {
+    for (const change of [{ url: document.url + '/elsewhere' }, { html: 'あ'.repeat(175000) },
+                          { html: null }, { headers: { 'set-cookie': 'id=1' } },
+                          ...['', 'a'.repeat(257), 'a\nb', '非ASCII'].map(value => ({
+                            headers: { 'strict-transport-security': value },
+                          }))]) {
+      fs.writeFileSync(file, JSON.stringify({ ...document, ...change }));
+      await fresh();
+    }
+    for (const url of [document.url + '?key=value', document.url + '?', 'http://fixture.invalid/ready']) {
+      fs.writeFileSync(file, JSON.stringify({ ...document, url }));
+      await fresh({ url });
+    }
+  });
+
+  await t.test('a handoff never bypasses URL or ad blocking', async () => {
+    for (const [url, status] of [['https://127.0.0.1/ready', 403], ['https://user@fixture.invalid/ready', 403],
+                                 ['https://ads.fixture.invalid/ready', 502], [document.url + '#hash', 502]]) {
+      fs.writeFileSync(file, JSON.stringify({ ...document, url }));
+      guarded.length = 0;
+      const result = await scrape('ready', { ...options, url }, status);
+      assert.deepEqual(result, { error: 'Browser operation failed' });
+      assert.deepEqual(guarded, status === 403 ? [] : [url.split('#')[0]]);
+    }
+  });
 });

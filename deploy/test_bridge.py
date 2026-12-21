@@ -4,10 +4,13 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 import unittest
+from unittest.mock import patch
 
+import render
 from start import config
 
 
@@ -38,13 +41,13 @@ class Bridge(unittest.TestCase):
         self.server = server
         self.endpoint = f"http://127.0.0.1:{server.server_port}"
 
-    def render(self, html, mode="auto", target="https://example.org/", capture=False):
+    def render(self, html, mode="auto", target="https://example.org/", capture=False, **fields):
         env = {"FIRECRAWL_URL": self.endpoint, "FIRECRAWL_API_KEY": "test", "XYZ_RENDER": mode}
         if capture:
             env["XYZ_RENDER_URL"] = self.endpoint + "/"
         result = subprocess.check_output(
             [sys.executable, str(Path(__file__).with_name("render.py"))],
-            input=json.dumps({"url": target, "html": html, "max_bytes": 1024}).encode(),
+            input=json.dumps({"url": target, "html": html, "max_bytes": 1024, **fields}).encode(),
             env=env, timeout=15)
         message = json.loads(result)
         if message["type"] == "error":
@@ -61,8 +64,10 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.render("日本語"), "日本語")
         self.assertEqual(self.render("<script></script>", "off"), "<script></script>")
         self.assertFalse(hasattr(self.server, "request_data"))
-        self.assertEqual(self.render("<script src='app.js'></script>"), "<p>Dynamic</p>")
+        self.assertEqual(self.render("<script src='app.js'></script>", initial_response={}), "<p>Dynamic</p>")
         path, auth, params = self.server.request_data
+        self.assertNotIn("initialDocument", params)
+        self.assertNotIn("html", params)
         self.assertEqual((path, auth, params["url"]), ("/v2/scrape", "Bearer test", "https://example.org/"))
         self.assertEqual((params["waitFor"], params["maxAge"]), (500, 0))
         self.assertEqual(self.render(None, "always"), "<p>Dynamic</p>")
@@ -78,8 +83,10 @@ class Bridge(unittest.TestCase):
         shell = "<script src='app.js'></script>"
         for source, mode, auto in ((None, "auto", False), (shell, "auto", True),
                                    (None, "always", False), (shell, "always", False)):
-            self.assertEqual(self.render(source, mode=mode, target=url, capture=True), html)
+            self.assertEqual(self.render(source, mode=mode, target=url, capture=True, initial_response={}), html)
             path, auth, params = self.server.request_data
+            self.assertNotIn("initialDocument", params)
+            self.assertNotIn("html", params)
             self.assertEqual(path, "/session/scrape")
             self.assertIsNone(auth)
             self.assertEqual(params["url"], url)
@@ -96,6 +103,63 @@ class Bridge(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Capture rendering failed"):
                     self.render(None, target=url, capture=True)
                 self.assertEqual(self.server.request_data[0], "/session/scrape")
+
+    def test_capture_shares_checked_html_only_during_the_request(self):
+        url = "https://example.org/"
+        html = "<script>document.title = '記事'</script>"
+        headers = {"strict-transport-security": "max-age=31536000"}
+        page = {"url": url, "html": html, "initial_response": headers, "max_bytes": 1024}
+        env = {"XYZ_RENDER_URL": "http://capture:3000/", "FIRECRAWL_API_KEY": "private"}
+        with tempfile.TemporaryDirectory() as directory, patch.object(render, "DOCUMENTS", Path(directory)):
+            def receive(endpoint, params, limit):
+                self.assertEqual(endpoint, "http://capture:3000/session/scrape")
+                token = params["initialDocument"]
+                self.assertRegex(token, r"^[0-9a-f]{32}\Z")
+                self.assertEqual(params, {"url": url, "owner": "renderer", "renderOnly": True,
+                                          "autoSnapshot": True, "initialDocument": token,
+                                          "actions": [{"type": "wait", "milliseconds": 500}]})
+                file = Path(directory) / token
+                self.assertEqual(file.stat().st_mode & 0o777, 0o644)
+                self.assertEqual(json.loads(file.read_bytes()), {"url": url, "html": html, "headers": headers})
+                return {"url": url, "statusCode": 200, "html": "<p>Rendered</p>"}
+
+            with patch.object(render, "post", receive):
+                self.assertEqual(render.render(page, env), "<p>Rendered</p>")
+            self.assertEqual(list(Path(directory).iterdir()), [])
+            with patch.object(render, "post", side_effect=OSError) as post:
+                with self.assertRaises(OSError):
+                    render.render({**page, "initial_response": {}}, env)
+                post.assert_called_once()
+                self.assertIn("initialDocument", post.call_args.args[1])
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_capture_falls_back_without_sharing_input(self):
+        url = "https://example.org/"
+        page = {"url": url, "html": "<script></script>", "initial_response": {}, "max_bytes": 1024}
+        env = {"XYZ_RENDER_URL": "http://capture:3000"}
+        reply = {"url": url, "statusCode": 200, "html": "<p>Rendered</p>"}
+        with tempfile.TemporaryDirectory() as directory, patch.object(render, "DOCUMENTS", Path(directory)):
+            def fresh(request, config):
+                with patch.object(render, "post", return_value=reply) as post:
+                    self.assertEqual(render.render(request, config), reply["html"])
+                    post.assert_called_once()
+                    self.assertNotIn("initialDocument", post.call_args.args[1])
+
+            fresh(page, {**env, "XYZ_RENDER": "always"})
+            fresh({**page, "html": None}, env)
+            fresh(page, {"XYZ_RENDER_URL": "http://capture:3000/custom"})
+            fresh({**page, "initial_response": None}, env)
+            with patch.object(render, "DOCUMENTS", Path(directory) / "absent"):
+                fresh(page, env)
+            with patch.object(Path, "chmod", side_effect=OSError):
+                fresh(page, env)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+            token = "a" * 32
+            owned = Path(directory) / token
+            owned.write_text("another request")
+            with patch.object(render.secrets, "token_hex", return_value=token):
+                fresh(page, env)
+            self.assertEqual(owned.read_text(), "another request")
 
 
 if __name__ == "__main__":
