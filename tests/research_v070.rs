@@ -42,6 +42,7 @@ struct Fixture {
     pages: Arc<Mutex<Vec<String>>>,
     queries: Arc<Mutex<Vec<String>>>,
     llm_requests: Arc<AtomicUsize>,
+    messages: Arc<Mutex<Vec<Value>>>,
     /// Every request of any kind, robots.txt included.
     requests: Arc<AtomicUsize>,
 }
@@ -239,6 +240,8 @@ impl Fixture {
         let queries = Arc::new(Mutex::new(Vec::new()));
         let llm_requests = Arc::new(AtomicUsize::new(0));
         let seen_llm = llm_requests.clone();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let seen_messages = messages.clone();
         let requests = Arc::new(AtomicUsize::new(0));
         let seen_requests = requests.clone();
         let (seen_pages, seen_queries) = (pages.clone(), queries.clone());
@@ -257,6 +260,7 @@ impl Fixture {
                 "/chat/completions",
                 axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
                     seen_llm.fetch_add(1, Ordering::Relaxed);
+                    seen_messages.lock().unwrap().push(body["messages"].clone());
                     let planning = body["messages"][0]["content"]
                         .as_str()
                         .unwrap()
@@ -290,6 +294,7 @@ impl Fixture {
             pages,
             queries,
             llm_requests,
+            messages,
             requests,
         }
     }
@@ -569,8 +574,12 @@ async fn stage_three_retains_the_map_when_a_later_sitemap_times_out() {
 async fn a_challenged_source_does_not_fall_back_to_its_search_snippet() {
     let fixture = Fixture::start().await;
     for depth in [1, 2] {
+        let mut settings = fixture.settings();
+        if depth == 2 {
+            fixture.enable_llm(&mut settings);
+        }
         let report = send_json(
-            &fixture.app(),
+            &fixture.app_with(settings),
             get(&format!(
                 "/research?q=verification&depth={depth}&max_queries=1&include_evidence=1"
             )),
@@ -587,6 +596,13 @@ async fn a_challenged_source_does_not_fall_back_to_its_search_snippet() {
         assert!(!report.to_string().contains("Verification snippet"));
         assert!(!report["evidence"].to_string().contains("/check"));
     }
+    let prompts = fixture.messages.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    let synthesis = prompts[0].to_string();
+    assert!(synthesis.contains("ownership"), "{synthesis}");
+    assert!(!synthesis.contains("Verification snippet"));
+    assert!(!synthesis.contains("Verify you are human"));
+    assert!(!synthesis.contains("/check"));
     assert_eq!(
         fixture
             .pages()

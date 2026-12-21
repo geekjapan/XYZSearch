@@ -61,6 +61,15 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
         .route("/article", get(move || async move { html(ARTICLE) }))
         .route("/check", get(move || async move { html(CHECK) }))
         .route(
+            "/markdown",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/markdown")],
+                    "# Security check\n\nVerify you are human to continue.",
+                )
+            }),
+        )
+        .route(
             "/header",
             get(|| async {
                 (
@@ -211,6 +220,14 @@ async fn raw_reads_and_extraction_do_not_publish_or_cache_confirmation_screens()
         assert!(!response.to_string().contains("blockedexample"));
     }
     assert!(cache.get_stale(&key).is_none());
+    let markdown = format!("{base}/markdown");
+    assert!(
+        reader
+            .read(&markdown, 2)
+            .await
+            .unwrap_err()
+            .ends_with("[challenge]")
+    );
     let good = format!("{base}/article");
     assert!(reader.raw(&good).await.unwrap().contains("captchaexample"));
     assert!(
@@ -381,6 +398,20 @@ async fn access_worker() {
     let key = PageCache::key(&gate.parse().unwrap(), None);
     assert!(reader.page_cache().get_stale(&key).is_none());
     assert_eq!(hits.load(Ordering::Relaxed), 18);
+
+    // A PDF or Office link can be answered with an HTML login wall.
+    if std::env::var("XYZ_TEST_ACCESS").unwrap() == "static" {
+        for (path, kind) in [("members", "login_required"), ("denied", "access_denied")] {
+            let (status, error) = post(
+                &app,
+                "/api/v1/tools/parse_document",
+                json!({"url":format!("{base}/{path}")}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
+            assert!(error.to_string().contains(&format!("[{kind}]")), "{error}");
+        }
+    }
 
     let reopened = fixture(&index, false).await;
     for (query, count) in [
