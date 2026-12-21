@@ -20,17 +20,22 @@ crawl crawl_status crawl_cancel batch batch_status batch_cancel
 browser browser_close browser_execute interact interact_close interact_execute
 extract agent
 """.split())
-BLOCKED_STATUSES = {400, 403, 413, 415, 422}
 OPERATIONS_BY_REASON = {'primary_unreachable': {'search'}, 'translated': STATELESS}
 LEGACY_REASONS = set("""
 legacy_only noncanonical content unverified_identity rollout_stage unknown_field
 unsupported_value unsupported_locale source_combination not_ready
 """.split())
+DENIAL_STATUSES = {
+    **{reason: {422} for reason in LEGACY_REASONS},
+    'legacy_only': {409}, 'unverified_identity': {403},
+    'rollout_stage': {503}, 'not_ready': {503},
+    'blocked': {400, 403, 413, 415, 422}, 'cycle': {508},
+}
 REASONS = {
     'xyzsearch': {'native', 'translated'},
     'standby': {'primary_unreachable'},
     'firecrawl': LEGACY_REASONS,
-    'none': LEGACY_REASONS | {'blocked', 'cycle'},
+    'none': DENIAL_STATUSES.keys(),
 }
 LINE = re.compile(
     r'(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d )?'
@@ -93,7 +98,7 @@ def parse(line, now):
     if op not in OPERATIONS_BY_REASON.get(reason, OPERATIONS):
         raise ValueError
     status = int(status)
-    if reason == 'blocked' and status not in BLOCKED_STATUSES:
+    if backend == 'none' and reason is not None and status not in DENIAL_STATUSES[reason]:
         raise ValueError
     raw = record['__REALTIME_TIMESTAMP']
     if not isinstance(raw, str) or not re.fullmatch(r'[0-9]{15,17}', raw):
