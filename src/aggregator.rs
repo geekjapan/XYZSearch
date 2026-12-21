@@ -2892,6 +2892,35 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
+    async fn local_diversity_preserves_the_requested_language_within_one_host() {
+        let (_directory, searcher) = with_local_index(Vec::new());
+        let index = searcher.local_index.get().unwrap();
+        for lang in ["ja", "en"] {
+            for topic in ["frame", "thread", "button", "stitch"] {
+                index
+                    .add(&crate::localindex::Page {
+                        url: &format!("https://sewing.example/{lang}/{topic}"),
+                        title: &format!("Needle {topic}"),
+                        body: &format!("Using a needle with {topic}"),
+                        lang,
+                        snippet: "",
+                    })
+                    .unwrap();
+            }
+        }
+        index.commit().unwrap();
+        let mut request = SearchRequest::new(query(":ja needle", &searcher.registry));
+        request.mode = Some(SearchMode::LocalOnly);
+        let results = searcher.search(request).await.results;
+        let editions: Vec<_> = results
+            .iter()
+            .filter(|result| result.url.starts_with("https://sewing.example/"))
+            .map(|result| crate::results::page_language(&result.url).unwrap())
+            .collect();
+        assert_eq!(editions, ["ja", "ja", "ja", "ja", "en", "en", "en", "en"]);
+    }
+
+    #[tokio::test]
     async fn local_only_diversifies_hosts_without_losing_later_matches() {
         let remote = FakeEngine::build("remote", &["general"], 1, false);
         let (_directory, searcher) = with_local_index(vec![remote.clone()]);
