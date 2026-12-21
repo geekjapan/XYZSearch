@@ -29,8 +29,8 @@ class DeveloperArchivesTests(unittest.TestCase):
         pins.update(files)
         return build(self.root, self.target, {'files': pins, 'sources': {'sample': site or self.site}})
 
-    def inventory(self, pages):
-        data = '\n'.join(f'{p} std:doc -1 {p}.html {title}' for p, title in pages.items())
+    def inventory(self, pages, suffix='.html'):
+        data = '\n'.join(f'{p} std:doc -1 {p}{suffix} {title}' for p, title in pages.items())
         header = b'# Sphinx inventory version 2\n# Project: NumPy\n# Version: 2.5\n# compressed using zlib.\n'
         (self.root / 'numpy.inv').write_bytes(header + zlib.compress(data.encode()))
 
@@ -199,6 +199,19 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual(row['url'], self.site['base'] + 'method.Widget.set_visible.html')
         self.assertEqual(row['body'], note)
         self.assertEqual(row['title'], 'Gtk.Widget.set_visible')
+
+
+    def test_django_uses_published_directory_and_excludes_the_sidebars(self):
+        text = 'このガイドではウェブアプリケーションでデータベースを利用する方法と、ビューから利用者にデータを表示する方法を例とともに説明します。' * 2
+        page = f'<div id="yui-main"><section>{text}</section></div><div>Sidebar</div>'
+        self.inventory({'intro/tutorial': 'チュートリアル', 'intro/untranslated': 'Guide'}, suffix='/')
+        with ZipFile(self.root / 'numpy.zip', 'w') as archive:
+            archive.writestr('intro/tutorial.html', page)
+            archive.writestr('intro/untranslated.html', page.replace(text, '例 ' + 'Use the framework. ' * 10))
+        self.convert(dict(self.site, reader='django', lang='ja', scope=['intro/']))
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['url'], self.site['base'] + 'intro/tutorial/')
+        self.assertEqual(row['body'], text)
 
 
 if __name__ == '__main__':

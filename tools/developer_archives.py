@@ -145,11 +145,18 @@ def sphinx(root, source, counts):
             counts['unpublished'] += 1
             continue
         suffix, title = published[stem]
-        article = re.search(r'(?s)<article\b[^>]*>(.*?)</article>', page)
+        if source['reader'] == 'django':
+            article = re.search(r'(?s)<section\b[^>]*>(.*)</section>', page.partition('id="yui-main"')[2])
+        else:
+            article = re.search(r'(?s)<article\b[^>]*>(.*?)</article>', page)
         if not article or hidden(page):
             counts['hidden_or_invalid'] += 1
             continue
-        yield name, suffix, title, html_text(article[1])
+        body = html_text(article[1])
+        if source['lang'] == 'ja' and len(re.findall('[ぁ-んァ-ン一-龠]', body)) * 5 < len(body):
+            counts['mostly_untranslated'] += 1
+            continue
+        yield name, suffix, title, body
 
 
 def sitemap(root, source, counts):
@@ -354,7 +361,7 @@ def gir(root, source, counts):
 
 
 READERS = {'sphinx': sphinx, 'postgres': postgres, 'ruby': ruby,
-           'go': guides, 'typescript': guides, 'docker': guides, 'gir': gir}
+           'go': guides, 'typescript': guides, 'docker': guides, 'gir': gir, 'django': sphinx}
 
 
 def build(root, target, pins=None):
