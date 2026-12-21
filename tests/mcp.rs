@@ -354,6 +354,54 @@ async fn scrape_page_budgets_and_chunks_are_exact() {
 }
 
 #[tokio::test]
+async fn visibility_keeps_mcp_passages_and_chunks_on_the_filtered_source() {
+    let html = include_str!("fixtures/extraction/visibility.html");
+    let Fixture {
+        client,
+        origin,
+        page_fetches,
+        ..
+    } = connect_with_page(html.into()).await;
+    call(&client, "search", json!({"query": "rust", "limit": 1})).await;
+    let url = format!("{origin}/rust");
+    let response = call(
+        &client,
+        "read_page",
+        json!({"url": url, "query": "ownership"}),
+    )
+    .await;
+    let read = structured(&response);
+    assert!(!read.to_string().contains("maskedexample"));
+    assert_eq!(page_fetches.load(Ordering::SeqCst), 1);
+    let text = read["text"].as_str().unwrap();
+    assert!(text.contains("Rust ownership gives each value one owner."));
+    let passages = read["grounded_passages"].as_array().unwrap();
+    assert!(!passages.is_empty());
+    for passage in passages {
+        let start = passage["char_start"].as_u64().unwrap() as usize;
+        let end = passage["char_end"].as_u64().unwrap() as usize;
+        let span: String = text.chars().skip(start).take(end - start).collect();
+        assert_eq!(passage["quote"], span);
+        assert_eq!(passage["verified"], true);
+    }
+    let response = call(
+        &client,
+        "scrape_page",
+        json!({"url": url, "formats": "markdown,chunks,records"}),
+    )
+    .await;
+    let page = structured(&response);
+    assert_eq!(page["visibility"], "html_only");
+    assert!(page["raw"].is_null());
+    assert_eq!(page["digest"], rustxng::crawl::body_digest(html.as_bytes()));
+    assert!(page["records"].to_string().contains("borrow"));
+    assert!(page["chunks"].to_string().contains("visibleexample"));
+    assert!(!page.to_string().contains("maskedexample"));
+    assert!(page_fetches.load(Ordering::SeqCst) <= 2);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn read_page_grounds_passages_only_for_a_query() {
     let page = "<article><p>An opening line.</p><p>所有権 is unique. Other text.</p></article>";
     let Fixture { client, origin, .. } = connect_with_page(page.into()).await;
