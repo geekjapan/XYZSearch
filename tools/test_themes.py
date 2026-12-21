@@ -48,7 +48,14 @@ with tempfile.TemporaryDirectory() as root:
         assert api(dict(action="save",theme=dict(scoped,stop_when=dict(goal,required_terms=[]))))==400
         assert api(dict(action="save",theme=dict(scoped,stop_when=dict(goal,min_gain_percent=101))))==400
         assert api(dict(action="save",theme=dict(theme,include_feeds=True,include_sitemaps=True)))["include_feeds"]
-        assert len(api())==2
+        access=dict(readers=["viewer"],managers=["editor"],origins=["https://blog.example.org"])
+        isolated=dict(theme,name="isolated",access=access)
+        assert api(dict(action="save",theme=isolated))["access"]==access
+        assert api(dict(action="save",theme=dict(theme,name="isolated")))==400
+        for value in [None,dict(access,unknown=[]),dict(access,origins=["https://example.org/path"]),
+                      dict(access,origins=["http://127.0.0.1"]),dict(access,readers=["invalid name"])]:
+            assert api(dict(action="save",theme=dict(isolated,name="bad",access=value))) in (400,422)
+        assert len(api())==3
         print("themes OK")
     finally:
         server.terminate()

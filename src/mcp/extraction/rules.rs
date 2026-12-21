@@ -63,7 +63,7 @@ const IO_ERROR: &str = "Cannot access the row rule store";
 
 impl Rule {
     pub fn validate(&self, server: &McpServer) -> Result<(), String> {
-        if !server.rule_access {
+        if !server.trusted_session {
             return Err("Row rules require an identified account".into());
         }
         if self.action != Action::Apply && !server.allow_index {

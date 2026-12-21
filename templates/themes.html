@@ -17,6 +17,13 @@ input[type=checkbox]{width:auto;margin-right:.5em}details{margin-bottom:12px}sum
 <label>起点 URL（1行に1件）<textarea name="seeds" required></textarea></label>
 <label>キーワード（カンマ区切り）<input name="keywords" required placeholder="検索, search"></label>
 <label>除外ドメイン（カンマ区切り）<input name="exclude"></label>
+<details><summary>専用索引と利用者</summary>
+<label><input name="isolated" type="checkbox">専用索引だけに登録する</label>
+<small>新規テーマで選択します。共有と専用の切り替えには別のテーマ名を使います。登録済みの専用テーマで起点や対象範囲を変えると旧索引の公開が終了し、再巡回が必要です。</small>
+<label>閲覧者（エージェント名をカンマ区切り）<input name="readers"></label>
+<label>更新担当者（閲覧も許可）<input name="managers"></label>
+<label>追加で許可するオリジン（1行に1件）<textarea name="origins" placeholder="https://docs.example.org"></textarea></label>
+<small>起点と同じオリジンは自動で許可します。各利用者には対応するツールと操作権限も必要です。</small></details>
 <fieldset>
 <label>最大ページ数<input name="max_pages" type="number" min="1" max="100" value="20" required></label>
 <label>ホスト別上限<input name="per_host" type="number" min="1" value="10" required></label>
@@ -58,15 +65,17 @@ function show(){
  const item=items[themes.selectedIndex]
  if(!item)return
  editor.reset()
+ editor.elements.namedItem('isolated').checked=Boolean(item.theme.access)
  editor.elements.namedItem('stop').checked=Boolean(item.theme.stop_when)
- for(const [k,v] of Object.entries({...item.theme,...item.theme.stop_when})){
+ for(const [k,v] of Object.entries({...item.theme,...item.theme.stop_when,...item.theme.access})){
    const field=editor.elements.namedItem(k)
    if(!field)continue
    if(field.type==='checkbox')field.checked=Boolean(v)
-   else field.value=Array.isArray(v)?v.join(k==='seeds'?'\n':', '):v
+   else field.value=Array.isArray(v)?v.join(k==='seeds'||k==='origins'?'\n':', '):v
  }
  const p=item.progress, exploration=p?.exploration
  const lines=[p?p.status+' · 取得 '+p.processed+' 件 · 登録 '+p.indexed+' 件 · エラー '+p.errors+' 件 '+p.message:'未巡回']
+ if(p?.generation)lines.push('公開世代 '+p.generation)
  if(exploration){
    const reason={coverage_saturated:'必要語充足と増分低下で早期終了',frontier_exhausted:'探索候補を消化',page_budget:'ページ上限',cancelled:'中断',failed:'失敗'}
    if(exploration.reason)lines.push(reason[exploration.reason]||exploration.reason)
@@ -89,6 +98,14 @@ themes.onchange=show
 byId('load').onclick=handle(()=>reload(themes.value))
 editor.onsubmit=handle(async()=>{
  const theme=Object.fromEntries(new FormData(editor))
+ const access={}
+ for(const key of ['readers','managers','origins']){
+   access[key]=theme[key].split(key==='origins'?'\n':',').map(x=>x.trim()).filter(Boolean)
+   delete theme[key]
+ }
+ if(theme.isolated)theme.access=access
+ else if(Object.values(access).some(list=>list.length))throw Error('利用者やオリジンの指定には専用索引を選択してください。')
+ delete theme.isolated
  for(const key of ['include_feeds','include_sitemaps'])theme[key]=Boolean(theme[key])
  if(!theme.restrict_css.trim())delete theme.restrict_css
  if(theme.stop)theme.stop_when={required_terms:theme.required_terms.split(',').map(t=>t.trim()).filter(Boolean),

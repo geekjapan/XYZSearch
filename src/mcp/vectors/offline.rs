@@ -45,6 +45,7 @@ impl Scope {
     fn authorize(&self, owner: &str, theme: Option<&str>) -> Result<(), &'static str> {
         if theme.is_some_and(|name| name != self.theme)
             || !owner.is_empty() && !self.agents.contains(owner)
+            || !crate::mcp::jobs::themes::permits_vector_scope(&self.theme)
         {
             return Err(NO_SCOPE);
         }
