@@ -1,0 +1,30 @@
+{
+  "revision": "1.93.0",
+  "archive": {
+    "url": "https://archives.boost.io/release/1.93.0/source/boost_1_93_0.tar.bz2",
+    "sha256": "f398a9271c363c7a6bb51f57734db9226dd8a89be2bad6792ba906c9e5b0febb"
+  },
+  "license_sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+  "publication": {
+    "www.boost.org.robots": {
+      "url": "https://www.boost.org/robots.txt",
+      "status": 200,
+      "sha256": "e5c4b84484ee4216e9373be99380320c25dd94805f99f0a805846f087636553f"
+    },
+    "archives.boost.io.404": {
+      "url": "https://archives.boost.io/robots.txt",
+      "status": 404,
+      "sha256": "7b61a0032297d2b400d3dd5e69556a8ca31adb717464c247aaf997f4b4de26f6"
+    },
+    "boost-release": {
+      "url": "https://www.boost.org/releases/latest/",
+      "status": 200,
+      "sha256": "9666e491988d84746c9e23566a9119414a422c9f6c821884582f618aa04cf2b4"
+    },
+    "boost-reference": {
+      "url": "https://www.boost.org/doc/libs/1_93_0/doc/html/boost_asio/reference.html",
+      "status": 200,
+      "sha256": "62a02308f4c7b74d8446f6b1383d054ff445bcdf8c9452c2c9ed5b55c05a6263"
+    }
+  }
+}
