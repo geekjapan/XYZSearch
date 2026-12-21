@@ -111,6 +111,11 @@ class Stage(unittest.TestCase):
             if lang == 'en':
                 self.stage('one', *args, success=False)
         self.assertEqual(self.stage('pair', *args)['added'], 2)
+        self.assertTrue(self.stage('cached', *args)['reused_manifest'])
+        self.index('delete-url', 'https://docs.python.org/3/tutorial/index.html', directory=self.base / 'index')
+        repaired = self.stage('repaired', *args)
+        self.assertFalse(repaired['reused_manifest'])
+        self.assertEqual(repaired['added'], 1)
         with ZipFile(self.root / 'en.zip', 'w') as archive:
             archive.writestr(ROOT + TUTORIAL, page('en', 'changed', release='3.15.4'))
         self.stage('mismatch', *args, success=False)
