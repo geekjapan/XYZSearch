@@ -1551,6 +1551,27 @@ mod tests {
     }
 
     #[test]
+    fn questions_about_a_named_type_rank_its_reference_before_incidental_members() {
+        let (_dir, index) = temp_index();
+        let reference = "https://manual.example/en/DrawSurface";
+        let member = "https://manual.example/en/DrawSurface/clear";
+        for candidate in [
+            page(reference, "DrawSurface", "The drawable area of an image."),
+            page(member, "DrawSurface.clear()", "Clear a pixel buffer."),
+        ] {
+            index.add(&candidate).unwrap();
+        }
+        index.commit().unwrap();
+
+        let query = "DrawSurface が描画する pixel buffer の用途";
+        assert_eq!(index.search(query, 1).unwrap()[0].url, reference);
+        assert_eq!(
+            index.search_range(query, 1..2, &[], &[], false).unwrap()[0].url,
+            member
+        );
+    }
+
+    #[test]
     fn reference_heading_beats_members_and_partial_matches_before_pagination() {
         let (_dir, index) = temp_index();
         let exact = "https://manual.example/lib/buffer.html";
