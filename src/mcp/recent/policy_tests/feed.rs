@@ -119,6 +119,27 @@ fn response(uri: Uri) -> Response {
             return axum::response::Redirect::temporary("http://other.example/not-a-target")
                 .into_response();
         }
+        "/editions" => return ([
+            ("content-type","application/atom+xml"),
+            ("x-robots-tag","max-snippet: 4")
+        ],format!(r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:at="http://purl.org/atompub/tombstones/1.0">
+            <entry xml:lang="ja"><id>urn:item:4</id><title>Rust 学習</title><link href="/shared"/>
+               <summary>先頭四字hidden-canary</summary><published>{today}</published></entry>
+            <at:deleted-entry ref="urn:item:5" when="{yesterday}T12:00:00Z"/>
+            <entry xml:lang="en"><id>urn:item:5</id><title>Rust guide</title><link href="/shared"/>
+               <published>{today}</published><updated>{today}T00:00:00Z</updated></entry>
+            <entry xml:lang="en-US"><id>urn:item:5</id><title>Rust guide (older)</title><link href="/shared"/>
+               <published>{today}</published><updated>{yesterday}T17:00:00Z</updated></entry>
+            <entry><id>urn:item:6</id><title>Rust copy</title><link href="https://web.example/doc?utm_source=feed"/>
+               <summary>cross-origin-canary</summary><published>{today}</published></entry>
+            <entry><title>Rust link</title><link href="https://x.com/example/status/1234"/>
+               <summary>social-canary</summary><published>{today}</published></entry>
+        </feed>"#)).into_response(),
+        "/overflow" => {
+            let mut items=vec![json!({"title":"irrelevant"});1000];
+            items.push(json!({"title":"Rust","date_published":today.to_string(),"url":"http://tech.example/over"}));
+            return ([("content-type","application/feed+json")],json!({"items":items}).to_string()).into_response();
+        }
         "/many" => {
             let items:Vec<_>=(0..12).map(|i|json!({
               "id":i.to_string(),"title":"Rust", "summary":"hidden-canary",
@@ -415,6 +436,8 @@ async fn a_feed_sample_is_bounded_and_never_verifies_a_claim_about_a_linked_docu
     assert_eq!(out["comparison"]["feed"]["status"], "partial");
     assert_eq!(out["comparison"]["feed"]["has_more"], true);
     assert_eq!(out["timeline"].as_array().unwrap().len(), 10);
+    assert_eq!(out["comparison"]["feed"]["result_limit"], 10);
+    assert_eq!(out["comparison"]["feed"]["omitted_by_limit"], 2);
     assert_eq!(out["verification"]["exact_mentions"], json!([]));
     assert!(!out.to_string().contains("canary"));
     for row in out["timeline"].as_array().unwrap() {
@@ -436,4 +459,51 @@ async fn a_feed_sample_is_bounded_and_never_verifies_a_claim_about_a_linked_docu
             .count(),
         4
     );
+}
+
+#[tokio::test]
+async fn a_republished_translation_is_distinct_while_search_and_tracking_copies_merge() {
+    let (server, hits) = site().await;
+    let client = connect(server).await;
+    let mut args = feed_query(&["editions"]);
+    args["sources"] = json!(["web", "feed"]);
+    let out = call(&client, "research_sources", args).await;
+    assert!(!out.to_string().contains("canary"));
+    let rows = out["timeline"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "{out}");
+    let web = rows
+        .iter()
+        .find(|r| r["url"] == "https://web.example/doc")
+        .unwrap();
+    assert_eq!(web["evidence"], "search_snippet");
+    assert_eq!(web["snippet"], "Web snippet");
+    assert_eq!(web["feed_sources"][0]["entry_id"], "urn:item:6");
+    assert_eq!(web["source_dates"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        rows.iter().find(|r| r["title"] == "Rust link").unwrap()["evidence"],
+        "url_only"
+    );
+    let editions: Vec<_> = rows
+        .iter()
+        .filter(|r| r["url"] == "http://tech.example/shared")
+        .collect();
+    assert_eq!(editions.len(), 2);
+    let ja = editions.iter().find(|r| r["title"] == "Rust 学習").unwrap();
+    assert_eq!(ja["snippet"], "先頭四字");
+    let en = editions
+        .iter()
+        .find(|r| r["title"] == "Rust guide")
+        .unwrap();
+    assert_eq!(en["feed_sources"][0]["language"], "en");
+    assert_eq!(hits.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn the_extra_row_used_to_detect_more_never_becomes_evidence() {
+    let (server, _) = site().await;
+    let client = connect(server).await;
+    let out = call(&client, "get_trends", feed_query(&["overflow"])).await;
+    assert_eq!(out["timeline"], json!([]));
+    assert_eq!(out["comparison"]["feed"]["has_more"], true);
+    assert_eq!(out["comparison"]["feed"]["feeds"][0]["examined"], 1000);
 }

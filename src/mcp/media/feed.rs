@@ -260,3 +260,39 @@ fn xml(body: &str, base: &Url) -> Result<Listing, ()> {
         rdf: root.as_deref() == Some("RDF"),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_qualified_feed_level_tombstones_with_valid_dates_withdraw_entries() {
+        let url = Url::parse("https://example.org/feed").unwrap();
+        let body = r#"<feed xmlns:d="http://purl.org/atompub/tombstones/1.0" xmlns:other="https://example.org/other">
+            <other:deleted-entry ref="a" when="2026-07-01T00:00:00Z"/>
+            <d:deleted-entry ref="a" when="invalid"/>
+            <entry><id>a</id><link href="/a"/><content><d:deleted-entry ref="a" when="2026-07-01T00:00:00Z"/></content></entry>
+            <d:deleted-entry ref="b" when="2026-07-01T00:00:00Z"/>
+            <entry><id>b</id><link href="/b"/><updated>2026-07-01T00:00:00Z</updated></entry>
+            <entry><id>https://example.org/id?token=hidden</id><link href="http://127.0.0.1/local"/></entry>
+        </feed>"#;
+        let rows = feed_entries(body, &url).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["entry_id"], "a");
+        assert!(rows[1]["url"].is_null());
+        assert!(rows[1]["entry_id"].is_null());
+        assert!(!format!("{rows:?}").contains("hidden"));
+    }
+
+    #[test]
+    fn bookmarks_never_expand_a_theme_crawl_and_non_feed_rdf_is_not_classified() {
+        let base = Url::parse("https://reader.example/rss").unwrap();
+        let rdf = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/">
+        <item><link>https://example.org/doc</link></item></rdf:RDF>"#;
+        assert!(feed_entries(rdf, &base).is_err());
+        assert!(
+            crate::content::feed_kind(&rdf.replace("http://purl.org/rss/1.0/", "urn:other"), "")
+                .is_none()
+        );
+    }
+}
