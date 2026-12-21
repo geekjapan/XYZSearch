@@ -52,3 +52,17 @@ unset XYZ_TEST_JS
 cargo test --locked --offline --release --test access_pages -- --ignored --exact measure_visibility --nocapture
 XYZ_TEST_JS=1 cargo test --locked --offline --release --test access_pages -- --ignored --exact measure_visibility --nocapture
 ```
+
+## 計測結果
+
+Linux の共有ホストで Rust の release ビルド、Node.js 22.22.0、Playwright 1.65.2、Firefox 159.0 を使い、両版の実行順を交互に変えて各 5 回測定しました。表の単位はミリ秒です。各回の中央値と p95 をそれぞれ 5 回の中央値で示し、括弧内は p95 の最小値と最大値です。
+
+| 処理 | 毎回の標本数 | 変更前の中央値 | 変更後の中央値 | 変更前の p95 | 変更後の p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 静的 HTML の解析と Markdown 生成 | 250 | 0.095 | 0.102 | 0.111 (0.107〜0.112) | 0.113 (0.110〜0.116) |
+| 静的な API 取得 | 250 | 0.885 | 0.882 | 0.939 (0.922〜0.987) | 0.933 (0.902〜0.946) |
+| Firefox で描画した API 取得 | 5 | 1,707.1 | 1,723.3 | 1,738.2 (1,722.1〜1,834.2) | 1,766.5 (1,741.4〜2,171.6) |
+
+静的 HTML と Firefox のどちらでも、20 項目のうち欠けた項目数は 1 から 0 に、本文への除外対象の混入は 17 か所から 0 か所になりました。各版の本文要求は事前の 1 件を含めて静的 HTML が 1,255 件、Firefox が 30 件で、追加要求は 0 件です。Firefox の p95 は毎回 5 件中の最大値に当たり、起動時間も含みます。小さな差から処理速度の優劣は判断できません。
+
+GNU time の `%M` で測った 5 回の最大 RSS は、静的 HTML で 26,008 KiB から 26,048 KiB、Firefox で 369,076 KiB から 369,196 KiB でした。ブラウザの全プロセスの合計メモリ量は測定していません。実行ファイルは `xyzsearch` が 38,856,656 バイトから 38,905,048 バイト、`rustxng-index` が 17,402,224 バイトから 17,422,384 バイトになりました。
