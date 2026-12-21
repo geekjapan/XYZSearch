@@ -139,7 +139,41 @@ test('scoped role references bind to the observed control, owner and document', 
   }
   await request('interact', { id: bounded.id, actions: Array(13).fill(named('設定')) }, 400);
   await request('interact', { id: bounded.id, actions: [{...named('設定'), selector: 'button'}] }, 400);
+  await t.test('a name outside the returned range still makes a target ambiguous', async () => {
+    await request('interact', { id: bounded.id, accessibility: { ...display, max_items: 2 } });
+    await request('interact', { id: bounded.id, actions: [named('Next')] }, 422);
+  });
   await request('close', { id: bounded.id });
+
+  await t.test('moving the scope selector cannot authorize an old or replacement button', async () => {
+    const page = await request('create', { accessibility: display });
+    await pages.at(-1).evaluate(() => {
+      const root = document.querySelector('#panel');
+      const copy = root.cloneNode(true);
+      root.id = 'previous';
+      document.body.append(copy);
+    });
+    await request('interact', { id: page.id, actions: [reference(page.accessibility.items[0].ref)] }, 422);
+    await request('interact', { id: page.id, actions: [named('設定')] }, 422);
+    await request('close', { id: page.id });
+  });
+
+  await t.test('typed values echoed into accessible names, titles and prose stay private', async () => {
+    const page = await request('create', { accessibility: display });
+    await pages.at(-1).locator('#query').evaluate(el => {
+      el.oninput = () => {
+        document.title = el.value;
+        document.querySelector('#toggle').setAttribute('aria-label', 'Edit ' + el.value);
+        document.querySelector('#branch').textContent = '入力した内容 ' + el.value;
+      };
+    });
+    const update = await request('interact', { id: page.id, accessibility: display, actions: [
+      { type: 'write', target: { role: 'textbox', name: 'Search' }, text: 'echo-canary' },
+    ] });
+    assert.doesNotMatch(JSON.stringify(update), /canary/);
+    assert.doesNotMatch(JSON.stringify(await request('interact', { id: page.id })), /canary/);
+    await request('close', { id: page.id });
+  });
 
   const gate = await request('create', { accessibility: display });
   await pages.at(-1).locator('#first').evaluate(el => {
