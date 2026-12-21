@@ -67,16 +67,31 @@ async fn row_rules() {
     let hits = Arc::new(AtomicUsize::new(0));
     let count = hits.clone();
     let source = "<li data-sku='public-product' data-token='secret-token'><input value='private-input'><a href='/item'>Tea</a><b itemprop='price' class='price'>¥190</b></li>";
+    let changed = "<li data-sku='public-product'><a href='/item'>Tea</a><div><b itemprop='price'>¥240</b></div></li>";
     let pages = Router::new()
-        .route("/robots.txt",get(|| async {"User-agent: *\nAllow: /\n"}))
-        .route("/start",get(move || async move {Redirect::temporary(&destination)}))
-        .route("/initial",get(move ||async move {Html(source)}))
-        .route("/private",get(move ||async move {([("x-robots-tag","noindex")],Html(source))}))
-        .route("/changed",get(||async {Html("<li data-sku='public-product'><a href='/item'>Tea</a><div><b itemprop='price'>¥240</b></div></li>")}))
-        .layer(axum::middleware::from_fn(move |req: Request<Body>, next:axum::middleware::Next|{
-            if req.uri().path()!="/robots.txt"{count.fetch_add(1,Ordering::SeqCst);}
-            async move {next.run(req).await}
-        }));
+        .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
+        .route(
+            "/start",
+            get(move || async move { Redirect::temporary(&destination) }),
+        )
+        .route("/initial", get(move || async move { Html(source) }))
+        .route(
+            "/private",
+            get(move || async move { ([("x-robots-tag", "noindex")], Html(source)) }),
+        )
+        .route(
+            "/meta",
+            get(move || async move { Html(format!("<meta name=robots content=noindex>{source}")) }),
+        )
+        .route("/changed", get(move || async move { Html(changed) }))
+        .layer(axum::middleware::from_fn(
+            move |req: Request<Body>, next: axum::middleware::Next| {
+                if req.uri().path() != "/robots.txt" {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+                async move { next.run(req).await }
+            },
+        ));
     let service = tokio::spawn(async move { axum::serve(listener, pages).await.unwrap() });
     let mut settings = Settings::defaults();
     settings.engines.clear();
@@ -120,6 +135,9 @@ async fn row_rules() {
     for owner in ["reader", "limited"] {
         call(&app, owner, &args, denied).await;
     }
+    let mut credentialed = args.clone();
+    credentialed["url"] = json!(format!("{base}/initial?token=fixture"));
+    call(&app, "first", &credentialed, denied).await;
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     let legacy = json!({
         "url":final_url,"syntax":"xpath","selector":"//li","fields":{"price":".//b"},
@@ -164,6 +182,8 @@ async fn row_rules() {
     let mut restricted = args.clone();
     restricted["url"] = json!(format!("{base}/private"));
     restricted["rule"]["version"] = json!(2);
+    call(&app, "first", &restricted, denied).await;
+    restricted["url"] = json!(format!("{base}/meta"));
     call(&app, "first", &restricted, denied).await;
     args["rule"] = json!({"action":"apply","id":"catalog","version":1});
     args["url"] = json!(format!("{base}/changed"));
