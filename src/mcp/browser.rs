@@ -475,6 +475,10 @@ mod tests {
             assert_eq!(body["id"], ID);
         } else {
             assert_eq!(body["url"], url);
+            assert_eq!(
+                body["robotsPolicy"]["rules"],
+                json!([{"allow":false, "pattern":"/blocked"}])
+            );
         }
         let text = match op.as_str() {
             "create" => "Ready",
@@ -499,6 +503,23 @@ mod tests {
             "id":ID, "url":url, "title":"Sample",
             "html":format!("<title>Sample</title><main><button>Save</button><p>{text}</p><a href='/again'>Again</a></main>")
         }))
+    }
+
+    #[test]
+    fn automatic_browser_candidates_respect_page_and_link_nofollow() {
+        for (meta, tags, expected) in [
+            ("", json!([]), true),
+            ("<meta name=robots content=none>", json!([]), false),
+            ("", json!(["nofollow"]), false),
+        ] {
+            let document: Document = serde_json::from_value(json!({
+                "url":"https://example.org/", "title":"Article", "xRobotsTag": tags,
+                "html": format!("{meta}<a href='/article'>Article</a><a href='/skip' rel='nofollow'>Skip</a>"),
+            })).unwrap();
+            let page = document.snapshot();
+            assert_eq!(page.controls[0].same_origin_link, expected);
+            assert!(!page.controls[1].same_origin_link);
+        }
     }
 
     #[tokio::test]

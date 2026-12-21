@@ -648,6 +648,7 @@ mod tests {
                 format!("http://example.com:{}/final", addr.port())
             );
             assert_eq!(request["formats"], json!(["screenshot"]));
+            assert_eq!(request["robotsPolicy"]["rules"], json!([]));
             let data = match CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => {
                     json!({"warning":"The engine used does not support the following features: screenshot"})

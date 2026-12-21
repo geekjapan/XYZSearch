@@ -72,6 +72,9 @@ test('capture sessions', async t => {
   async function scrape(path, options, expected = 200, operation = 'scrape') {
     const body = { url: 'https://fixture.invalid/' + path, owner: 'renderer', renderOnly: true,
                    actions: [{ type: 'wait', milliseconds: 500 }], ...options };
+    if (!Object.hasOwn(body, 'robotsPolicy')) {
+      body.robotsPolicy = { origin: new URL(body.url).origin, delayMs: 0, rules: [] };
+    }
     let reply, status = 200;
     await handler({ params: { operation }, body }, {
       status(code) { status = code; return this; },
@@ -98,6 +101,36 @@ test('capture sessions', async t => {
       const page = await scrape('restricted', { renderOnly, actions: [] });
       assert.deepEqual(page.xRobotsTag, ['nosnippet']);
     }
+  });
+
+  await t.test('disallowed documents and resources stop before reaching the network guard', async () => {
+    const robotsPolicy = { origin: 'https://fixture.invalid', delayMs: 0, rules: [
+      { allow: false, pattern: '/other' },
+      { allow: false, pattern: '/blocked/*' },
+      { allow: true, pattern: '/blocked/article$' },
+      { allow: false, pattern: '/app.js' },
+    ] };
+    const args = { robotsPolicy, renderOnly: false, actions: [] };
+    for (const path of ['blocked/item', '%62locked/item', 'blocked/article?other=1']) {
+      guarded.length = 0;
+      await scrape(path, args, 502);
+      assert.deepEqual(guarded, []);
+    }
+    guarded.length = 0;
+    await scrape('blocked/article', args);
+    assert.deepEqual(guarded, ['https://fixture.invalid/blocked/article']);
+    guarded.length = 0;
+    await scrape('navigate', { ...args, actions: [{ type: 'wait', milliseconds: 150 }] }, 502);
+    assert.deepEqual(guarded, ['https://fixture.invalid/navigate']);
+    guarded.length = 0;
+    const name = 'abcdef0123456789'.repeat(2);
+    const doc = { url: 'https://fixture.invalid/ready', html: '<script src="/app.js"></script><p>Article</p>', headers: {} };
+    fs.writeFileSync(path.join(directory, name), JSON.stringify(doc));
+    const rendered = await scrape('ready', { robotsPolicy, autoSnapshot: true, initialDocument: name });
+    assert.match(rendered.html, /Article/);
+    assert.deepEqual(guarded, []);
+    await scrape('ready', { robotsPolicy: null }, 502);
+    assert.deepEqual(guarded, []);
   });
 
   const token = '0123456789abcdef'.repeat(2);
@@ -152,7 +185,7 @@ test('capture sessions', async t => {
       fs.writeFileSync(file, JSON.stringify({ ...document, url, html }));
       const result = await scrape(target, options, 502);
       assert.deepEqual(result, { error: 'Browser operation failed' });
-      assert.deepEqual(guarded, ['https://fixture.invalid/' + guardedTarget]);
+      assert.deepEqual(guarded, action === 'location.reload()' ? ['https://fixture.invalid/' + guardedTarget] : []);
     }
   });
 
