@@ -95,9 +95,10 @@ stdio 対応クライアントの設定例です。作業ディレクトリで�
 - `research` は `query` を受け取り、`depth=2` で追加検索と根拠の抽出を行います。`depth=3` で関連ページも巡回する場合は直接取得権限が必要です。ローカル限定の構成では関連ページの取得を省略します。
 - `deep_research` はLLM未設定時に根拠資料を返します。LLMを設定した場合、検索語や取得した本文が設定先に送られることがあります。レポートの引用番号を検証し、取得済みの URL から出典一覧を生成します。番号の欠落・範囲外などでレポートを採用できないときは根拠資料を返します。引用先が主張を裏付けるかどうかは確認してください。
 - 直近30日の出典付きレポートには `research_recent` に `{"question":"Rustの最近のリリース","mode":"auto","output":"report"}` を渡します。日付不明の結果は除外します。`mode=local` は設定済みのLLMも呼び出さず、根拠資料を返します。SNSを指定して反響や記事数を比較するには、別途 [research_sources と compare_sources](docs/recent.md) を使います。
+- [取得、索引、リンク探索の制限](docs/crawl-policy.md)に、robots.txt を確認できない場合の保留、抜粋の制限、再収集時の削除、ホストごとの待機時間をまとめています。
 - `crawl_site` の入力例は `{"url":"https://example.org/","max_depth":2,"max_pages":25,"index":true}` です。同一オリジン内で最大100ページ、深さ5まで巡回します。複数URLの個別取得には `batch_scrape` を使います。索引書き込みは XYZ_ALLOW_INDEX=1 と index=true の両方が必要です。
 - `get_job_status` と `get_job_results` に job_id を渡し、cursor=0 から1件ずつ取得します。キャンセルは `cancel_job`、再開は `resume_job` です。stdio終了時に中断されたジョブも同じ保存先とIDで再開できます。
-- 巡回ジョブでは `processed` が処理した URL 数、`errors` が失敗数です。成功分を取得本文の SHA-256 で照合し、`unique_bodies` と `duplicates` に分けます。`indexed` は登録件数です。重複ページも上限に含め、リンクをたどります。同じジョブ内で登録済みの本文は再登録しません。`page.requested_url` は要求した URL、`page.url` は取得先、重複時の `page.duplicate_of` は最初の要求 URL です。照合履歴は再開後も保持します。更新前に開始したジョブには過去の照合履歴がないため、全体を比較する場合は新しいジョブで再収集してください。
+- 巡回ジョブでは `processed` が処理した URL 数、`errors` が失敗数です。成功分を取得本文の SHA-256 で照合し、`unique_bodies` と `duplicates` に分けます。`indexed` は登録件数です。重複ページも上限に含め、リンクをたどります。同じジョブ内で登録済みの本文は通常は再登録せず、索引の削除や抜粋制限が必要な場合は反映します。`page.requested_url` は要求した URL、`page.url` は取得先、重複時の `page.duplicate_of` は最初の要求 URL です。照合履歴は再開後も保持します。更新前に開始したジョブには過去の照合履歴がないため、全体を比較する場合は新しいジョブで再収集してください。
 - ジョブは XYZ_JOB_DIR（既定 .xyz-jobs）に保存されます。同じ管理者トークンや保存先を共有すると互いのジョブを読めます。チームで使う場合は下記のエージェント別トークンを設定し、保存先へのアクセスを制限してください。
 
 [Docker ComposeとFirecrawlの導入手順](docs/deploy.md)に Streamable HTTP と任意の Ollama 設定があります。実装中の項目は [GitHub Issues](https://github.com/geekjapan/XYZSearch/issues) を参照してください。

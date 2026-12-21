@@ -347,7 +347,7 @@ components:
           description: "RSS/Atom/JSON feeds advertised via link[rel=alternate] (resolved, max 8)"
         robots:
           type: string
-          description: 'Indexing restrictions merged from meta[name=robots] and X-Robots-Tag (e.g. "noindex,nofollow"). Omitted when unrestricted'
+          description: 'Combined meta and X-Robots-Tag restrictions. noindex, nofollow, nosnippet and max-snippet:N apply independently. Omitted when unrestricted'
         alternates:
           type: object
           additionalProperties: { type: string }
@@ -419,7 +419,7 @@ components:
         modified: { type: string, description: "Update time declared via article:modified_time etc." }
         robots:
           type: string
-          description: 'Indexing restrictions merged from meta[name=robots] and X-Robots-Tag (e.g. "noindex,nofollow"). Omitted when unrestricted'
+          description: 'Combined meta and X-Robots-Tag restrictions. noindex, nofollow, nosnippet and max-snippet:N apply independently. Omitted when unrestricted'
         next: { type: string, description: "rel=next of the Link header resolved against the delivered URL (RFC 8288 pagination)" }
         prev: { type: string, description: "rel=prev of the Link header resolved against the delivered URL" }
         redirects: { type: integer, description: "Number of redirects followed to the final URL (omitted when delivered directly)" }
@@ -1132,8 +1132,10 @@ paths:
         Follows same-origin links breadth-first from the seed and returns each page's
         structured Markdown, title and fingerprint. Cut off by page count, depth and an
         overall 90-second deadline.
-        robots.txt (including Crawl-delay) and the nofollow of meta / X-Robots-Tag are
-        respected; failed pages stay `status: "error"`. PDF pages are leaves that return
+        A missing robots.txt permits crawling. Network failures, partial responses, 429
+        and 5xx defer the request. The reader respects Crawl-delay and Retry-After
+        and defers waits over six seconds. Page and link nofollow prevent expansion.
+        Failed pages stay `status: "error"`. PDF pages are leaves that return
         extracted text and do not expand the frontier.
         Each page's `url` is the final delivered URL (after redirects). An http→https
         redirect of the seed counts as an origin change and fails (`/scrape` follows it).
