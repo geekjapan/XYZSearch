@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Chromium, no network. Drive the handler mounted by the production worker.
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { chromium } = require('playwright');
+
+const origin = 'https://fixture.invalid';
+const display = { scope: '#panel' };
+const reference = ref => ({ type: 'click', target: { ref } });
+const named = name => ({ type: 'click', target: { role: 'button', name } });
+const pageHtml = `<!doctype html><html lang="ja"><title>Fixtures</title>
+  <button>Outside</button>
+  <main id="panel">
+    <button id="toggle" aria-expanded="false">設定</button>
+    <button id="first">Next</button><button id="second">Next</button>
+    <label for="query">Search</label><input id="query" value="prefilled-canary">
+    <input type="password" aria-label="Password" value="password-canary">
+    <textarea aria-label="Notes">textarea-canary</textarea>
+    <button hidden>Hidden</button>
+    <div><button>Nested</button></div>
+    <div id="branch"></div>
+  </main>
+  <script>
+    const toggle = document.querySelector('#toggle');
+    toggle.onclick = () => {
+      const open = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttribute('aria-expanded', String(open));
+      document.querySelector('#branch').innerHTML = open ? '<button>適用</button>' : '';
+    };
+    document.addEventListener('click', e => { if (e.target.id) console.log('clicked:' + e.target.id); });
+  </script></html>`;
+
+async function harness(t, html = pageHtml) {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  let handler;
+  const clicks = [], pages = [];
+  Object.assign(globalThis, {
+    ALLOW_LOCAL_WEBHOOKS: false, PROXY_SERVER: undefined,
+    app: { post(path, callback) { handler = callback; } },
+    pageSemaphore: { getAvailablePermits: () => 2, acquire() {}, release() {} },
+    InsecureConnectionError: class extends Error {},
+    assertSafeTargetUrl(url) { assert.equal(new URL(url).origin, origin); },
+    async createContext() {
+      const context = await browser.newContext({ offline: true, serviceWorkers: 'block' });
+      context.on('page', page => {
+        pages.push(page);
+        page.on('console', message => {
+          if (message.text().startsWith('clicked:')) clicks.push(message.text().slice(8));
+        });
+      });
+      await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
+      return { context, securityState: {} };
+    },
+  });
+  await import('./sessions.ts');
+  async function request(operation, args = {}, expected = 200) {
+    let status = 200, reply;
+    const body = { owner: 'reader', url: origin + '/demo', actions: [],
+      robotsPolicy: { origin, rules: [], delayMs: 0 }, ...args };
+    await handler({ params: { operation }, body }, {
+      status(code) { status = code; return this; },
+      json(value) { reply = value; },
+    });
+    assert.equal(status, expected, operation);
+    return reply;
+  }
+  return { request, clicks, pages, browser };
+}
+
+test('scoped role references bind to the observed control, owner and document', async t => {
+  process.env.XYZ_BROWSER_TTL_MS = '3500';
+  const { request, clicks, pages } = await harness(t);
+  const initial = await request('create');
+  assert.equal(initial.accessibility, undefined);
+  const { id } = initial;
+  const read = (actions, accessibility = { ...display, diff: true }, code) =>
+    request('interact', { id, actions, accessibility }, code);
+  const full = await read([], display);
+  assert.equal(full.accessibility?.mode, 'full');
+  const items = full.accessibility.items;
+  assert.deepEqual(items.map(control => control.name), ['設定', 'Next', 'Next', 'Search', 'Notes', 'Nested']);
+  assert.ok(items.every(i => /^[a-f0-9]{24}$/.test(i.ref)));
+  assert.equal(new Set(items.map(i => i.ref)).size, items.length);
+  assert.equal(items[0].state.expanded, false);
+  assert.doesNotMatch(JSON.stringify(full), /(?:password|prefilled|textarea)-canary/);
+  await read([named('Next')], display, 422);
+  await request('interact', { id, actions: [reference(items[1].ref)], owner: 'other' }, 404);
+  const other = await request('create', { accessibility: display });
+  await request('interact', { id: other.id, actions: [reference(items[1].ref)] }, 422);
+  await request('close', { id: other.id });
+  assert.deepEqual(clicks, []);
+
+  const delta = (await read([named('設定')])).accessibility;
+  assert.equal(delta.mode, 'diff');
+  assert.equal(delta.items, undefined);
+  assert.deepEqual(delta.added.map(i => i.name), ['適用']);
+  assert.deepEqual(delta.removed, []);
+  assert.equal(delta.changed.length, 1);
+  assert.equal(delta.changed[0].ref, items[0].ref);
+  assert.equal(delta.changed[0].state.expanded, true);
+  const closed = (await read([reference(items[0].ref)])).accessibility;
+  assert.deepEqual(closed.removed, [delta.added[0].ref]);
+  assert.deepEqual(clicks, ['toggle', 'toggle']);
+
+  const written = await read([{ type: 'write', target: { ref: items[3].ref }, text: 'typed-canary' }]);
+  assert.doesNotMatch(JSON.stringify(written), /canary/);
+  assert.equal(await pages[0].locator('#query').inputValue(), 'typed-canary');
+  await read([reference(items[2].ref)]);
+  assert.deepEqual(clicks, ['toggle', 'toggle', 'second']);
+  await pages[0].evaluate(() => {
+    const el = document.querySelector('#second');
+    el.replaceWith(el.cloneNode(true));
+  });
+  await read([reference(items[2].ref)], display, 422);
+  const swapped = (await read([])).accessibility;
+  assert.deepEqual(swapped.removed, [items[2].ref]);
+  assert.notEqual(swapped.added[0].ref, items[2].ref);
+  await pages[0].locator('#toggle').evaluate(el => el.setAttribute('aria-label', 'Changed'));
+  await read([reference(items[0].ref)], display, 422);
+  assert.deepEqual(clicks, ['toggle', 'toggle', 'second']);
+  await pages[0].goto(origin + '/next');
+  await read([reference(items[1].ref)], display, 422);
+  const fresh = (await read([])).accessibility;
+  assert.equal(fresh.mode, 'full');
+  assert.notEqual(fresh.items[0].ref, items[0].ref);
+  await read([{ type: 'click', selector: '#first' }]);
+  assert.deepEqual(clicks, ['toggle', 'toggle', 'second', 'first']);
+  await request('close', { id });
+  await read([reference(fresh.items[0].ref)], display, 404);
+
+  const bounded = await request('create', { accessibility: { ...display, max_depth: 1, max_items: 2, max_chars: 6 } });
+  assert.equal(bounded.accessibility.truncated, true);
+  assert.deepEqual(bounded.accessibility.items.map(i => i.name), ['設定', 'Next']);
+  const limits = await request('interact', { id: bounded.id, actions: [], accessibility: { ...display, max_depth: 1 } });
+  assert.ok(!limits.accessibility.items.some(i => i.name === 'Nested'));
+  for (const invalid of [{scope: 'x >> y'}, {max_depth: 17}, {max_items: 81}, {max_chars: 4097}, {values:true}]) {
+    await request('interact', { id: bounded.id, accessibility: invalid }, 400);
+  }
+  await request('interact', { id: bounded.id, actions: Array(13).fill(named('設定')) }, 400);
+  await request('interact', { id: bounded.id, actions: [{...named('設定'), selector: 'button'}] }, 400);
+  await request('close', { id: bounded.id });
+
+  const gate = await request('create', { accessibility: display });
+  await pages.at(-1).locator('#first').evaluate(el => {
+    el.onclick = () => {
+      document.title = 'Just a moment...';
+      document.querySelector('#panel').prepend('Verify you are human to continue');
+    };
+  });
+  const blocked = await request('interact', { id: gate.id, actions: [
+    { type: 'click', selector: '#first' }, reference(gate.accessibility.items[2].ref),
+  ] }, 502);
+  assert.equal(blocked.challenged, true);
+  assert.deepEqual(clicks, ['toggle', 'toggle', 'second', 'first', 'first']);
+  await request('interact', { id: gate.id }, 404);
+
+  const expires = await request('create', { accessibility: display });
+  await new Promise(resolve => setTimeout(resolve, 3650));
+  await request('interact', { id: expires.id, actions: [reference(expires.accessibility.items[0].ref)] }, 404);
+});
