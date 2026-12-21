@@ -1996,7 +1996,14 @@ impl PageReader {
     fn discard_response(&self, url: &reqwest::Url, language: &AcceptLanguage) {
         let key = PageCache::key(url, language.as_str());
         self.page_cache.remove(&key);
-        self.remove_extracted(&key);
+        let mut extracted = self.lock_extracted();
+        *extracted.epoch(&key) += 1;
+        // A previously cacheable extraction may also live under the URL
+        // that redirected here. No other alias may retain a withdrawn copy.
+        extracted.entries.retain(|entry| {
+            entry.key != key && !matches!(&entry.validity, Validity::Redirected { chain, .. }
+                if chain.iter().any(|hop| hop[..url::Position::AfterQuery] == url[..url::Position::AfterQuery]))
+        });
     }
 
     fn remove_extracted(&self, key: &str) {
@@ -2138,9 +2145,7 @@ impl PageReader {
                         || (cache_key.is_none() && policy.max_age == Some(Duration::ZERO))
                 })
             {
-                let key = PageCache::key(&url, language.as_str());
-                self.page_cache.remove(&key);
-                self.remove_extracted(&key);
+                self.discard_response(&url, language);
             }
             // 304 is technically a redirection status but carries no
             // Location — it answers the conditional fetch, not a hop.
