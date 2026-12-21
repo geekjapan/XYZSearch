@@ -19,9 +19,16 @@ const MAX_REPLY: u64 = 2 << 20;
 struct Scope {
     theme: String,
     agents: HashSet<String>,
-    urls: HashSet<String>,
+    #[serde(deserialize_with = "scope_urls")]
+    urls: Arc<HashSet<String>>,
     #[serde(skip)]
     digest: String,
+}
+
+fn scope_urls<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Arc<HashSet<String>>, D::Error> {
+    HashSet::deserialize(input).map(Arc::new)
 }
 
 impl Scope {
@@ -310,7 +317,12 @@ pub(super) async fn search(server: &McpServer, a: Find) -> Result<Matches, Strin
             Worker::query(scope, &model, &a.query, a.timeout_ms.unwrap_or(5000)).await
         }
     };
-    let (response, vectors) = tokio::join!(server.searcher.search(request), dense);
+    let (response, vectors) = tokio::join!(
+        server
+            .searcher
+            .search_scoped_local(request, scope.urls.clone()),
+        dense
+    );
     if let Some(error) = response.error {
         return Err(error);
     }

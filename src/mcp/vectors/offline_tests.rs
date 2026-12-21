@@ -24,6 +24,9 @@ fn scope_requires_both_the_right_agent_and_the_right_theme() {
     assert!(scope.authorize("", None).is_ok());
     assert!(scope.authorize("allowed", Some("other")).is_err());
     assert!(scope.authorize("other", None).is_err());
+    assert!(Scope::parse(br#"{"theme":"docs","agents":[],"urls":[]}"#).is_err());
+    let oversize = json!({"theme":"docs","agents":[],"urls":["u".repeat(8193)]});
+    assert!(Scope::parse(&serde_json::to_vec(&oversize).unwrap()).is_err());
     assert!(Scope::parse(br#"{"theme":"", "agents":[], "urls":[]}"#).is_err());
     assert!(Scope::parse(br#"{"theme":"docs","agents":[],"urls":["a"],"extra":1}"#).is_err());
 }

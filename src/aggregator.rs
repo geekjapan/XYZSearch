@@ -2,7 +2,7 @@
 //! `searx/search/__init__.py`: engine selection, concurrent execution,
 //! per engine timeouts, suspensions, caching and result merging.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -362,8 +362,8 @@ async fn bounded_index_search(
     index: &Arc<LocalIndex>,
     text: String,
     loose: bool,
-    include_domains: Vec<String>,
-    exclude_domains: Vec<String>,
+    domains: (Vec<String>, Vec<String>),
+    urls: Option<Arc<HashSet<String>>>,
     window: std::ops::Range<usize>,
     deadline: Instant,
 ) -> Result<Vec<Hit>, IndexFailure> {
@@ -402,7 +402,15 @@ async fn bounded_index_search(
         } else {
             end
         };
-        index.search_range(&text, start..end, &include_domains, &exclude_domains, loose)
+        let (include_domains, exclude_domains) = domains;
+        index.search_scoped_range(
+            &text,
+            start..end,
+            &include_domains,
+            &exclude_domains,
+            loose,
+            urls.as_ref(),
+        )
     });
     match tokio::time::timeout_at(expires, task).await {
         Ok(Ok(Ok(hits))) => Ok(hits),
@@ -999,8 +1007,28 @@ impl Searcher {
 
     /// Run a search: this is the entry point used by the web layer.
     pub async fn search(&self, request: SearchRequest) -> SearchResponse {
+        self.measured_search(request, None).await
+    }
+
+    /// Offline semantic ranking has an exact URL allowlist for the main
+    /// index. Apply it before choosing the result window or capping hosts.
+    pub(crate) async fn search_scoped_local(
+        &self,
+        mut request: SearchRequest,
+        urls: Arc<HashSet<String>>,
+    ) -> SearchResponse {
+        request.mode = Some(SearchMode::LocalOnly);
+        request.include_raw_content = false;
+        self.measured_search(request, Some(urls)).await
+    }
+
+    async fn measured_search(
+        &self,
+        request: SearchRequest,
+        urls: Option<Arc<HashSet<String>>>,
+    ) -> SearchResponse {
         let started = std::time::Instant::now();
-        let response = self.search_inner(request).await;
+        let response = self.search_inner(request, urls).await;
         self.metrics.record_search_duration(started.elapsed());
         response
     }
@@ -1016,7 +1044,11 @@ impl Searcher {
         }
     }
 
-    async fn search_inner(&self, mut request: SearchRequest) -> SearchResponse {
+    async fn search_inner(
+        &self,
+        mut request: SearchRequest,
+        urls: Option<Arc<HashSet<String>>>,
+    ) -> SearchResponse {
         Metrics::incr(&self.metrics.searches, 1);
         let context = PluginContext {
             search_query: request.query.query_text(),
@@ -1100,9 +1132,9 @@ impl Searcher {
         let local_index = indexes
             .local
             .filter(|_| self.index_is_selected(&request, "local_index", mode));
-        let wiki_index = indexes
-            .wiki
-            .filter(|_| self.index_is_selected(&request, "wikipedia_index", mode));
+        let wiki_index = indexes.wiki.filter(|_| {
+            urls.is_none() && self.index_is_selected(&request, "wikipedia_index", mode)
+        });
         if engines.is_empty() && local_index.is_none() && wiki_index.is_none() {
             response.error = Some("no engine selected for this request".to_string());
             return response;
@@ -1160,8 +1192,11 @@ impl Searcher {
                 } else {
                     request.query.query_text()
                 };
-                let include_domains = request.include_domains.clone();
-                let exclude_domains = request.exclude_domains.clone();
+                let domains = (
+                    request.include_domains.clone(),
+                    request.exclude_domains.clone(),
+                );
+                let urls = urls.clone();
                 index_tasks.spawn(async move {
                     let started = Instant::now();
                     let search = |window| {
@@ -1169,8 +1204,8 @@ impl Searcher {
                             &index,
                             text.clone(),
                             loose,
-                            include_domains.clone(),
-                            exclude_domains.clone(),
+                            domains.clone(),
+                            urls.clone(),
                             window,
                             index_deadline,
                         )
@@ -2850,6 +2885,52 @@ mod orchestration_tests {
         assert_eq!(response.results[0].url, "https://docs.example/needle");
     }
 
+    #[tokio::test]
+    async fn scoped_keywords_recheck_permissions_and_live_generation_before_ranking() {
+        let remote = FakeEngine::build("remote", &["general"], 1, false);
+        let (_directory, searcher) = with_local_index(vec![remote.clone()]);
+        let index = searcher.local_index.get().unwrap();
+        searcher.local_index.snapshot.write().unwrap().wiki = Some(index.clone());
+        let mut request = SearchRequest::new(query("needle", &searcher.registry));
+        request.mode = Some(SearchMode::ExternalOnly);
+        let allowed = Arc::new(HashSet::from(["https://docs.example/needle".to_owned()]));
+        for _ in 0..2 {
+            let result = searcher
+                .search_scoped_local(request.clone(), allowed.clone())
+                .await;
+            assert_eq!(result.engines, ["local_index"]);
+            assert_eq!(result.results.len(), 1);
+            assert_eq!(result.results[0].url, "https://docs.example/needle");
+        }
+        // Same number of URLs, different scope. A deleted or absent URL
+        // does not authorize an arbitrary document in the current index.
+        let other = Arc::new(HashSet::from(["https://docs.example/other".to_owned()]));
+        let result = searcher
+            .search_scoped_local(request.clone(), other.clone())
+            .await;
+        assert!(result.results.is_empty());
+        // Replace a document without changing the count or the caller's scope.
+        index.remove("https://docs.example/needle").unwrap();
+        index
+            .upsert_page(&crate::localindex::Page {
+                url: "https://docs.example/other",
+                title: "Needle",
+                body: "needle",
+                lang: "en",
+                snippet: "",
+            })
+            .unwrap();
+        let changed = searcher.search_scoped_local(request.clone(), allowed).await;
+        assert!(changed.results.is_empty());
+        let current = searcher.search_scoped_local(request.clone(), other).await;
+        assert_eq!(current.results[0].url, "https://docs.example/other");
+        request.mode = Some(SearchMode::LocalOnly);
+        let regular = searcher.search(request).await;
+        assert!(regular.engines.contains(&"wikipedia_index".to_string()));
+        assert_eq!(regular.results[0].url, "https://docs.example/other");
+        assert!(remote.queries.lock().unwrap().is_empty());
+    }
+
     const JAPANESE_NEEDLE: &str = "https://docs.example/ja/needle";
 
     fn bilingual_index(engines: Vec<EngineHandle>) -> (tempfile::TempDir, Searcher) {
@@ -2932,8 +3013,8 @@ mod orchestration_tests {
             &searcher.local_index.get().unwrap(),
             "needle".into(),
             false,
-            Vec::new(),
-            Vec::new(),
+            (Vec::new(), Vec::new()),
+            None,
             0..LOCAL_PAGE_SIZE,
             deadline,
         )
@@ -2945,8 +3026,8 @@ mod orchestration_tests {
             &searcher.local_index.get().unwrap(),
             "needle".into(),
             false,
-            Vec::new(),
-            Vec::new(),
+            (Vec::new(), Vec::new()),
+            None,
             0..LOCAL_PAGE_SIZE,
             Instant::now() + Duration::from_secs(1),
         )
