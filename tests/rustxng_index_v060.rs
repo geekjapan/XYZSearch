@@ -985,3 +985,19 @@ fn malformed_or_oversized_embedding_batches_never_publish_vectors() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn inventory_only_lists_live_v4_document_identifiers_and_fingerprints() {
+    let dir = TempDir::new().unwrap();
+    let index = dir.path().join("index");
+    let ja = "https://example.org/ja/";
+    upsert(&index, ja, "Old", "obsolete", "en");
+    upsert(&index, ja, "資料", "日本語の本文", "ja");
+    let rows = json(&ok(&["inventory", "--index", index.to_str().unwrap()]));
+    assert_eq!(
+        rows,
+        serde_json::json!({
+            ja: {"lang":"ja", "hash":rustxng::localindex::schema::content_hash("資料", "日本語の本文")}
+        })
+    );
+}
