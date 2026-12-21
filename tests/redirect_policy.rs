@@ -253,11 +253,19 @@ async fn robots_job_worker() {
     let site = Router::new()
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route("/page", get(move || {
-            let tag = ["all", "nosnippet", "none"][current.load(Ordering::SeqCst)];
+            let stage = current.load(Ordering::SeqCst);
             async move {
+                use axum::response::IntoResponse;
+                if stage == 4 {
+                    return axum::response::Redirect::temporary("/withdrawn").into_response();
+                }
+                let tag = ["all", "nosnippet", "none", "all"][stage];
                 ([("x-robots-tag", tag)], axum::response::Html(
-                  "<meta name=robots content=nofollow><title>Guide</title><article>documentkeyword is searchable.<a href='/child'>Next</a></article>"))
+                  "<meta name=robots content=nofollow><title>Guide</title><article>documentkeyword is searchable.<a href='/child'>Next</a></article>")).into_response()
             }
+        }))
+        .route("/withdrawn", get(|| async {
+            axum::response::Html("<meta name=robots content=none><p>documentkeyword</p>")
         }))
         .route("/child", get(move || {
             child_hits.fetch_add(1, Ordering::SeqCst);
@@ -277,7 +285,7 @@ async fn robots_job_worker() {
         .to_string(),
     )
     .unwrap();
-    for stage in 0..3 {
+    for stage in 0..5 {
         version.store(stage, Ordering::SeqCst);
         let status = run_job(
             &indexed_app(&overrides, index),
@@ -287,7 +295,7 @@ async fn robots_job_worker() {
         .await;
         assert_eq!(status["status"], "completed", "{status}");
         assert_eq!(status["processed"], 1);
-        assert_eq!(status["indexed"], usize::from(stage != 2));
+        assert_eq!(status["indexed"], usize::from(!matches!(stage, 2 | 4)));
         let result = post(
             &indexed_app(&overrides, index),
             "/v2/search",
@@ -295,11 +303,11 @@ async fn robots_job_worker() {
         )
         .await;
         let web = &result["data"]["web"];
-        if stage == 2 {
+        if matches!(stage, 2 | 4) {
             assert_eq!(*web, json!([]));
         } else {
             assert_eq!(web[0]["url"], page, "{result}");
-            if stage == 0 {
+            if matches!(stage, 0 | 3) {
                 assert!(
                     web[0]["description"]
                         .as_str()
@@ -322,7 +330,7 @@ async fn robots_job_worker() {
             }),
         )
         .await;
-        if stage == 2 {
+        if matches!(stage, 2 | 4) {
             assert_eq!(found["results"], json!([]));
         } else {
             assert_eq!(found["results"][0]["url"], page);
