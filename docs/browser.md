@@ -21,6 +21,8 @@ Rust 本体と capture は同じ版に更新する。セッション作成、操
 
 メイン文書が確認画面やログイン要求になった場合、ブラウザ操作は本文や操作候補を返さず、セッションを閉じる。エラー末尾の `[challenge]` などを確認し、[取得できなかった理由と対処](access-pages.md)に従って情報源を選び直す。
 
+ブラウザが返す `visibility` は、本文や操作候補の表示判定に使えた情報を示す。`computed_styles` ではブラウザの計算済みスタイルも参照する。DOM の照合に失敗した場合は `html_only` となる。[本文の選別と判定の限界](visibility.md)を参照。
+
 ## セッションを継続する
 
 1. browser_create に `{"url":"https://demo.playwright.dev/todomvc/"}` を渡す。応答の session_id は秘密として扱う。controls に操作候補の CSS セレクタとラベル、markdown に取得した本文が入る。

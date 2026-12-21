@@ -603,7 +603,8 @@ mod tests {
         };
         axum::Json(json!({
             "id":ID, "url":url, "title":"Sample",
-            "html":format!("<title>Sample</title><main><button>Save</button><p>{text}</p><a href='/again'>Again</a></main>")
+            "html":format!("<title>Sample</title><main><button>Save</button><p>{text}</p><a href='/again'>Again</a><p>maskedexample</p></main>"),
+            "layout":"+html:2,+body:1,+main:4,+button:0,+p:0,+a:0,-p:0"
         })).into_response()
     }
 
@@ -798,6 +799,8 @@ mod tests {
             .structured_content
             .unwrap();
         assert!(page["markdown"].as_str().unwrap().contains("Saved"));
+        assert_eq!(page["visibility"], "computed_styles");
+        assert!(!page.to_string().contains("maskedexample"));
         let reply = call(
             "scrape_page",
             json!({"url":url,"formats":"markdown,links","actions":actions}),
@@ -807,6 +810,8 @@ mod tests {
         let scraped = reply.structured_content.unwrap();
         assert_eq!(scraped["links"][0], format!("{url}again"));
         assert!(scraped["markdown"].as_str().unwrap().contains("Saved"));
+        assert_eq!(scraped["visibility"], "computed_styles");
+        assert!(!scraped.to_string().contains("maskedexample"));
         assert!(scraped["http"].is_null());
         let waited = call(
             "scrape_page",

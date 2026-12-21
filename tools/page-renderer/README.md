@@ -19,6 +19,8 @@ Linux installations may also need `npx playwright install-deps firefox`.
 Run the helper as an unprivileged user with Firefox's sandbox enabled.
 The standard RustXNG container does not include Node.js or Firefox; install the
 helper and browser in your deployment before enabling this setting.
+Preserve the relative path to `../../deploy/capture/visibility.cjs` when
+installing the helper outside the source tree. Both browsers use this module.
 
 Use absolute paths when RustXNG runs from another directory:
 
@@ -82,4 +84,9 @@ Its first input is `{url, html, content_type, max_bytes}`. `content_type` is
 It sends resource requests as
 `{type: "fetch", id, url, method}` and receives `{id, status, headers, body}`,
 where `body` is base64, or `{id, error}`. Its result is
-`{type: "html", body}` with base64 HTML, or `{type: "error", message}`.
+`{type: "html", body, layout?}` with base64 HTML, or `{type: "error", message}`.
+The optional `layout` describes computed styles in document order. A row
+such as `-p:2` identifies an excluded paragraph with two direct child elements.
+The reader checks every row against the parsed HTML before applying any of
+them. Without a matching list, the reader uses HTML alone. See the
+[visibility rules](../../docs/visibility.md).
