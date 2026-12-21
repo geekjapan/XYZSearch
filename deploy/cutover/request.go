@@ -69,7 +69,7 @@ var (
 		"country":        text,
 		"includeDomains": list(0, math.MaxInt, text), "excludeDomains": list(0, math.MaxInt, text),
 		"sources":       list(1, 3, oneOf("web", "images", "news")),
-		"scrapeOptions": func(v any) bool { opt, ok := v.(fields); return ok && opt.matches(markdown, sdk) },
+		"scrapeOptions": func(v any) bool { _, ok := v.(fields); return ok },
 	}
 )
 
@@ -88,45 +88,62 @@ func (f fields) localeSupported() bool {
 	return false
 }
 
-func (f fields) matches(primary, extra schema) bool {
+func (f fields) mismatch(primary, extra schema) routeReason {
+	var reason routeReason
 	for key, v := range f {
 		test := primary[key]
 		if test == nil {
 			test = extra[key]
 		}
-		if test == nil || !test(v) {
-			return false
+		// Unknown fields take precedence regardless of map iteration order.
+		if test == nil {
+			return reasonUnknownField
+		}
+		if !test(v) {
+			reason = reasonUnsupportedValue
 		}
 	}
-	return true
+	return reason
 }
 
-func (f fields) supported(route string) bool {
+func (f fields) unsupported(route string) routeReason {
 	for _, key := range []string{"origin", "integration"} {
 		if v, ok := f[key]; ok && !text(v) {
-			return false
+			return reasonUnsupportedValue
 		}
 		delete(f, key)
 	}
 	if route == "search" {
 		q, _ := f["query"].(string)
-		if f["scrapeOptions"] != nil && f["sources"] != nil && !list(1, 1, oneOf("web"))(f["sources"]) {
-			return false
+		if strings.TrimSpace(q) == "" || utf8.RuneCountInString(q) > 2048 {
+			return reasonUnsupportedValue
 		}
-		return strings.TrimSpace(q) != "" && utf8.RuneCountInString(q) <= 2048 && f.matches(search, nil) && f.localeSupported()
+		if reason := f.mismatch(search, nil); reason != "" {
+			return reason
+		}
+		if !f.localeSupported() {
+			return reasonUnsupportedLocale
+		}
+		if opt, ok := f["scrapeOptions"].(fields); ok {
+			if f["sources"] != nil && !list(1, 1, oneOf("web"))(f["sources"]) {
+				return reasonSourceCombination
+			}
+			return opt.mismatch(markdown, sdk)
+		}
+		return ""
 	}
 	u, _ := f["url"].(string)
 	if strings.TrimSpace(u) == "" {
-		return false
+		return reasonUnsupportedValue
 	}
 	if route == "map" {
-		return f.matches(discovery, nil)
+		return f.mismatch(discovery, nil)
 	}
 	formats, _ := f["formats"].([]any)
 	if f["onlyMainContent"] == false && (len(formats) == 0 || slices.Contains(formats, any("markdown"))) {
-		return false
+		return reasonUnsupportedValue
 	}
-	return f.matches(scrape, sdk)
+	return f.mismatch(scrape, sdk)
 }
 
 // Decode the two option objects key by key. A second occurrence must never
@@ -171,27 +188,41 @@ func readFields(raw []byte, root bool) fields {
 	return f
 }
 
-func (p *proxy) stateless(r *http.Request, route string) (destination, int) {
-	const maxBody = 10 << 20
+func (p *proxy) fallbackReason(r *http.Request, route string, f fields, size int) routeReason {
 	const maxTranslated = 64 << 10
+	if stateless[r.URL.EscapedPath()] != route || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		return reasonNoncanonical
+	}
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if size > maxTranslated || len(r.Header.Values("Content-Type")) != 1 || err != nil || media != "application/json" {
+		return reasonUnsupportedContent
+	}
+	if reason := p.rolloutRestriction(r, route, f); reason != "" {
+		return reason
+	}
+	return f.unsupported(route)
+}
+
+func (p *proxy) stateless(r *http.Request, route string) decision {
+	const maxBody = 10 << 20
 	if len(r.Header.Values("Content-Encoding")) != 0 {
-		return denied, http.StatusUnsupportedMediaType
+		return block(http.StatusUnsupportedMediaType)
 	}
 	if r.ContentLength > maxBody {
-		return denied, http.StatusRequestEntityTooLarge
+		return block(http.StatusRequestEntityTooLarge)
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	r.Body.Close()
 	if err != nil {
-		return denied, http.StatusBadRequest
+		return block(http.StatusBadRequest)
 	}
 	if len(body) > maxBody {
-		return denied, http.StatusRequestEntityTooLarge
+		return block(http.StatusRequestEntityTooLarge)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	f := readFields(body, true)
 	if f == nil || !utf8.Valid(body) {
-		return denied, http.StatusBadRequest
+		return block(http.StatusBadRequest)
 	}
 	requiresXYZ := false
 	for key, value := range f {
@@ -199,26 +230,24 @@ func (p *proxy) stateless(r *http.Request, route string) (destination, int) {
 			requiresXYZ = true
 		}
 		if strings.EqualFold(key, "skipTlsVerification") && value != false {
-			return denied, http.StatusUnprocessableEntity
+			return block(http.StatusUnprocessableEntity)
 		}
 		if opt, ok := value.(fields); ok {
 			for k, v := range opt {
 				if strings.EqualFold(k, "mode") || strings.EqualFold(k, "skipTlsVerification") && v != false {
-					return denied, http.StatusUnprocessableEntity
+					return block(http.StatusUnprocessableEntity)
 				}
 			}
 		}
 	}
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	exact := stateless[r.URL.EscapedPath()] == route && r.URL.RawQuery == "" && !r.URL.ForceQuery
-	if exact && len(body) <= maxTranslated && len(r.Header.Values("Content-Type")) == 1 && err == nil && media == "application/json" && p.enabled(r, route, f) && f.supported(route) {
-		if !requiresXYZ && !p.ready(r.Context()) {
-			return legacy, 0
+	if reason := p.fallbackReason(r, route, f, len(body)); reason != "" {
+		if requiresXYZ {
+			return block(http.StatusUnprocessableEntity)
 		}
-		return translated, 0
+		return decision{legacy, 0, reason}
 	}
-	if requiresXYZ {
-		return denied, http.StatusUnprocessableEntity
+	if !requiresXYZ && !p.ready(r.Context()) {
+		return decision{legacy, 0, reasonNotReady}
 	}
-	return legacy, 0
+	return decision{translated, 0, reasonTranslated}
 }

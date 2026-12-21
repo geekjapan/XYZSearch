@@ -33,6 +33,34 @@ const (
 	translated
 )
 
+type routeReason string
+
+const (
+	reasonBlocked            routeReason = "blocked"
+	reasonNative             routeReason = "native"
+	reasonTranslated         routeReason = "translated"
+	reasonLegacyOnly         routeReason = "legacy_only"
+	reasonNoncanonical       routeReason = "noncanonical"
+	reasonUnsupportedContent routeReason = "content"
+	reasonUnverifiedIdentity routeReason = "unverified_identity"
+	reasonRolloutStage       routeReason = "rollout_stage"
+	reasonUnknownField       routeReason = "unknown_field"
+	reasonUnsupportedValue   routeReason = "unsupported_value"
+	reasonUnsupportedLocale  routeReason = "unsupported_locale"
+	reasonSourceCombination  routeReason = "source_combination"
+	reasonNotReady           routeReason = "not_ready"
+)
+
+type decision struct {
+	dest   destination
+	status int
+	reason routeReason
+}
+
+func block(status int) decision {
+	return decision{denied, status, reasonBlocked}
+}
+
 var (
 	nativeAuth   = regexp.MustCompile(`^Bearer xyz_[^ \t,]+$`)
 	nativePath   = regexp.MustCompile(`^(/v2/[a-zA-Z0-9_./~-]+|/v1/scrape|/agents/[a-zA-Z0-9_-]+/mcp)$`)
@@ -62,31 +90,35 @@ func tailnet(ip netip.Addr) bool {
 	return tailscale4.Contains(ip) || tailscale6.Contains(ip)
 }
 
-func (p *proxy) enabled(r *http.Request, route string, f fields) bool {
+func (p *proxy) rolloutRestriction(r *http.Request, route string, f fields) routeReason {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	xff := r.Header.Values("X-Forwarded-For")
 	if err != nil || !peer.Addr().IsLoopback() || len(xff) == 0 {
-		return false
+		return reasonUnverifiedIdentity
 	}
 	final := xff[len(xff)-1]
 	ip, err := netip.ParseAddr(strings.TrimSpace(final[strings.LastIndexByte(final, ',')+1:]))
 	if err != nil || !tailnet(ip) || (ip != p.canary && strings.TrimSpace(r.Header.Get("Tailscale-User-Login")) == "") {
-		return false
+		return reasonUnverifiedIdentity
 	}
 	stage, err := os.ReadFile(p.stageFile)
 	if err != nil {
-		return false
+		return reasonRolloutStage
 	}
 	plain := route == "search" && f["scrapeOptions"] == nil
 	switch strings.TrimSpace(string(stage)) {
 	case "canary":
-		return ip == p.canary && plain && (f["sources"] == nil || list(1, 1, oneOf("web"))(f["sources"]))
+		if ip == p.canary && plain && (f["sources"] == nil || list(1, 1, oneOf("web"))(f["sources"])) {
+			return ""
+		}
 	case "search":
-		return plain || route == "map"
+		if plain || route == "map" {
+			return ""
+		}
 	case "live":
-		return true
+		return ""
 	}
-	return false
+	return reasonRolloutStage
 }
 
 // Only a fresh, anonymous GET may influence dispatch. Never try another
@@ -114,29 +146,29 @@ func (p *proxy) ready(ctx context.Context) bool {
 	return err == nil && len(body) <= 65536 && json.Unmarshal(body, &state) == nil && state.Ready && state.Index
 }
 
-func (p *proxy) route(r *http.Request) (destination, int) {
+func (p *proxy) route(r *http.Request) decision {
 	raw := r.URL.EscapedPath()
 	decoded := strings.ReplaceAll(r.URL.Path, "\\", "/")
 	cleaned := path.Clean(decoded)
 	auth := r.Header.Values("Authorization")
 	if len(auth) == 1 && nativeAuth.MatchString(auth[0]) {
 		if raw == cleaned && nativePath.MatchString(raw) {
-			return native, 0
+			return decision{native, 0, reasonNative}
 		}
-		return denied, http.StatusForbidden
+		return block(http.StatusForbidden)
 	}
 	for _, k := range []string{"Authorization", "Proxy-Authorization", "X-Api-Key", "X-Auth-Token", "Cookie"} {
 		if _, declared := r.Trailer[k]; declared {
-			return denied, http.StatusForbidden
+			return block(http.StatusForbidden)
 		}
 		for _, v := range r.Header.Values(k) {
 			if strings.Contains(strings.ToLower(v), "xyz_") {
-				return denied, http.StatusForbidden
+				return block(http.StatusForbidden)
 			}
 		}
 	}
 	if reservedPath.MatchString(strings.ToLower(decoded)) || reservedPath.MatchString(strings.ToLower(cleaned)) {
-		return denied, http.StatusForbidden
+		return block(http.StatusForbidden)
 	}
 	route := stateless[strings.ToLower(cleaned)]
 	for key, values := range r.URL.Query() {
@@ -144,7 +176,7 @@ func (p *proxy) route(r *http.Request) (destination, int) {
 		case "token", "access_token", "apikey", "api_key", "key", "authorization":
 			for _, v := range values {
 				if strings.Contains(strings.ToLower(v), "xyz_") {
-					return denied, http.StatusForbidden
+					return block(http.StatusForbidden)
 				}
 			}
 		case "mode", "skiptlsverification":
@@ -152,37 +184,37 @@ func (p *proxy) route(r *http.Request) (destination, int) {
 				continue
 			}
 			if route != "" {
-				return denied, http.StatusUnprocessableEntity
+				return block(http.StatusUnprocessableEntity)
 			}
 		}
 	}
 	if route != "" && r.Method == http.MethodPost {
 		return p.stateless(r, route)
 	}
-	return legacy, 0
+	return decision{legacy, 0, reasonLegacyOnly}
 }
 
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
-	dest, status := p.route(r)
+	d := p.route(r)
 	backend := "none"
 	route := stateless[r.URL.EscapedPath()]
 	if route == "" {
 		route = "other"
-		if dest == native && strings.HasPrefix(r.URL.Path, "/agents/") {
+		if d.dest == native && strings.HasPrefix(r.URL.Path, "/agents/") {
 			route = "mcp"
 		}
 	}
 	defer func() {
-		log.Printf("backend=%s route=%s status=%d ms=%d", backend, route, status, time.Since(started).Milliseconds())
+		log.Printf("backend=%s route=%s status=%d ms=%d reason=%s", backend, route, d.status, time.Since(started).Milliseconds(), d.reason)
 	}()
-	if dest == denied {
-		http.Error(w, http.StatusText(status), status)
+	if d.dest == denied {
+		http.Error(w, http.StatusText(d.status), d.status)
 		return
 	}
 	target := p.legacy
 	backend = "firecrawl"
-	if dest != legacy {
+	if d.dest != legacy {
 		target = p.xyz
 		backend = "xyzsearch"
 	}
@@ -191,7 +223,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host = target.Scheme, target.Host
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
-			if dest == legacy {
+			if d.dest == legacy {
 				for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"} {
 					if v := pr.In.Header.Values(name); len(v) > 0 {
 						pr.Out.Header[name] = v
@@ -201,7 +233,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			pr.Out.Header = make(http.Header)
 			pr.Out.Trailer = nil
-			if dest == translated {
+			if d.dest == translated {
 				pr.Out.Header.Set("Content-Type", "application/json")
 				pr.Out.Header.Set("Authorization", "Bearer "+p.token)
 				return
@@ -214,13 +246,13 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Set(backendHeader, backend)
-			status = resp.StatusCode
+			d.status = resp.StatusCode
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			status = http.StatusBadGateway
+			d.status = http.StatusBadGateway
 			w.Header().Set(backendHeader, backend)
-			http.Error(w, "upstream unavailable", status)
+			http.Error(w, "upstream unavailable", d.status)
 		},
 	}
 	relay.ServeHTTP(w, r)
