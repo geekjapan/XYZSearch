@@ -1570,6 +1570,42 @@ mod tests {
     }
 
     #[test]
+    fn both_reference_editions_survive_a_large_list_of_members() {
+        let (_dir, index) = temp_index();
+        for i in 0..64 {
+            index
+                .add(&page(
+                    &format!("https://api.example/queue/item{i}"),
+                    &format!("Queue.item{i}"),
+                    "Queue",
+                ))
+                .unwrap();
+        }
+        let editions = [
+            (
+                "https://manual.example/en/queue.html",
+                "Queue — Ordered work",
+            ),
+            (
+                "https://manual.example/ja/queue.html",
+                "Queue --- 順序付きの作業",
+            ),
+        ];
+        for (url, title) in editions {
+            index.add(&page(url, title, "Queue")).unwrap();
+        }
+        index.commit().unwrap();
+
+        let hits = index.search("queue", 2).unwrap();
+        for (url, _) in editions {
+            assert!(hits.iter().any(|hit| hit.url == url), "{hits:?}");
+        }
+        let next = index.search_range("queue", 2..66, &[], &[], false).unwrap();
+        assert_eq!(next.len(), 64);
+        assert!(next.iter().all(|hit| hit.url.contains("api.example")));
+    }
+
+    #[test]
     fn translated_headings_with_ascii_punctuation_keep_the_same_signal() {
         let words = vec!["buffer".to_owned()];
         let hit = |title: &str, url: &str| Hit {
