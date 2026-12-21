@@ -111,6 +111,8 @@ pub struct CrawlParams {
 /// One visited page of a `/crawl` answer.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CrawledPage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_source: Option<crate::content::BodySource>,
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility: Option<crate::content::Visibility>,
@@ -379,7 +381,7 @@ fn admitted(candidate: &str, bounds: &CrawlBounds) -> bool {
 
 /// The parse-time facts of one fetched body.
 struct Dissected {
-    visibility: crate::content::Visibility,
+    visibility: Option<crate::content::Visibility>,
     markdown: String,
     chunks: Option<Vec<ContentChunk>>,
     truncated: bool,
@@ -406,7 +408,7 @@ struct Dissected {
 
 /// Which content to derive from a page, copied onto the blocking pool.
 struct ContentOptions {
-    layout: Option<crate::content::Layout>,
+    selection: crate::content::Selection,
     max_chars: usize,
     include_records: bool,
     chunking: Option<Chunking>,
@@ -425,29 +427,31 @@ fn dissect(
     topic: &JobScope,
 ) -> Result<Dissected, String> {
     let ContentOptions {
-        layout,
+        selection,
         max_chars,
         include_records,
         chunking,
     } = content;
-    let (document, visibility) = crate::content::parse_snapshot(body, layout.as_ref())?;
+    let page = selection.parse(body)?;
+    let visibility = page.visibility;
+    let document = &page.html;
     let records = if include_records {
-        crate::extract::records_from_document(url, &document, MAX_CRAWL_RECORDS)
+        crate::extract::records_from_page(url, &page, MAX_CRAWL_RECORDS)
     } else {
         Vec::new()
     };
     // The fingerprint hashes the *whole* readable text so it is stable
     // across `max_chars` choices and two pages cannot collide by sharing a
     // prefix; the returned markdown is then capped separately.
-    let full_text = crate::content::main_text_limited(&document, usize::MAX);
+    let full_text = page.text(usize::MAX);
     let fingerprint = format!("{:016x}", crate::crawl::content_fingerprint(&full_text));
-    let title = crate::content::page_title(&document);
-    let author = crate::content::page_author(&document);
-    let published = crate::content::page_published(&document);
-    let modified = crate::content::page_modified(&document);
-    let directives = crate::crawl::page_directives(&document, x_robots_tag);
+    let title = crate::content::page_title(document);
+    let author = crate::content::page_author(document);
+    let published = crate::content::page_published(document);
+    let modified = crate::content::page_modified(document);
+    let directives = crate::crawl::page_directives(document, x_robots_tag);
     let robots = directives.label();
-    let alternatives = crate::content::source_links(&document, url, directives);
+    let alternatives = crate::content::source_links(document, url, directives);
     // RFC 8288 `Link:` targets resolve against the request URI — the
     // served URL — never the page's declared `<base href>`.
     let (next, prev) = link_header
@@ -457,8 +461,7 @@ fn dissect(
     let Ok(base) = Url::parse(url) else {
         // Unreachable for pages that were actually served — `raw_resolved`
         // only returns for a parseable URL — but keep the cap honest.
-        let (markdown, truncated) =
-            crate::content::main_markdown_limited(&document, None, max_chars);
+        let (markdown, truncated) = page.markdown(None, max_chars);
         return Ok(Dissected {
             visibility,
             chunks: chunking.map(|chunking| chunking.split(&markdown)),
@@ -476,13 +479,13 @@ fn dissect(
             followable: Vec::new(),
             theme: ThemeData::default(),
             alternates: {
-                let alternates = crate::content::language_alternates(&document, None);
+                let alternates = crate::content::language_alternates(document, None);
                 (!alternates.is_empty()).then_some(alternates)
             },
-            language: crate::content::page_language(&document),
-            description: crate::content::meta_description(&document),
-            canonical: crate::content::canonical_url(&document, None),
-            image: crate::content::lead_image(&document, None),
+            language: crate::content::page_language(document),
+            description: crate::content::meta_description(document),
+            canonical: crate::content::canonical_url(document, None),
+            image: crate::content::lead_image(document, None),
             records,
             feeds: crate::content::feed_links(&alternatives),
             alternatives,
@@ -491,10 +494,9 @@ fn dissect(
     // The served URL sets the crawl boundary; the declared `<base href>`
     // sets how the page's own relative links resolve.
     let served = base;
-    let base = crate::content::document_base(&document, url).unwrap_or_else(|| served.clone());
-    let (markdown, truncated) =
-        crate::content::main_markdown_limited(&document, Some(&base), max_chars);
-    let links = crate::crawl::page_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS);
+    let base = crate::content::document_base(document, url).unwrap_or_else(|| served.clone());
+    let (markdown, truncated) = page.markdown(Some(&base), max_chars);
+    let links = crate::crawl::page_links_limited(document, &base, crate::crawl::MAX_PAGE_LINKS);
     // Links only propagate when the page stays inside the crawl: a
     // `meta[name=robots]` or `X-Robots-Tag` `nofollow` forbids expanding
     // (the page itself is still returned), and a redirect that landed off
@@ -504,7 +506,7 @@ fn dissect(
     // A `<meta http-equiv=refresh>` page is a thin redirector: its only
     // meaningful frontier is the target, which the walk re-checks for
     // origin and paths at admission like any discovered link.
-    let refresh = crate::content::meta_refresh_target(&document, Some(&base));
+    let refresh = crate::content::meta_refresh_target(document, Some(&base));
     let themed = !topic.keywords.is_empty();
     let theme = ThemeData {
         text: if themed && !directives.noindex {
@@ -518,7 +520,7 @@ fn dissect(
             && topic.restrict_css.is_none()
             && refresh.is_none()
         {
-            crate::crawl::html_sitemap_links(&document, &base)
+            crate::crawl::html_sitemap_links(document, &base)
         } else {
             Vec::new()
         },
@@ -534,10 +536,10 @@ fn dissect(
             .into_iter()
             .collect()
     } else if themed {
-        topic.links(&document, &base, boundary)
+        topic.links(document, &base, boundary)
     } else {
         // An off-origin <base> cannot move an ordinary walk to a new site.
-        crate::crawl::crawlable_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS)
+        crate::crawl::crawlable_links_limited(document, &base, crate::crawl::MAX_PAGE_LINKS)
             .into_iter()
             .filter(|link| Url::parse(link).is_ok_and(|u| crate::crawl::same_origin(boundary, &u)))
             .collect()
@@ -559,13 +561,13 @@ fn dissect(
         followable,
         theme,
         alternates: {
-            let alternates = crate::content::language_alternates(&document, Some(&base));
+            let alternates = crate::content::language_alternates(document, Some(&base));
             (!alternates.is_empty()).then_some(alternates)
         },
-        language: crate::content::page_language(&document),
-        description: crate::content::meta_description(&document),
-        canonical: crate::content::canonical_url(&document, Some(&base)),
-        image: crate::content::lead_image(&document, Some(&base)),
+        language: crate::content::page_language(document),
+        description: crate::content::meta_description(document),
+        canonical: crate::content::canonical_url(document, Some(&base)),
+        image: crate::content::lead_image(document, Some(&base)),
         records,
         feeds: crate::content::feed_links(&alternatives),
         alternatives,
@@ -658,7 +660,7 @@ async fn fetch_page(
     }
     let crate::fetch::ServedBody::Markup {
         body,
-        layout,
+        selection,
         x_robots_tag,
         last_modified,
         etag,
@@ -672,8 +674,9 @@ async fn fetch_page(
     };
     let digest = crate::crawl::body_digest(body.as_bytes());
     let topic = bounds.topic.clone();
+    let body_source = selection.source;
     let content = ContentOptions {
-        layout,
+        selection,
         max_chars,
         include_records: bounds.include_records,
         chunking: bounds.chunking,
@@ -707,7 +710,8 @@ async fn fetch_page(
             retry_after_secs: None,
             fetched_at: Some(fetched_at),
             title: parts.title,
-            visibility: Some(parts.visibility),
+            visibility: parts.visibility,
+            body_source,
             last_modified,
             etag,
             digest: Some(digest),
@@ -1394,7 +1398,7 @@ mod discovery {
                 robots,
                 None,
                 ContentOptions {
-                    layout: None,
+                    selection: Default::default(),
                     max_chars: 100,
                     include_records: false,
                     chunking: None,

@@ -153,6 +153,8 @@ fn render_json(body: &str, input_clipped: bool, output: &mut Output) -> (Vec<Val
     let mut budget = JsonBudget {
         nodes: MAX_JSON_NODES,
         clipped: false,
+        embedded: None,
+        depth: 0,
     };
     let mut reader = serde_json::Deserializer::from_str(body);
     let value = if input_clipped {
@@ -173,17 +175,49 @@ fn render_json(body: &str, input_clipped: bool, output: &mut Output) -> (Vec<Val
     (json_records(value), budget.clipped || pretty.truncated)
 }
 
+/// A clipped or ambiguous data script cannot establish publication.
+pub(super) fn embedded_json(
+    input: &str,
+    nodes: &mut usize,
+    deadline: std::time::Instant,
+) -> Option<Value> {
+    let mut budget = JsonBudget {
+        nodes: *nodes,
+        clipped: false,
+        embedded: Some(deadline),
+        depth: 0,
+    };
+    let mut reader = serde_json::Deserializer::from_str(input);
+    let value = (&mut budget).deserialize(&mut reader);
+    *nodes = budget.nodes;
+    value
+        .ok()
+        .filter(|_| reader.end().is_ok() && std::time::Instant::now() < deadline)
+}
+
 struct JsonBudget {
     nodes: usize,
     clipped: bool,
+    embedded: Option<std::time::Instant>,
+    depth: usize,
 }
 
 impl<'de> DeserializeSeed<'de> for &mut JsonBudget {
     type Value = Value;
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        if self.nodes == 0
+            || self
+                .embedded
+                .is_some_and(|end| self.depth > 24 || std::time::Instant::now() >= end)
+        {
+            return Err(de::Error::custom("JSON parsing limit"));
+        }
         self.nodes -= 1;
-        deserializer.deserialize_any(self)
+        self.depth += 1;
+        let value = deserializer.deserialize_any(&mut *self);
+        self.depth -= 1;
+        value
     }
 }
 
@@ -215,6 +249,9 @@ impl<'de> Visitor<'de> for &mut JsonBudget {
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
+        if self.embedded.is_some() {
+            return Ok(value.into());
+        }
         let clipped = byte_prefix(value, MAX_FIELD_BYTES);
         self.clipped |= clipped.len() < value.len();
         Ok(clipped.into())
@@ -222,7 +259,7 @@ impl<'de> Visitor<'de> for &mut JsonBudget {
 
     fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         let mut items = Vec::new();
-        while items.len() < MAX_RECORDS && self.nodes > 0 {
+        while self.embedded.is_some() || (items.len() < MAX_RECORDS && self.nodes > 0) {
             let Some(item) = seq.next_element_seed(&mut *self)? else {
                 return Ok(items.into());
             };
@@ -238,7 +275,13 @@ impl<'de> Visitor<'de> for &mut JsonBudget {
         let mut fields = Map::new();
         let mut count = 0;
         while let Some(key) = map.next_key::<String>()? {
-            if count < MAX_RECORDS && self.nodes > 0 && key.len() <= MAX_FIELD_BYTES {
+            if self.embedded.is_some() && (key.len() > MAX_FIELD_BYTES || fields.contains_key(&key))
+            {
+                return Err(de::Error::custom("ambiguous or excessive JSON key"));
+            }
+            if self.embedded.is_some()
+                || (count < MAX_RECORDS && self.nodes > 0 && key.len() <= MAX_FIELD_BYTES)
+            {
                 fields.insert(key, map.next_value_seed(&mut *self)?);
             } else {
                 self.clipped = true;

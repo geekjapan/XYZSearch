@@ -512,13 +512,20 @@ pub struct Record {
 /// otherwise — a prose page without semantic containers may still carry site
 /// chrome in its text. A page with neither a title nor readable text yields
 /// no record at all: an empty record would look like a match.
-fn document_record(url: &str, document: &Html, budget: &ExtractionBudget) -> Vec<Record> {
+fn document_record(
+    url: &str,
+    document: &Html,
+    selected: Option<&str>,
+    budget: &ExtractionBudget,
+) -> Vec<Record> {
     let mut fields = std::collections::BTreeMap::new();
     if let Some(title) = crate::content::page_title(document) {
         let title = budget.cut(&title, MAX_FIELD_CHARS).to_string();
         fields.insert("title".to_string(), title);
     }
-    let text = crate::content::main_text(document);
+    let text = selected
+        .map(|s| crate::content::truncate(s, MAX_FIELD_CHARS + 1))
+        .unwrap_or_else(|| crate::content::main_text(document));
     let text = text.trim();
     if text.is_empty() && fields.is_empty() {
         return Vec::new();
@@ -684,7 +691,54 @@ impl<'b> Fields<'b> {
                 self.budget.clipped.set(true);
                 true
             }
+            serde_json::Value::Object(_) if crate::content::selection::restricted(value) => true,
+            serde_json::Value::Object(_)
+                if crate::content::selection::article_type(value)
+                    || value.get("articleBody").is_some() =>
+            {
+                for name in [
+                    "@type",
+                    "@id",
+                    "url",
+                    "headline",
+                    "name",
+                    "datePublished",
+                    "dateModified",
+                    "inLanguage",
+                    "author",
+                    "publisher",
+                ] {
+                    let Some(field) = value.get(name) else {
+                        continue;
+                    };
+                    let dot = if path.is_empty() { "" } else { "." };
+                    if field.is_string() && !self.flatten_under(&[dot, name], field, path, depth) {
+                        return false;
+                    }
+                    if matches!(name, "author" | "publisher")
+                        && !crate::content::selection::restricted(field)
+                        && let Some(byline) = field.get("name").filter(|v| v.is_string())
+                        && !self.flatten_under(&[dot, name, ".name"], byline, path, depth)
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
             serde_json::Value::Object(map) => map.iter().all(|(key, value)| {
+                if matches!(
+                    key.as_str(),
+                    "articleBody"
+                        | "settings"
+                        | "config"
+                        | "configuration"
+                        | "session"
+                        | "token"
+                        | "credentials"
+                        | "password"
+                ) {
+                    return true;
+                }
                 let dot = if path.is_empty() { "" } else { "." };
                 self.flatten_under(&[dot, key], value, path, depth)
             }),
@@ -752,6 +806,8 @@ fn jsonld_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> V
         return Vec::new();
     };
     let mut records = Vec::new();
+    // Explicit records keep the extraction budget even when a data script
+    // is too large to serve as proof of the article body.
     for (index, element) in document.select(&selector).enumerate() {
         if records.len() >= limit || budget.bytes.get() == 0 {
             break;
@@ -759,10 +815,16 @@ fn jsonld_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> V
         if !crate::content::visibility::displayed(element) {
             continue;
         }
-        let raw = element.text().collect::<String>();
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        let Some(value) = element
+            .text()
+            .next()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        else {
             continue;
         };
+        if crate::content::selection::restricted(&value) {
+            continue;
+        }
         // A graph container holds several records; anything else is one record.
         if let Some(graph) = value.get("@graph").and_then(|g| g.as_array()) {
             for (position, item) in graph.iter().enumerate() {
@@ -892,11 +954,24 @@ fn table_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> Ve
 /// `/scrape` shares this: it fetches and parses a page once, then derives
 /// every requested format — records included — from that single document.
 pub fn records_from_document(url: &str, document: &Html, limit: usize) -> Vec<Record> {
-    bounded_records(url, document, limit).0
+    bounded_records(url, document, None, limit).0
+}
+
+pub(crate) fn records_from_page(
+    url: &str,
+    page: &crate::content::selection::Page<'_>,
+    limit: usize,
+) -> Vec<Record> {
+    bounded_records(url, &page.html, page.text, limit).0
 }
 
 /// [`records_from_document`], and whether a size bound left something out.
-fn bounded_records(url: &str, document: &Html, limit: usize) -> (Vec<Record>, bool) {
+fn bounded_records(
+    url: &str,
+    document: &Html,
+    selected: Option<&str>,
+    limit: usize,
+) -> (Vec<Record>, bool) {
     let budget = ExtractionBudget::new();
     // Every format the page carries is kept, not just the first that
     // answers: a page may publish JSON-LD *and* a spec table, and each
@@ -905,7 +980,7 @@ fn bounded_records(url: &str, document: &Html, limit: usize) -> (Vec<Record>, bo
     records.extend(definition_records(document, limit - records.len(), &budget));
     records.extend(table_records(document, limit - records.len(), &budget));
     if records.is_empty() {
-        records = document_record(url, document, &budget);
+        records = document_record(url, document, selected, &budget);
         records.truncate(limit);
     }
     (records, budget.clipped.get())
@@ -923,18 +998,20 @@ pub async fn extract(
     let (served, final_url, _) = reader
         .served_resolved(url, language, &crate::fetch::ConditionalHeaders::NONE)
         .await?;
-    let (body, layout) = match served {
-        crate::fetch::ServedBody::Markup { body, layout, .. } => (body, layout),
+    let (body, selection) = match served {
+        crate::fetch::ServedBody::Markup {
+            body, selection, ..
+        } => (body, selection),
         crate::fetch::ServedBody::Pdf { .. } => return Err("the page is a PDF, not markup".into()),
         crate::fetch::ServedBody::NotModified { .. } => {
             return Err("the page answered 304 Not Modified".into());
         }
     };
     let (url, records, truncated) = run_parser(move || {
-        let (document, _) = crate::content::parse_snapshot(&body, layout.as_ref())?;
+        let page = selection.parse(&body)?;
         // One record past the caller's limit is the truncation probe: it tells
         // the report whether the page held more than was asked for.
-        let (mut records, clipped) = bounded_records(&final_url, &document, limit + 1);
+        let (mut records, clipped) = bounded_records(&final_url, &page.html, page.text, limit + 1);
         let truncated = clipped || records.len() > limit;
         records.truncate(limit);
         Ok::<_, String>((final_url, records, truncated))
@@ -962,7 +1039,12 @@ mod tests {
              filesystem paths with semantics appropriate for different operating \
              systems.</p></main></body></html>",
         );
-        let records = document_record("https://example.test/", &html, &ExtractionBudget::new());
+        let records = document_record(
+            "https://example.test/",
+            &html,
+            None,
+            &ExtractionBudget::new(),
+        );
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, "document");
         assert_eq!(
@@ -982,7 +1064,7 @@ mod tests {
     fn a_page_without_text_or_title_yields_no_record() {
         let html = Html::parse_document("<html><body><nav></nav></body></html>");
         let budget = ExtractionBudget::new();
-        assert!(document_record("https://example.test/", &html, &budget).is_empty());
+        assert!(document_record("https://example.test/", &html, None, &budget).is_empty());
     }
 
     #[test]
@@ -1279,7 +1361,7 @@ mod tests {
     fn discarded_text_and_columns_are_reported() {
         let clipped = |html: &str| {
             let document = Html::parse_document(html);
-            bounded_records("https://example.test/", &document, 10).1
+            bounded_records("https://example.test/", &document, None, 10).1
         };
         let table = |names: usize, cells: usize| {
             let names: String = (0..names).map(|i| format!("<th>h{i}")).collect();

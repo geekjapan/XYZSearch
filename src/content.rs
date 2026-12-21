@@ -13,7 +13,9 @@ use scraper::{ElementRef, Html};
 
 mod chunker;
 mod document;
+pub(crate) mod selection;
 mod sources;
+pub use selection::{BodySource, Selection};
 pub use sources::{ReadProvenance, SourceKind, SourceLink, SourceScope};
 pub(crate) use sources::{advertised_kind, feed_kind, feed_links, source_links, source_url};
 pub(crate) mod visibility;

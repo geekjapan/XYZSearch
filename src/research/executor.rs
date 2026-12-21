@@ -124,6 +124,7 @@ enum ReadState {
 /// One page found during the run.
 #[derive(Default)]
 struct Candidate {
+    body_source: Option<crate::content::BodySource>,
     url: String,
     title: String,
     content: String,
@@ -149,6 +150,7 @@ struct Candidate {
 /// What reading one page produced.
 #[derive(Default)]
 struct PageRead {
+    body_source: Option<crate::content::BodySource>,
     /// Address the page was served from, when the reader reports it.
     url: Option<String>,
     title: Option<String>,
@@ -472,6 +474,7 @@ impl<'a> Run<'a> {
         }
         if !page.text.trim().is_empty() {
             candidate.content = page.text;
+            candidate.body_source = page.body_source;
         }
         candidate.canonical = page.canonical;
         candidate.published = page.published.or(candidate.published.take());
@@ -694,6 +697,7 @@ impl<'a> Run<'a> {
                 url: candidate.url,
                 title: candidate.title,
                 content: candidate.content,
+                body_source: candidate.body_source,
                 query: candidate.query,
                 source_id,
                 stage: candidate.stage,
@@ -891,6 +895,7 @@ async fn read_page(
         let page = reader.read(url, max_chars).await?;
         return Ok(PageRead {
             text: page.text.to_string(),
+            body_source: page.provenance.and_then(|p| p.body_source),
             // A cached page keeps the moment the reader actually fetched or
             // revalidated it, not the moment research happened to read it.
             fetched_at: page.fetched_at,
@@ -906,14 +911,14 @@ async fn read_page(
             .served_resolved_with_origin(&url, boundary.map(Into::into), &language, &conditional)
             .await?;
         let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched_at));
-        let (body, layout, x_robots_tag, last_modified) = match served {
+        let (body, selection, x_robots_tag, last_modified) = match served {
             ServedBody::Markup {
                 body,
-                layout,
+                selection,
                 x_robots_tag,
                 last_modified,
                 ..
-            } => (body, layout, x_robots_tag, last_modified),
+            } => (body, selection, x_robots_tag, last_modified),
             ServedBody::Pdf {
                 bytes,
                 last_modified,
@@ -934,7 +939,7 @@ async fn read_page(
         let (page, refresh) = off_thread(move || {
             dissect(
                 &body,
-                layout.as_ref(),
+                &selection,
                 final_url,
                 x_robots_tag.as_deref(),
                 last_modified,
@@ -963,23 +968,24 @@ async fn read_page(
 /// target of a page-declared refresh.
 fn dissect(
     body: &str,
-    layout: Option<&crate::content::Layout>,
+    selection: &crate::content::Selection,
     url: String,
     x_robots_tag: Option<&str>,
     last_modified: Option<String>,
     fetched_at: Option<String>,
     max_chars: usize,
 ) -> Result<(PageRead, Option<String>), String> {
-    let (document, _) = crate::content::parse_snapshot(body, layout)?;
-    let base = crate::content::document_base(&document, &url);
-    let directives = crate::crawl::page_directives(&document, x_robots_tag);
+    let selected = selection.parse(body)?;
+    let document = &selected.html;
+    let base = crate::content::document_base(document, &url);
+    let directives = crate::crawl::page_directives(document, x_robots_tag);
     let links = match &base {
         Some(base) if !directives.nofollow => {
-            crate::crawl::crawlable_links_limited(&document, base, MAX_PAGE_LINKS)
+            crate::crawl::crawlable_links_limited(document, base, MAX_PAGE_LINKS)
         }
         _ => Vec::new(),
     };
-    let records = crate::extract::records_from_document(&url, &document, MAX_PAGE_RECORDS)
+    let records = crate::extract::records_from_page(&url, &selected, MAX_PAGE_RECORDS)
         .into_iter()
         // The prose fallback would only repeat the page text.
         .filter(|record| record.source != "document")
@@ -992,14 +998,15 @@ fn dissect(
     let refresh = if directives.nofollow {
         None
     } else {
-        crate::content::meta_refresh_target(&document, base.as_ref())
+        crate::content::meta_refresh_target(document, base.as_ref())
     };
     let page = PageRead {
-        title: crate::content::page_title(&document),
-        text: crate::content::main_markdown(&document, base.as_ref(), max_chars),
-        canonical: crate::content::canonical_url(&document, base.as_ref()),
-        published: crate::content::page_published(&document),
-        modified: crate::content::page_modified(&document).or(last_modified),
+        title: crate::content::page_title(document),
+        text: selected.markdown(base.as_ref(), max_chars).0,
+        body_source: selection.source,
+        canonical: crate::content::canonical_url(document, base.as_ref()),
+        published: crate::content::page_published(document),
+        modified: crate::content::page_modified(document).or(last_modified),
         fetched_at,
         records,
         links,
@@ -1324,9 +1331,17 @@ mod tests {
                 "<html><head>{head}</head><body><main><p>Text</p>\
                  <a href='/next'>next</a></main></body></html>"
             );
-            dissect(&body, None, "https://a.test/".into(), None, None, None, 100)
-                .unwrap()
-                .0
+            dissect(
+                &body,
+                &crate::content::Selection::default(),
+                "https://a.test/".into(),
+                None,
+                None,
+                None,
+                100,
+            )
+            .unwrap()
+            .0
         };
         assert_eq!(page("").links, ["https://a.test/next"]);
         let nofollow = page("<meta name='robots' content='nofollow'>");

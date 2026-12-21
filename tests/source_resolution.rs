@@ -84,6 +84,7 @@ async fn fixture(root: &Path) -> Site {
         .route("/login", get(|| async { Html("<form><input type=password>blockedbody</form>") }))
         .route("/check", get(|| async { Html("<title>Just a moment...</title><p>Verify you are human. blockedbody</p>") }))
         .route("/busy", get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")], "blockedbody") }))
+        .route("/guide.md", get(|| async { "# Live source with `borrow<T>()`" }))
         .route("/copy", get(|| async { ([(header::CONTENT_TYPE, "text/markdown")], "# authorizedcopy") }))
         .route("/bounce", get(|| async { Redirect::temporary("/check") }))
         .route("/published", get(|| async { Redirect::temporary("/copy") }))
@@ -350,6 +351,7 @@ async fn resolution_worker() {
     assert_eq!(copy["discovery_url"], input);
     assert_eq!(copy["source_url"], format!("{base}/copy"));
     assert_eq!(copy["source_kind"], "markdown");
+    assert_eq!(copy["body_source"], "markdown");
     assert!(copy["reason"].is_string());
     assert!(copy["text"].as_str().unwrap().contains("authorizedcopy"));
     let hits = site.hits.lock().unwrap().clone();
@@ -552,11 +554,55 @@ async fn check_reader_provenance(site: &Site) {
         assert_eq!(doc["source_url"], format!("{base}/{final_path}"), "{doc}");
         assert_eq!(doc["scope"], scope);
         assert_eq!(doc["source_kind"], kind);
+        if kind == "markdown" {
+            assert_eq!(doc["body_source"], "markdown");
+        }
         assert!(doc["retrieved_at"].is_string());
         if path == "to-private" {
             assert_eq!(doc["restrictions"], "noindex");
         }
     }
+    let cached = format!("{base}/guide.md");
+    let key = rustxng::fetch::PageCache::key(&url::Url::parse(&cached).unwrap(), None);
+    site.reader.page_cache().insert(
+        &key,
+        rustxng::fetch::ServedPage {
+            body: rustxng::fetch::ServedPageBody::Text(
+                "# Cached Markdown
+
+`fn borrow<T>()`"
+                    .into(),
+            ),
+            etag: None,
+            last_modified: None,
+            media_type: "text/plain".into(),
+            final_url: cached.clone(),
+            fetched_at: "2025-01-02T03:04:05Z".into(),
+            x_robots_tag: None,
+            link_header: None,
+            redirect_hops: 0,
+        },
+    );
+    site.hits.lock().unwrap().clear();
+    let page = site.reader.read(&cached, 512).await.unwrap();
+    assert!(page.text.contains("Cached Markdown"));
+    assert_eq!(
+        page.provenance.unwrap().body_source,
+        Some(rustxng::content::BodySource::Markdown)
+    );
+    assert!(site.hits.lock().unwrap().is_empty());
+    let resolved = site
+        .tool("direct", "resolve_source", json!({"input":cached}))
+        .await;
+    assert_eq!(resolved["source_kind"], "markdown");
+    assert_eq!(resolved["body_source"], "markdown");
+    assert!(
+        resolved["text"]
+            .as_str()
+            .unwrap()
+            .contains("Live source with `borrow<T>()`")
+    );
+    assert_eq!(&*site.hits.lock().unwrap(), &["/guide.md"]);
     let links = site
         .tool(
             "direct",

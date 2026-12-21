@@ -425,7 +425,7 @@ enum PageBody {
         url: reqwest::Url,
         content: String,
         html_media_type: Option<&'static str>,
-        layout: Option<crate::content::Layout>,
+        selection: crate::content::Selection,
         /// Lower-cased media type without parameters, for structured documents.
         media_type: String,
         /// The response restrictions applicable to the reader's product token.
@@ -467,9 +467,17 @@ impl PageBody {
                 url,
                 content,
                 media_type,
+                selection,
                 x_robots_tag,
                 ..
-            } => ReadProvenance::new(url, media_type, content, x_robots_tag),
+            } => {
+                let mut provenance = ReadProvenance::new(url, media_type, content, x_robots_tag)?;
+                provenance.body_source = selection.source;
+                if selection.source == Some(crate::content::BodySource::Markdown) {
+                    provenance.source_kind = crate::content::SourceKind::Markdown;
+                }
+                Some(provenance)
+            }
             Self::Pdf {
                 url, x_robots_tag, ..
             } => ReadProvenance::new(url, "application/pdf", "", x_robots_tag),
@@ -484,7 +492,7 @@ pub enum ServedBody {
     Markup {
         http: Option<HttpMetadata>,
         body: String,
-        layout: Option<crate::content::Layout>,
+        selection: crate::content::Selection,
         x_robots_tag: Option<String>,
         last_modified: Option<String>,
         etag: Option<String>,
@@ -648,14 +656,18 @@ async fn checked_text(
 ) -> Result<(String, crate::crawl::Directives), FetchError> {
     let content = decode_text(bytes, content_type);
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
-    if matches!(media_type, "text/plain" | "text/markdown")
-        && let Some(issue) = AccessIssue::in_text(&content)
+    if matches!(
+        media_type,
+        "text/plain" | "text/markdown" | "text/x-markdown"
+    ) && let Some(issue) = AccessIssue::in_text(&content)
     {
         return Err(FetchError::Access(issue));
     }
     if matches!(media_type, "text/html" | "application/xhtml+xml")
-        || matches!(media_type, "text/plain" | "application/octet-stream")
-            && content.trim_start().starts_with('<')
+        || matches!(
+            media_type,
+            "text/plain" | "text/markdown" | "text/x-markdown" | "application/octet-stream"
+        ) && content.trim_start().starts_with('<')
     {
         return super::access::inspect_html(url, content).await;
     }
@@ -720,11 +732,12 @@ fn page_body_from_served(page: &ServedPage, metadata: &CacheMetadata) -> PageBod
         "application/xhtml+xml" => Some("application/xhtml+xml"),
         _ => None,
     };
+    let url = reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs");
     match &page.body {
         ServedPageBody::Text(content) => PageBody::Text {
-            url: reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs"),
+            selection: crate::content::Selection::response(&page.media_type, &url, content),
+            url,
             content: content.clone(),
-            layout: None,
             html_media_type,
             media_type: page.media_type.clone(),
             x_robots_tag: page.x_robots_tag.clone(),
@@ -737,7 +750,7 @@ fn page_body_from_served(page: &ServedPage, metadata: &CacheMetadata) -> PageBod
         ServedPageBody::Pdf(bytes) => PageBody::Pdf {
             bytes: bytes.clone(),
             x_robots_tag: page.x_robots_tag.clone(),
-            url: reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs"),
+            url,
             last_modified: page.last_modified.clone(),
             etag: page.etag.clone(),
             cache_policy: metadata.policy,
@@ -1174,9 +1187,15 @@ impl PageReader {
         {
             // A 304 renews the page while its extracted text stays valid.
             let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched.fetched_at));
+            let mut provenance = page.provenance;
+            if let Some(previous) = &mut provenance
+                && let Some(current) = fetched.body.provenance()
+            {
+                previous.restrictions = current.restrictions;
+            }
             return Ok(PageContent {
                 fetched_at,
-                provenance: fetched.body.provenance(),
+                provenance,
                 ..page
             });
         }
@@ -1206,12 +1225,12 @@ impl PageReader {
                 content,
                 html_media_type,
                 media_type,
-                layout,
+                selection,
                 ..
             } => tokio::task::spawn_blocking(move || {
                 if html_media_type.is_some() {
-                    let (document, _) = crate::content::parse_snapshot(&content, layout.as_ref())?;
-                    let text = crate::content::main_text_limited(&document, max_chars);
+                    let page = selection.parse(&content)?;
+                    let text = page.text(max_chars);
                     let truncated = text.chars().count() > max_chars;
                     Ok::<_, String>((text, truncated))
                 } else {
@@ -1483,7 +1502,7 @@ impl PageReader {
                 content,
                 url: final_url,
                 x_robots_tag,
-                layout,
+                selection,
                 last_modified,
                 etag,
                 link_header,
@@ -1492,7 +1511,7 @@ impl PageReader {
                 ServedBody::Markup {
                     http,
                     body: content,
-                    layout,
+                    selection,
                     x_robots_tag,
                     last_modified,
                     etag,
@@ -1589,14 +1608,32 @@ impl PageReader {
         if let PageBody::Text {
             url,
             content,
-            html_media_type: Some(media_type),
+            html_media_type,
             cache_policy,
-            layout,
+            selection,
             x_robots_tag,
             ..
         } = &mut fetched.body
-            && !self.renderer_command.is_empty()
         {
+            let Some(media_type) = html_media_type else {
+                return Ok(None);
+            };
+            let automatic = matches!(self.render_route, super::render::Route::Prefixes(_));
+            if !fetched.probe
+                && (automatic || self.renderer_command.is_empty())
+                && let Some(chosen) =
+                    crate::content::selection::select(url, content, automatic).await?
+            {
+                *selection = chosen;
+                if let Some(pending) = fetched.pending.take() {
+                    fetched.generation =
+                        self.store_page(&pending.key, pending.page, pending.metadata);
+                }
+                return Ok(None);
+            }
+            if self.renderer_command.is_empty() {
+                return Ok(None);
+            }
             match super::render::render(
                 self,
                 origin.clone(),
@@ -1605,6 +1642,7 @@ impl PageReader {
                     url: url.to_string(),
                     content_type: media_type,
                     html: (!fetched.probe).then(|| content.clone()),
+                    needs_render: (automatic && !fetched.probe).then_some(true),
                     initial_response: fetched.initial_response.take(),
                     max_bytes: self.max_body_bytes,
                 },
@@ -1617,7 +1655,7 @@ impl PageReader {
                     let (rendered, rendered_rules) =
                         super::access::inspect_html(url, rendered).await?;
                     directives.merge(rendered_rules);
-                    *layout = observed;
+                    *selection = crate::content::Selection::browser(observed);
                     *content = rendered;
                     // The initial response carries its meta rules even when
                     // a script removes the tag before the rendered snapshot.
@@ -2467,9 +2505,13 @@ impl PageReader {
                 None
             };
             let mut page = fetched(PageBody::Text {
+                selection: crate::content::Selection::response(
+                    media_type,
+                    response.url(),
+                    &content,
+                ),
                 url: response.url().clone(),
                 content,
-                layout: None,
                 html_media_type,
                 media_type: media_type.to_string(),
                 x_robots_tag,
@@ -3105,6 +3147,10 @@ mod tests {
             .unwrap();
         assert_eq!(page.text.as_ref(), "static");
         assert_eq!(page.status.as_deref(), Some("render_failed"));
+        assert_eq!(
+            page.provenance.unwrap().body_source,
+            Some(crate::content::BodySource::Html)
+        );
     }
 
     #[tokio::test]

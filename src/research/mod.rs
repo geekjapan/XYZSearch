@@ -82,6 +82,9 @@ pub struct ResearchSource {
     /// When the page itself was read; absent for a snippet-only source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
+    /// Representation that supplied this content. Absent for search snippets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_source: Option<crate::content::BodySource>,
 }
 
 /// What a run spent against its budgets.

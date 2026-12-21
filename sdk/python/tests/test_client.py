@@ -95,6 +95,7 @@ SCRAPE_RESPONSE = {
     "truncated": False,
     "title": "Docs",
     "visibility": "html_only",
+    "body_source": "json_ld",
     "description": "The guide",
     "canonical": "https://example.com/docs",
     "image": "https://example.com/og.png",
@@ -144,6 +145,7 @@ CRAWL_RESPONSE = {
             "truncated": False,
             "title": "Home",
             "visibility": "computed_styles",
+            "body_source": "browser",
             "markdown": "# Home",
             "fingerprint": "ffffffffffffffff",
             "links": ["https://example.com/about"],
@@ -198,6 +200,7 @@ RESEARCH_RESPONSE = {
             "url": "https://example.com/tokio",
             "title": "Tokio",
             "content": "An async runtime",
+            "body_source": "markdown",
             "query": "rust async runtime",
         }
     ],
@@ -726,6 +729,7 @@ class TestScrape(ClientTestCase):
         self.assertEqual(result.status, "ok")
         self.assertEqual(result.title, "Docs")
         self.assertEqual(result.visibility, "html_only")
+        self.assertEqual(result.body_source, "json_ld")
         self.assertEqual(result.markdown, "# Docs\n\nHello")
         self.assertEqual(result.fingerprint, "0123456789abcdef")
         self.assertEqual(result.feeds, ["https://example.com/feed.xml"])
@@ -819,6 +823,7 @@ class TestCrawlMapExtract(ClientTestCase):
         self.assertEqual(page.depth, 0)
         self.assertEqual(page.title, "Home")
         self.assertEqual(page.visibility, "computed_styles")
+        self.assertEqual(page.body_source, "browser")
         self.assertEqual(page.links, ["https://example.com/about"])
         self.assertIsInstance(page.records[0], Record)
 
@@ -879,6 +884,7 @@ class TestResearch(ClientTestCase):
         source = report.sources[0]
         self.assertIsInstance(source, ResearchSource)
         self.assertEqual(source.url, "https://example.com/tokio")
+        self.assertEqual(source.body_source, "markdown")
 
     def test_research_tokenizer_stays_on_get(self) -> None:
         self.client.research("rust", tokenizer="cl100k_base", max_tokens=1000, include_evidence=False)

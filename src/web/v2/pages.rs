@@ -74,6 +74,9 @@ pub(super) fn document(mut page: Value) -> Value {
             metadata["contentType"] = http["content_type"].take();
         }
     }
+    if !page["body_source"].is_null() {
+        metadata["bodySource"] = page["body_source"].take();
+    }
     if !page["error_kind"].is_null() {
         metadata["errorKind"] = page["error_kind"].take();
     }
