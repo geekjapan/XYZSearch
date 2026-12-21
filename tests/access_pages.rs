@@ -26,6 +26,30 @@ use std::{
 };
 use tower::ServiceExt;
 
+const VISIBILITY: &str = include_str!("fixtures/extraction/visibility.html");
+const EXPECTED: &[&str] = &[
+    "Rust ownership gives each value one owner.",
+    "語句の解説。",
+    "U+200B",
+    "👩‍💻",
+    "✈️",
+    "می‌روم",
+    "क्षि",
+    "é",
+    "press Enter.",
+    "Visible override",
+    "Normal flow",
+    "Positioned text",
+    "名前",
+    "Version history",
+    "Current release",
+    r#"let z = "\u{200b}";"#,
+    "    assert!(x < 3);",
+    "x+1",
+    "borrow",
+    "OK",
+];
+
 const ARTICLE: &str = r#"
     <title>CAPTCHA の仕組み</title>
     <article><p>captchaexample explains what "Verify you are human" means.</p></article>
@@ -59,6 +83,16 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
     let site = Router::new()
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route("/article", get(move || async move { html(ARTICLE) }))
+        .route("/visibility", get(|| async { Html(VISIBILITY) }))
+        .route("/layout", get(|| async { Html(
+            r#"<style>.secret{display:none}.review{display:block!important}.away{position:absolute;left:-3500px}</style>
+            <main><p class="secret">maskedexample css</p>
+            <p style="display:none" class="review">Visible after CSS</p>
+            <div class="away"><p>maskedexample position</p></div>
+            <p style="margin-top:2200px">Below the fold</p>
+            <p>Visible 日本語 👩‍💻</p>
+            <script>document.querySelector('.secret').textContent += ' dynamic';</script></main>"#
+        ) }))
         .route("/check", get(move || async move { html(CHECK) }))
         .route(
             "/markdown",
@@ -500,4 +534,141 @@ async fn measure_access_scrapes() {
         );
         assert_eq!(requests, n + 1);
     }
+}
+
+#[test]
+fn visibility_preserves_prose_code_and_math_in_both_formats() {
+    use rustxng::content::{main_markdown, main_text, parse_html};
+    let page = parse_html(VISIBILITY).unwrap();
+    for text in [main_text(&page), main_markdown(&page, None, usize::MAX)] {
+        assert_eq!(missing(&text), 0);
+        assert!(!text.contains("maskedexample"));
+        assert!(!text.contains("Accessible label"));
+        assert!(!text.contains('\u{200b}'));
+    }
+}
+
+fn missing(text: &str) -> usize {
+    EXPECTED
+        .iter()
+        .filter(|expected| !text.contains(**expected))
+        .count()
+}
+
+#[tokio::test]
+#[ignore = "release benchmark for the local visibility fixture"]
+async fn measure_visibility() {
+    use rustxng::content::{main_markdown, parse_html};
+    let root = tempfile::tempdir().unwrap();
+    let js = std::env::var_os("XYZ_TEST_JS").is_some();
+    let Fixture {
+        app, base, hits, ..
+    } = fixture(root.path(), js).await;
+    let n = if js { 5 } else { 250 };
+    let mut scrape = Vec::new();
+    let mut extraction = Vec::new();
+    let args = json!({"url":format!("{base}/visibility"), "formats":["markdown"]});
+    for i in 0..=n {
+        let started = Instant::now();
+        let document = parse_html(VISIBILITY).unwrap();
+        let markdown = main_markdown(&document, None, usize::MAX);
+        extraction.push(started.elapsed().as_micros());
+        let started = Instant::now();
+        let (status, page) = post(&app, "/v2/scrape", args.clone()).await;
+        scrape.push(started.elapsed().as_micros());
+        assert_eq!(status, StatusCode::OK);
+        let output = page["data"]["markdown"].as_str().unwrap();
+        assert!(output.contains("visibleexample"));
+        for text in [markdown.as_str(), output] {
+            if i == 0 {
+                println!(
+                    "missing={} excluded_hits={}",
+                    missing(text),
+                    text.matches("maskedexample").count()
+                );
+            } else {
+                assert_eq!(missing(text), missing(output));
+                assert_eq!(
+                    text.matches("maskedexample").count(),
+                    output.matches("maskedexample").count()
+                );
+            }
+        }
+    }
+    assert_eq!(hits.load(Ordering::Relaxed), n + 1);
+    for (name, mut times) in [("parse_markdown", extraction), ("scrape", scrape)] {
+        times.remove(0);
+        times.sort_unstable();
+        println!(
+            "js={js} name={name} samples={n} p50_us={} p95_us={} page_requests={n}",
+            times[n / 2],
+            times[(n * 95).div_ceil(100) - 1]
+        );
+    }
+}
+
+#[tokio::test]
+async fn visibility_keeps_the_served_body_separate_from_all_readable_outputs() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        app, base, hits, ..
+    } = fixture(root.path(), false).await;
+    let (status, mut page) = get_json(&app, &format!(
+        "/scrape?url={base}/visibility&formats=markdown,chunks,records,raw&include_fingerprint=1"
+    )).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+    let raw = page["raw"].take();
+    assert!(raw == VISIBILITY);
+    assert_eq!(
+        page["digest"],
+        rustxng::crawl::body_digest(VISIBILITY.as_bytes())
+    );
+    assert_eq!(missing(page["markdown"].as_str().unwrap()), 0);
+    assert!(page["chunks"].to_string().contains("visibleexample"));
+    assert!(page["records"].to_string().contains("borrow"));
+    assert!(!page.to_string().contains("maskedexample"));
+    assert_eq!(page["visibility"], "html_only");
+}
+
+#[tokio::test]
+#[ignore = "requires tools/page-renderer's Firefox installation"]
+async fn visibility_uses_computed_styles_without_rewriting_a_rendered_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        app,
+        base,
+        hits,
+        reader,
+    } = fixture(root.path(), true).await;
+    let url = format!("{base}/layout");
+    let (status, mut page) = get_json(
+        &app,
+        &format!("/scrape?url={url}&formats=markdown,chunks,records,raw&include_fingerprint=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let raw = page["raw"].take();
+    let html = raw.as_str().unwrap();
+    assert!(html.contains("maskedexample css dynamic"));
+    assert!(!html.contains(" hidden"));
+    assert_eq!(page["digest"], rustxng::crawl::body_digest(html.as_bytes()));
+    assert!(!page.to_string().contains("maskedexample"));
+    assert_eq!(page["visibility"], "computed_styles");
+    // Use distinct cache keys to count each of the three explicit reads.
+    let read = reader.read(&format!("{url}?read"), 4096).await.unwrap();
+    let (status, crawl) = get_json(&app, &format!("/crawl?url={url}?crawl&max_pages=1")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(crawl["pages"][0]["visibility"], "computed_styles");
+    for text in [
+        &*read.text,
+        page["markdown"].as_str().unwrap(),
+        crawl["pages"][0]["markdown"].as_str().unwrap(),
+    ] {
+        assert!(text.contains("Below the fold"));
+        assert!(text.contains("Visible after CSS"));
+        assert!(text.contains("Visible 日本語 👩‍💻"));
+        assert!(!text.contains("maskedexample"));
+    }
+    assert_eq!(hits.load(Ordering::Relaxed), 3);
 }

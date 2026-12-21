@@ -109,6 +109,8 @@ pub struct CrawlParams {
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CrawledPage {
     pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<crate::content::Visibility>,
     /// Link hops from the seed; the seed itself is 0.
     pub depth: usize,
     /// `ok` with text, or `error` with the reason the page was not read.
@@ -372,6 +374,7 @@ fn admitted(candidate: &str, bounds: &CrawlBounds) -> bool {
 
 /// The parse-time facts of one fetched body.
 struct Dissected {
+    visibility: crate::content::Visibility,
     markdown: String,
     chunks: Option<Vec<ContentChunk>>,
     truncated: bool,
@@ -396,8 +399,8 @@ struct Dissected {
 }
 
 /// Which content to derive from a page, copied onto the blocking pool.
-#[derive(Clone, Copy)]
 struct ContentOptions {
+    layout: Option<crate::content::Layout>,
     max_chars: usize,
     include_records: bool,
     chunking: Option<Chunking>,
@@ -416,11 +419,12 @@ fn dissect(
     topic: &[String],
 ) -> Result<Dissected, String> {
     let ContentOptions {
+        layout,
         max_chars,
         include_records,
         chunking,
     } = content;
-    let document = crate::content::parse_html(body)?;
+    let (document, visibility) = crate::content::parse_snapshot(body, layout.as_ref())?;
     let records = if include_records {
         crate::extract::records_from_document(url, &document, MAX_CRAWL_RECORDS)
     } else {
@@ -450,6 +454,7 @@ fn dissect(
         let (markdown, truncated) =
             crate::content::main_markdown_limited(&document, None, max_chars);
         return Ok(Dissected {
+            visibility,
             chunks: chunking.map(|chunking| chunking.split(&markdown)),
             markdown,
             truncated,
@@ -542,6 +547,7 @@ fn dissect(
         }
     }
     Ok(Dissected {
+        visibility,
         chunks: chunking.map(|chunking| chunking.split(&markdown)),
         markdown,
         truncated,
@@ -647,6 +653,7 @@ async fn fetch_page(
     }
     let crate::fetch::ServedBody::Markup {
         body,
+        layout,
         x_robots_tag,
         last_modified,
         etag,
@@ -661,6 +668,7 @@ async fn fetch_page(
     let digest = crate::crawl::body_digest(body.as_bytes());
     let topic = bounds.topic.clone();
     let content = ContentOptions {
+        layout,
         max_chars,
         include_records: bounds.include_records,
         chunking: bounds.chunking,
@@ -694,6 +702,7 @@ async fn fetch_page(
             retry_after_secs: None,
             fetched_at: Some(fetched_at),
             title: parts.title,
+            visibility: Some(parts.visibility),
             last_modified,
             etag,
             digest: Some(digest),
@@ -1322,6 +1331,7 @@ mod discovery {
                 robots,
                 None,
                 ContentOptions {
+                    layout: None,
                     max_chars: 100,
                     include_records: false,
                     chunking: None,

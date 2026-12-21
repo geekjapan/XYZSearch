@@ -16,9 +16,12 @@ mod document;
 mod sources;
 pub use sources::{ReadProvenance, SourceKind, SourceLink, SourceScope};
 pub(crate) use sources::{advertised_kind, feed_kind, feed_links, source_links, source_url};
+pub(crate) mod visibility;
 
 pub use chunker::{ChunkKind, ContentChunk, chunk_html, chunk_markdown};
 pub use document::{RenderedDocument, render_document};
+pub(crate) use visibility::parse_snapshot;
+pub use visibility::{Layout, Visibility};
 
 /// Longest text returned per page, in characters, unless the caller asks for
 /// a different limit.
@@ -1524,7 +1527,10 @@ pub(crate) fn main_container(html: &Html) -> Option<ElementRef<'_>> {
         };
         if let Some(text) = node.value().as_text() {
             if let Some(frame) = frames.last_mut() {
-                let count = text.chars().filter(|ch| !ch.is_whitespace()).count();
+                let count = text
+                    .chars()
+                    .filter(|ch| !ch.is_whitespace() && !visibility::formatting(*ch))
+                    .count();
                 frame.text += count;
                 if frame.in_link {
                     frame.links += count;
@@ -1541,11 +1547,7 @@ pub(crate) fn main_container(html: &Html) -> Option<ElementRef<'_>> {
         let in_semantic = parent.is_some_and(|frame| frame.in_semantic);
         let around = parent.map_or_else(Surroundings::default, |frame| frame.inside);
         let semantic = is_semantic_container(value);
-        if NON_CONTENT.contains(&name)
-            || is_page_chrome(&element, around)
-            || is_boilerplate(&element)
-            || repeats_a_formula(&element)
-        {
+        if excluded(element, around) {
             continue;
         }
         if matches!(name, "button" | "select" | "textarea")
@@ -1567,7 +1569,7 @@ pub(crate) fn main_container(html: &Html) -> Option<ElementRef<'_>> {
             links: 0,
         });
         walk.push(Step::Break);
-        walk.extend(node.children().rev().map(Step::Enter));
+        walk.extend(visibility::children(element).rev().map(Step::Enter));
     }
 
     let semantic_chars = semantic.map_or(0, |(_, score)| score);
@@ -1606,8 +1608,7 @@ fn article_group(article: ElementRef<'_>) -> Option<ElementRef<'_>> {
         .any(|other| {
             other != item
                 && other.value().name() == item.value().name()
-                && !is_page_chrome(&other, Surroundings::of(other))
-                && !is_boilerplate(&other)
+                && !excluded(other, Surroundings::of(other))
                 && other.select(&links).next().is_some()
         })
         .then_some(group)
@@ -1633,6 +1634,9 @@ fn is_semantic_container(element: &scraper::node::Element) -> bool {
 
 fn body_element(html: &Html) -> Option<ElementRef<'_>> {
     static BODY: std::sync::OnceLock<scraper::Selector> = std::sync::OnceLock::new();
+    if visibility::hidden(html.root_element()) {
+        return None;
+    }
     html.select(BODY.get_or_init(|| scraper::Selector::parse("body").expect("static selector")))
         .next()
 }
@@ -1655,6 +1659,7 @@ struct Surroundings {
     content: bool,
     /// Inside a quotation or a figure.
     quotation: bool,
+    code: bool,
 }
 
 impl Surroundings {
@@ -1673,6 +1678,7 @@ impl Surroundings {
         Self {
             content: self.content || quotation || is_semantic_container(value),
             quotation,
+            code: self.code || matches!(value.name(), "code" | "kbd" | "samp" | "tt" | "pre"),
         }
     }
 }
@@ -1760,46 +1766,46 @@ fn collect_text(
             Step::Enter(entered) => entered,
         };
         if let Some(text) = node.value().as_text() {
-            out.push(Segment::Flow(text.to_string()));
+            out.push(Segment::Flow(if around.code {
+                text.to_string()
+            } else {
+                visibility::prose(text).into_owned()
+            }));
             continue;
         }
-        let mut inside = around;
-        if let Some(element) = ElementRef::wrap(node) {
-            let name = element.value().name();
-            if NON_CONTENT.contains(&name)
-                || repeats_a_formula(&element)
-                || is_page_chrome(&element, around)
-                || is_boilerplate(&element)
-            {
+        let Some(element) = ElementRef::wrap(node) else {
+            continue;
+        };
+        let name = element.value().name();
+        if excluded(element, around) {
+            continue;
+        }
+        match name {
+            "br" => {
+                out.push(Segment::Break);
                 continue;
             }
-            match name {
-                "br" => {
-                    out.push(Segment::Break);
-                    continue;
-                }
-                "pre" => {
-                    out.push(Segment::Pre(preformatted_text(element, around)));
-                    continue;
-                }
-                "table" if table_budget > 0 => {
-                    let table = render_table(element, around, table_budget - 1);
-                    out.push(Segment::Pre(table));
-                    continue;
-                }
-                "math" => {
-                    out.push(Segment::Flow(math_text(element)));
-                    continue;
-                }
-                _ if BLOCKS.contains(&name) => {
-                    out.push(Segment::Break);
-                    stack.push(Step::Break);
-                }
-                _ => {}
+            "pre" => {
+                out.push(Segment::Pre(preformatted_text(element, around)));
+                continue;
             }
-            inside = around.inside(element);
+            "table" if table_budget > 0 => {
+                let table = render_table(element, around, table_budget - 1);
+                out.push(Segment::Pre(table));
+                continue;
+            }
+            "math" => {
+                out.push(Segment::Flow(math_text(element)));
+                continue;
+            }
+            _ if BLOCKS.contains(&name) => {
+                out.push(Segment::Break);
+                stack.push(Step::Break);
+            }
+            _ => {}
         }
-        let children = node.children().rev();
+        let inside = around.inside(element);
+        let children = visibility::children(element).rev();
         stack.extend(children.map(|child| Step::Enter((child, inside))));
     }
 }
@@ -1811,8 +1817,18 @@ fn collect_text(
 /// A `<footer>` inside a quotation or a figure is the attribution of that block
 /// rather than the footer of the page, and the header of an article or a
 /// quotation belongs to it, so both are part of the text.
-fn is_page_chrome(element: &ElementRef<'_>, around: Surroundings) -> bool {
+fn excluded(element: ElementRef<'_>, around: Surroundings) -> bool {
+    visibility::hidden(element) || chrome(element, around)
+}
+
+fn chrome(element: ElementRef<'_>, around: Surroundings) -> bool {
     let value = element.value();
+    if NON_CONTENT.contains(&value.name())
+        || is_boilerplate(&element)
+        || repeats_a_formula(&element)
+    {
+        return true;
+    }
     if value.name() == "nav" {
         return true;
     }
@@ -1825,21 +1841,52 @@ fn is_page_chrome(element: &ElementRef<'_>, around: Surroundings) -> bool {
     if value.name() == "header" && !around.content {
         return true;
     }
-    if value.attr("hidden").is_some() {
-        return true;
-    }
-    if value
-        .attr("aria-hidden")
-        .is_some_and(|hidden| hidden.eq_ignore_ascii_case("true"))
-    {
-        return true;
-    }
     value.attr("role").is_some_and(|role| {
         let role = role.to_ascii_lowercase();
         matches!(
             role.as_str(),
             "navigation" | "banner" | "contentinfo" | "search"
         ) || (role == "complementary" && !around.content)
+    })
+}
+
+/// Use the same ancestry rules for fields selected outside the main walk.
+pub(crate) fn readable(element: ElementRef<'_>) -> bool {
+    if !visibility::displayed(element) {
+        return false;
+    }
+    let ancestors: Vec<_> = element.ancestors().filter_map(ElementRef::wrap).collect();
+    let mut around = Surroundings::default();
+    for node in ancestors.into_iter().rev().chain([element]) {
+        if chrome(node, around) {
+            return false;
+        }
+        around = around.inside(node);
+    }
+    true
+}
+
+/// Traverse one selected field without exposing hidden subtrees. The caller
+/// still controls its own node, character and byte budgets.
+pub(crate) fn field_nodes(
+    root: ElementRef<'_>,
+) -> impl Iterator<Item = ego_tree::NodeRef<'_, scraper::Node>> {
+    let mut stack = Vec::new();
+    if readable(root) {
+        stack.push((*root, Surroundings::of(root)));
+    }
+    std::iter::from_fn(move || {
+        while let Some((node, around)) = stack.pop() {
+            if let Some(el) = ElementRef::wrap(node) {
+                if excluded(el, around) {
+                    continue;
+                }
+                let inside = around.inside(el);
+                stack.extend(visibility::children(el).rev().map(|child| (child, inside)));
+            }
+            return Some(node);
+        }
+        None
     })
 }
 
@@ -1898,13 +1945,13 @@ fn math_text(math: ElementRef<'_>) -> String {
     let selector = ANNOTATION.get_or_init(|| {
         scraper::Selector::parse("annotation").expect("static annotation selector")
     });
-    if let Some(annotation) = math.select(selector).next() {
-        let tex = normalise(&annotation.text().collect::<String>());
+    if let Some(annotation) = math.select(selector).find(|el| readable(*el)) {
+        let tex = normalise(&preformatted_text(annotation, Surroundings::of(annotation)));
         if !tex.is_empty() {
             return tex;
         }
     }
-    normalise(&math.text().collect::<String>())
+    normalise(&preformatted_text(math, Surroundings::of(math)))
 }
 
 /// Syntax-highlighting gutter cells and line-number spans are navigation for
@@ -1924,7 +1971,7 @@ fn code_language(pre: ElementRef<'_>) -> Option<String> {
     elements.extend(
         pre.descendants()
             .filter_map(ElementRef::wrap)
-            .filter(|element| element.value().name() == "code"),
+            .filter(|element| element.value().name() == "code" && readable(*element)),
     );
     for element in elements {
         if let Some(language) = element.value().attr("data-lang").and_then(clean_language) {
@@ -1970,24 +2017,23 @@ fn preformatted_text(pre: ElementRef<'_>, around: Surroundings) -> String {
             out.push_str(text);
             continue;
         }
-        let mut inside = around;
-        if let Some(element) = ElementRef::wrap(node) {
-            let name = element.value().name();
-            if NON_CONTENT.contains(&name)
-                || repeats_a_formula(&element)
-                || is_page_chrome(&element, around)
-                || is_boilerplate(&element)
-                || is_line_number(&element)
-            {
-                continue;
-            }
-            if name == "br" {
-                out.push('\n');
-                continue;
-            }
-            inside = around.inside(element);
+        let Some(element) = ElementRef::wrap(node) else {
+            continue;
+        };
+        let name = element.value().name();
+        if excluded(element, around) || is_line_number(&element) {
+            continue;
         }
-        stack.extend(node.children().rev().map(|child| (child, inside)));
+        if name == "br" {
+            out.push('\n');
+            continue;
+        }
+        let inside = around.inside(element);
+        stack.extend(
+            visibility::children(element)
+                .rev()
+                .map(|child| (child, inside)),
+        );
     }
     out
 }
@@ -2004,7 +2050,7 @@ const MAX_TABLE_CELL_CHARS: usize = 160;
 /// table; the flat text of a wide table otherwise reads as one run of words.
 fn render_table(table: ElementRef<'_>, around: Surroundings, table_budget: usize) -> String {
     let mut rows = Vec::new();
-    collect_rows(table, &mut rows, 0, false);
+    collect_rows(table, &mut rows, 0, false, around);
     let mut lines = Vec::new();
     // The caption names the table; the row walk never reaches it.
     if let Some(caption) = table
@@ -2075,6 +2121,7 @@ fn collect_rows<'a>(
     rows: &mut Vec<TableRow<'a>>,
     depth: usize,
     in_thead: bool,
+    around: Surroundings,
 ) {
     if depth > 8 || rows.len() >= MAX_TABLE_ROWS {
         return;
@@ -2086,14 +2133,17 @@ fn collect_rows<'a>(
         let Some(child) = ElementRef::wrap(child) else {
             continue;
         };
+        if excluded(child, around) {
+            continue;
+        }
         match child.value().name() {
             "tr" => rows.push(TableRow {
                 element: child,
                 header_section: in_thead,
             }),
             "table" => {}
-            "thead" => collect_rows(child, rows, depth + 1, true),
-            _ => collect_rows(child, rows, depth + 1, in_thead),
+            "thead" => collect_rows(child, rows, depth + 1, true, around.inside(child)),
+            _ => collect_rows(child, rows, depth + 1, in_thead, around.inside(child)),
         }
     }
 }
@@ -2405,16 +2455,16 @@ impl<'a> Renderer<'a> {
                 self.text(&text.text);
                 continue;
             }
-            let mut inside = around;
-            if let Some(element) = ElementRef::wrap(node) {
-                match self.enter(&element, around) {
-                    Enter::Skip => continue,
-                    Enter::Open => {}
-                    Enter::Exit(kind) => stack.push(Walk::Exit(kind)),
-                }
-                inside = around.inside(element);
+            let Some(element) = ElementRef::wrap(node) else {
+                continue;
+            };
+            match self.enter(&element, around) {
+                Enter::Skip => continue,
+                Enter::Open => {}
+                Enter::Exit(kind) => stack.push(Walk::Exit(kind)),
             }
-            let children = node.children().rev();
+            let inside = around.inside(element);
+            let children = visibility::children(element).rev();
             stack.extend(children.map(|child| Walk::Enter((child, inside))));
         }
         self.flush_line();
@@ -2425,6 +2475,9 @@ impl<'a> Renderer<'a> {
     /// and rendered blocks (`pre`, `table`) emit without descending.
     fn enter(&mut self, element: &ElementRef<'_>, around: Surroundings) -> Enter {
         let name = element.value().name();
+        if excluded(*element, around) {
+            return Enter::Skip;
+        }
         if name == "input"
             && element
                 .value()
@@ -2439,12 +2492,7 @@ impl<'a> Renderer<'a> {
                 });
             return Enter::Skip;
         }
-        if NON_CONTENT.contains(&name)
-            || NON_TEXTUAL.contains(&name)
-            || repeats_a_formula(element)
-            || is_page_chrome(element, around)
-            || is_boilerplate(element)
-        {
+        if NON_TEXTUAL.contains(&name) {
             return Enter::Skip;
         }
         match name {
@@ -2566,7 +2614,7 @@ impl<'a> Renderer<'a> {
         if self.in_code {
             self.line.push_str(raw);
         } else {
-            self.line.push_str(&escape_text(raw));
+            self.line.push_str(&escape_text(&visibility::prose(raw)));
         }
     }
 
@@ -2808,7 +2856,7 @@ impl<'a> Renderer<'a> {
         let alt = element
             .value()
             .attr("alt")
-            .map(|alt| escape_text(&normalise(alt)))
+            .map(|alt| escape_text(&normalise(&visibility::prose(alt))))
             .unwrap_or_default();
         self.line
             .push_str(&format!("![{alt}]({})", link_destination(&url)));
@@ -2943,13 +2991,27 @@ fn resolve_link(base: Option<&url::Url>, value: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.to_string())
 }
 
+/// The document title for the search index, falling back to a readable heading.
+pub fn index_title(html: &Html) -> String {
+    let selector = scraper::Selector::parse("h1").expect("static selector");
+    page_title(html)
+        .or_else(|| {
+            html.select(&selector)
+                .filter(|el| readable(*el))
+                .map(readable_text)
+                .find(|title| !title.is_empty())
+        })
+        .unwrap_or_default()
+}
+
 /// The page's `<title>`, or its `og:title` when the element is empty.
 /// `head > title` scopes out SVG `<title>` elements in the body.
 pub(crate) fn page_title(html: &Html) -> Option<String> {
     let title = scraper::Selector::parse("head title").ok()?;
     html.select(&title)
+        .filter(|el| visibility::displayed(*el))
         .find_map(|element| {
-            let text = normalise(&element.text().collect::<String>());
+            let text = normalise(&visibility::prose(&element.text().collect::<String>()));
             (!text.is_empty()).then_some(text)
         })
         .or_else(|| meta_property(html, "og:title"))
@@ -2960,6 +3022,7 @@ pub(crate) fn page_title(html: &Html) -> Option<String> {
 pub(crate) fn meta_description(html: &Html) -> Option<String> {
     let selector = scraper::Selector::parse("meta[name]").ok()?;
     html.select(&selector)
+        .filter(|el| visibility::displayed(*el))
         .filter(|element| {
             element
                 .value()
@@ -2967,7 +3030,7 @@ pub(crate) fn meta_description(html: &Html) -> Option<String> {
                 .is_some_and(|name| name.eq_ignore_ascii_case("description"))
         })
         .find_map(|element| {
-            let text = normalise(element.value().attr("content")?);
+            let text = normalise(&visibility::prose(element.value().attr("content")?));
             (!text.is_empty()).then_some(text)
         })
         .or_else(|| meta_property(html, "og:description"))
@@ -2977,10 +3040,12 @@ pub(crate) fn meta_description(html: &Html) -> Option<String> {
 fn meta_property(html: &Html, name: &str) -> Option<String> {
     let selector =
         scraper::Selector::parse(&format!("meta[property='{name}'],meta[name='{name}']")).ok()?;
-    html.select(&selector).find_map(|element| {
-        let text = normalise(element.value().attr("content")?);
-        (!text.is_empty()).then_some(text)
-    })
+    html.select(&selector)
+        .filter(|el| visibility::displayed(*el))
+        .find_map(|element| {
+            let text = normalise(&visibility::prose(element.value().attr("content")?));
+            (!text.is_empty()).then_some(text)
+        })
 }
 
 /// The declared author: `meta[name=author]` first (per HTML), then the

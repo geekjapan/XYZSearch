@@ -1059,22 +1059,6 @@ fn schedule_lines(schedule: &Schedule, now: u64) -> Vec<String> {
         .collect()
 }
 
-/// The title of a page, falling back to the first heading.
-fn page_title(html: &Html) -> String {
-    for selector in ["title", "h1"] {
-        if let Ok(parsed) = Selector::parse(selector) {
-            if let Some(element) = html.select(&parsed).next() {
-                let text = element.text().collect::<Vec<_>>().join(" ");
-                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !text.is_empty() {
-                    return text;
-                }
-            }
-        }
-    }
-    String::new()
-}
-
 /// Absolute, normalized http(s) links of the page, plus the truncation flag.
 #[cfg(test)]
 fn links(html: &Html, base: &url::Url) -> (Vec<String>, bool) {
@@ -3664,7 +3648,7 @@ fn fetch(
             links: found,
         };
     }
-    let title = page_title(&html);
+    let title = rustxng::content::index_title(&html);
     let text = rustxng::content::main_text_limited(&html, 20_000);
     if title.is_empty() && text.is_empty() {
         return if refresh_excerpt {
@@ -4649,6 +4633,37 @@ mod tests {
         );
         assert!(index.has_url(server.url("/").as_str()));
         assert!(index.has_url(server.url("/kept").as_str()));
+    }
+
+    #[test]
+    fn visibility_keeps_hidden_headings_and_rows_out_of_the_index() {
+        let server = TestServer::new(|_, path, _| {
+            match path {
+            "/robots.txt" => reply(200, "", ""),
+            "/" => reply(
+                200,
+                "Content-Type: text/html\r\n",
+                &include_str!("../../tests/fixtures/extraction/visibility.html")
+                    .replace("<title>Rust 技術資料</title>", "")
+                    .replace("<h1>", "<h1 hidden>maskedexample</h1><h1><span style='opacity:0'>maskedexample</span>"),
+            ),
+            _ => panic!("unexpected request"),
+        }
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let options = crawl_options(&directory, server.url("/").as_str());
+        assert_eq!(
+            crawl_with_client(&options, server.client())
+                .unwrap()
+                .indexed,
+            1
+        );
+        assert_eq!(server.paths(), ["/robots.txt", "/"]);
+        let db = LocalIndex::open(&options.index).unwrap();
+        let hits = db.search("visibleexample", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].title.contains("Rust ownership"));
+        assert!(db.search("maskedexample", 5).unwrap().is_empty());
     }
 
     #[test]
