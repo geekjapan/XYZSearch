@@ -69,7 +69,7 @@ fn corrupt_active_recovers_previous_without_mixing_readers() {
     fs::write(&active, &a).unwrap();
     let old = LocalIndex::open(root).unwrap();
     fs::write(root.join("xyz-previous"), &a).unwrap();
-    fs::write(&active, &b).unwrap();
+    fs::write(&active, format!("{b}\n{a}\n")).unwrap();
     assert_eq!(
         LocalIndex::open(root).unwrap().urls().unwrap(),
         ["https://example.org/b"]

@@ -42,19 +42,23 @@ pub(super) fn sealed(path: &Path) -> bool {
 
 pub(super) fn open(root: &Path) -> Result<LocalIndex, String> {
     for name in POINTERS {
-        match checked(root, name) {
-            Ok(index) => return Ok(index),
-            Err(error) => tracing::warn!(name, %error, "cannot use index release"),
+        let Ok(bytes) = read_bounded(&root.join(name), 130) else {
+            continue;
+        };
+        let Ok(ids) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        for id in ids.lines().take(2) {
+            match checked(root, id) {
+                Ok(index) => return Ok(index),
+                Err(error) => tracing::warn!(name, %error, "cannot use index release"),
+            }
         }
     }
     Err("no valid index release".into())
 }
 
-fn checked(root: &Path, pointer: &str) -> Result<LocalIndex, String> {
-    let bytes = read_bounded(&root.join(pointer), 65).map_err(|e| e.to_string())?;
-    let id = std::str::from_utf8(&bytes)
-        .map_err(|e| e.to_string())?
-        .trim_end();
+fn checked(root: &Path, id: &str) -> Result<LocalIndex, String> {
     if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("invalid generation id".into());
     }

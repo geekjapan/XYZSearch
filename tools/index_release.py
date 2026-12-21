@@ -49,18 +49,20 @@ def sync_dir(directory):
         os.close(fd)
 
 
-def pointer(store, key):
-    path = store / key
+def references(store):
+    path = store / 'xyz-active'
     if path.is_symlink():
         raise ValueError('linked pointer')
     if not path.exists():
-        return None
-    if path.stat().st_size > 65:
+        if (store / 'xyz-previous').exists():
+            raise ValueError('active pointer missing, inspect previous release')
+        return None, None
+    if path.stat().st_size > 130:
         raise ValueError('invalid pointer size')
-    stamp = path.read_text().strip()
-    if not re.fullmatch('[a-f0-9]{64}', stamp):
+    ids = path.read_text().splitlines()
+    if len(ids) not in (1, 2) or any(not re.fullmatch('[a-f0-9]{64}', x) for x in ids):
         raise ValueError('invalid generation identifier')
-    return stamp
+    return ids[0], ids[1] if len(ids) > 1 else None
 
 
 def set_pointer(store, key, stamp):
@@ -196,19 +198,20 @@ def prepare(args, previous):
         return stamp
 
 
-def activate(args, current, target):
+def activate(args, current, previous, target):
     if current == target:
         return
     if current:
         set_pointer(args.store, 'xyz-previous', current)
-    set_pointer(args.store, 'xyz-active', target)
+    # One rename commits both references. xyz-previous is only for disaster recovery.
+    set_pointer(args.store, 'xyz-active', target + ('\n' + current if current else ''))
     if not args.pid:
         return
     try:
         os.kill(args.pid, signal.SIGHUP)
         wait_ready(args.origin, target)
     except (ValueError, OSError):
-        set_pointer(args.store, 'xyz-active', current)
+        set_pointer(args.store, 'xyz-active', current + ('\n' + previous if previous else ''))
         os.kill(args.pid, signal.SIGHUP)
         raise
 
@@ -244,8 +247,7 @@ def execute(argv=None):
     parent.mkdir(mode=0o700, exist_ok=True)
     with (args.store / '.publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        active = pointer(args.store, 'xyz-active')
-        previous = pointer(args.store, 'xyz-previous')
+        active, previous = references(args.store)
         if args.action == 'status':
             if active:
                 checked(args, active)
@@ -264,8 +266,8 @@ def execute(argv=None):
         else:
             quality = checked(args, active) if active else None
             target = prepare(args, quality)
-        activate(args, active, target)
-        return dict(active=target, previous=pointer(args.store, 'xyz-previous'))
+        activate(args, active, previous, target)
+        return dict(active=target, previous=references(args.store)[1])
 
 
 if __name__ == '__main__':
