@@ -363,22 +363,36 @@ fn login_prompt(text: &str) -> bool {
     .any(|prompt| instruction(text, prompt))
 }
 
-/// Skip a second parse for ordinary documents. A matching word only requests
-/// inspection. The DOM decides whether it is a visible prompt or page chrome.
 pub(crate) async fn check_html(url: &Url, body: String) -> Result<String, super::FetchError> {
+    inspect_html(url, body).await.map(|(body, _)| body)
+}
+
+/// Inspect possible access screens and robots meta tags before publishing
+/// either the response or its extracted text to a cache. Entity references
+/// may encode an otherwise inconspicuous robots tag.
+pub(super) async fn inspect_html(
+    url: &Url,
+    body: String,
+) -> Result<(String, crate::crawl::Directives), super::FetchError> {
     static SIGNAL: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)password|captcha|turnstile|challenge-form|human|robot\b|verification|security check|your browser|connection is secure|cookies to continue|just a moment|sign in|log ?in|access denied|forbidden|too many requests|rate limit|人間|ロボット|ブラウザ|ログイン|アクセス|認証").unwrap()
     });
-    if !login_url(url) && !SIGNAL.is_match(&body) {
-        return Ok(body);
+    static META: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)robots|rustxng|&#").unwrap());
+    let inspect_access = login_url(url) || SIGNAL.is_match(&body);
+    if !inspect_access && !META.is_match(&body) {
+        return Ok((body, crate::crawl::Directives::default()));
     }
     let url = url.clone();
     crate::content::run_parser(move || {
         let html = crate::content::parse_html(&body)?;
-        if let Some(issue) = AccessIssue::in_document(&url, &html) {
+        if inspect_access && let Some(issue) = AccessIssue::in_document(&url, &html) {
             return Err(super::FetchError::Access(issue));
         }
-        Ok(body)
+        Ok((
+            body,
+            crate::crawl::meta_directives(&html, crate::crawl::WEB_AGENT),
+        ))
     })
     .await?
 }

@@ -593,7 +593,7 @@ async fn checked_text(
     url: &reqwest::Url,
     content_type: &str,
     bytes: &[u8],
-) -> Result<String, FetchError> {
+) -> Result<(String, crate::crawl::Directives), FetchError> {
     let content = decode_text(bytes, content_type);
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
     if matches!(media_type, "text/plain" | "text/markdown")
@@ -605,9 +605,9 @@ async fn checked_text(
         || matches!(media_type, "text/plain" | "application/octet-stream")
             && content.trim_start().starts_with('<')
     {
-        return super::check_html(url, content).await;
+        return super::access::inspect_html(url, content).await;
     }
-    Ok(content)
+    Ok((content, crate::crawl::Directives::default()))
 }
 
 fn accepts_text_media_type(media_type: &str, markup: bool) -> bool {
@@ -1528,6 +1528,7 @@ impl PageReader {
             url,
             content,
             html_media_type: Some(media_type),
+            cache_policy,
             x_robots_tag,
             ..
         } = &mut fetched.body
@@ -1550,20 +1551,12 @@ impl PageReader {
             {
                 Ok(super::render::Output::Blocked(issue)) => return Err(FetchError::Access(issue)),
                 Ok(super::render::Output::Html(rendered, mut directives)) => {
-                    let rendered = super::check_html(url, rendered).await?;
-                    if *content != rendered && !content.is_empty() {
-                        // A script can remove a robots meta tag before the snapshot.
-                        let source = std::mem::replace(content, rendered);
-                        let original = crate::content::run_parser(move || {
-                            crate::content::parse_html(&source).map(|html| {
-                                crate::crawl::meta_directives(&html, crate::crawl::WEB_AGENT)
-                            })
-                        })
-                        .await??;
-                        directives.merge(original);
-                    } else {
-                        *content = rendered;
-                    }
+                    let (rendered, rendered_rules) =
+                        super::access::inspect_html(url, rendered).await?;
+                    directives.merge(rendered_rules);
+                    *content = rendered;
+                    // The initial response carries its meta rules even when
+                    // a script removes the tag before the rendered snapshot.
                     if let Some(tags) = x_robots_tag.as_deref() {
                         directives.merge(crate::crawl::header_directives(
                             tags,
@@ -1571,7 +1564,10 @@ impl PageReader {
                         ));
                     }
                     *x_robots_tag = directives.label();
-                    if let Some(pending) = fetched.pending.take() {
+                    if directives.noindex {
+                        cache_policy.prohibited = true;
+                        self.discard_response(url, language);
+                    } else if let Some(pending) = fetched.pending.take() {
                         fetched.generation =
                             self.store_page(&pending.key, pending.page, pending.metadata);
                     }
@@ -1972,6 +1968,12 @@ impl PageReader {
         self.extracted.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn discard_response(&self, url: &reqwest::Url, language: &AcceptLanguage) {
+        let key = PageCache::key(url, language.as_str());
+        self.page_cache.remove(&key);
+        self.remove_extracted(&key);
+    }
+
     fn remove_extracted(&self, key: &str) {
         let mut extracted = self.lock_extracted();
         *extracted.epoch(key) += 1;
@@ -2079,7 +2081,13 @@ impl PageReader {
             if AccessIssue::challenged(received.headers()) {
                 return Err(FetchError::Access(AccessIssue::Challenge));
             }
-            let policy = cache_policy(received.headers());
+            let mut policy = cache_policy(received.headers());
+            if crate::crawl::response_directives(received.headers(), crate::crawl::WEB_AGENT)
+                .noindex
+            {
+                // This includes a 304 withdrawing consent for a cached 200.
+                policy.get_or_insert_default().prohibited = true;
+            }
             let hop_expiry = self.expiry(received_at, policy.and_then(|policy| policy.max_age));
             let expires_at = earliest_expiry.map_or(hop_expiry, |at| at.min(hop_expiry));
             earliest_expiry = Some(expires_at);
@@ -2339,8 +2347,8 @@ impl PageReader {
             "application/xhtml+xml" => Some("application/xhtml+xml"),
             _ => None,
         };
-        let x_robots_tag =
-            crate::crawl::response_directives(response.headers(), crate::crawl::WEB_AGENT).label();
+        let mut directives =
+            crate::crawl::response_directives(response.headers(), crate::crawl::WEB_AGENT);
         let last_modified = response
             .headers()
             .get(reqwest::header::LAST_MODIFIED)
@@ -2358,14 +2366,14 @@ impl PageReader {
                 .collect();
             (!values.is_empty()).then(|| values.join(", "))
         };
-        let cache_policy = combined_policy;
+        let mut cache_policy = combined_policy;
         let body = self
             .read_limited(&mut response, self.max_body_bytes)
             .await?;
         let body_bytes = body.len();
         if body.starts_with(b"%PDF-") {
             Ok(fetched(PageBody::Pdf {
-                x_robots_tag,
+                x_robots_tag: directives.label(),
                 bytes: body,
                 url: response.url().clone(),
                 last_modified,
@@ -2376,11 +2384,17 @@ impl PageReader {
         } else if is_pdf {
             Err("the response is not a PDF document".into())
         } else if is_text {
-            let content = if probe {
-                String::new()
+            let (content, meta) = if probe {
+                Default::default()
             } else {
                 checked_text(response.url(), &content_type, &body).await?
             };
+            directives.merge(meta);
+            if meta.noindex {
+                cache_policy.prohibited = true;
+                self.discard_response(response.url(), language);
+            }
+            let x_robots_tag = directives.label();
             let initial_response = if automatic_get && unchanged_url {
                 InitialResponse::from_get(&response, &body, &content)
             } else {
