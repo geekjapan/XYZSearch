@@ -127,7 +127,7 @@ def exercise(args, rows, root):
         before = replay()
         if version == "text-v1" and before["changes"]:
             raise ValueError("same-version difference")
-        if version == "markdown-v1" and len(rows) > 2:
+        if version == "markdown-v1":
             for key_name in ("text_digest", "rank", "quote"):
                 if not any(key_name in row for row in before["changes"]):
                     raise ValueError(f"missing expected {key_name} change")

@@ -19,3 +19,5 @@
 deploy/**
 !deploy/start.py
 !deploy/render.py
+
+**/xyz-warc-*.warc.gz
