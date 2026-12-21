@@ -49,10 +49,11 @@ impl Robots {
     /// The policy for an HTTP answer to `GET /robots.txt`.
     pub fn from_response(status: u16, body: &str, product: &str) -> Self {
         match status {
+            206 | 429 => Self::deny_all(),
             200..=299 => Self::parse(body, product),
-            429 | 500..=599 => Self::deny_all(),
             // 404, 410, 401, 403 ...: the host publishes no restrictions.
-            _ => Self::allow_all(),
+            400..=499 => Self::allow_all(),
+            _ => Self::deny_all(),
         }
     }
 
@@ -158,6 +159,11 @@ impl Robots {
             sitemaps,
             deny_all: false,
         }
+    }
+
+    /// An unreachable policy defers requests even without an explicit Disallow.
+    pub fn is_unreachable(&self) -> bool {
+        self.deny_all
     }
 
     /// Whether the crawler may fetch this path (with its query string).

@@ -785,8 +785,9 @@ async fn crawl_site(
     // crawl. A 429 later in the walk can raise this too — see the level
     // loop below.
     let mut pacing = reader
-        .crawl_delay(seed)
-        .await
+        .fetch_robots(&boundary)
+        .await?
+        .crawl_delay()
         .filter(|delay| !delay.is_zero());
     let mut truncated = false;
     let mut deadline_hit = false;
