@@ -19,14 +19,16 @@ test('offline comparison distinguishes the requested period, observations and fa
          effective_start: week, effective_end: last, observed_start: week, observed_end: last, has_more: true },
     reddit: { ...sample, pages: 0, status: 'error', warning: 'authentication_failed' },
     youtube: { ...sample, status: 'empty', effective_start: first, effective_end: last },
+    feed: { ...sample, pages: 0, status: 'error', warning: 'login_required',
+            feeds: [{ discovery_url: 'https://example.org/sensitive' }] },
     bogus: { warning: '<img src="https://example.org/sensitive">' }
   }};
   await page.locator('textarea').fill(JSON.stringify({ result: { structuredContent: report } }));
   await page.getByRole('button', { name: '集計を表示' }).click();
   const rows = page.locator('tbody tr');
-  assert.equal(await rows.count(), 3);
+  assert.equal(await rows.count(), 4);
   const text = await page.locator('main').innerText();
-  for (const expected of [first, last, week, '2件', '認証失敗', '正常・0件', '続きあり']) {
+  for (const expected of [first, last, week, '2件', '認証失敗', '正常・0件', '続きあり', 'フィード', 'ログインが必要']) {
     assert.ok(text.includes(expected), expected);
   }
   assert.doesNotMatch(text, /sensitive|bogus/);
