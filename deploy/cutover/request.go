@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 )
 
+const maxTranslated = 64 << 10
+
 type fields map[string]any
 type check func(any) bool
 type schema map[string]check
@@ -112,43 +114,50 @@ func (f fields) mismatch(primary, extra schema) routeReason {
 }
 
 func (f fields) unsupported(route string) routeReason {
+	reason, _ := f.validate(route)
+	return reason
+}
+
+func (f fields) validate(route string) (reason routeReason, scope string) {
 	for _, key := range []string{"origin", "integration"} {
 		if v, ok := f[key]; ok && !text(v) {
-			return reasonUnsupportedValue
+			return reasonUnsupportedValue, route
 		}
 		delete(f, key)
 	}
 	if route == "search" {
 		q, _ := f["query"].(string)
 		if strings.TrimSpace(q) == "" || utf8.RuneCountInString(q) > 2048 {
-			return reasonUnsupportedValue
+			return reasonUnsupportedValue, route
 		}
 		if reason := f.mismatch(search, nil); reason != "" {
-			return reason
+			return reason, route
 		}
 		if !f.localeSupported() {
-			return reasonUnsupportedLocale
+			return reasonUnsupportedLocale, route
 		}
 		if opt, ok := f["scrapeOptions"].(fields); ok {
 			if !f.webOnly() {
-				return reasonSourceCombination
+				return reasonSourceCombination, route
 			}
-			return opt.mismatch(searchScrape, sdk)
+			if reason := opt.mismatch(searchScrape, sdk); reason != "" {
+				return reason, "scrapeOptions"
+			}
 		}
-		return ""
+		return "", route
 	}
 	u, _ := f["url"].(string)
 	if strings.TrimSpace(u) == "" {
-		return reasonUnsupportedValue
+		return reasonUnsupportedValue, route
 	}
 	if route == "map" {
-		return f.mismatch(discovery, nil)
+		return f.mismatch(discovery, nil), route
 	}
 	formats, _ := f["formats"].([]any)
 	if f["onlyMainContent"] == false && (len(formats) == 0 || slices.Contains(formats, any("markdown"))) {
-		return reasonUnsupportedValue
+		return reasonUnsupportedValue, route
 	}
-	return f.mismatch(scrape, sdk)
+	return f.mismatch(scrape, sdk), route
 }
 
 // Decode the two option objects key by key. A second occurrence must never
@@ -193,8 +202,35 @@ func readFields(raw []byte, root bool) fields {
 	return f
 }
 
+type bodyPolicy uint8
+
+const (
+	allowLegacy bodyPolicy = iota
+	requireXYZ
+	rejectBody
+)
+
+func (f fields) policy() bodyPolicy {
+	policy := allowLegacy
+	for key, value := range f {
+		if strings.EqualFold(key, "mode") {
+			policy = requireXYZ
+		}
+		if strings.EqualFold(key, "skipTlsVerification") && value != false {
+			return rejectBody
+		}
+		if opt, ok := value.(fields); ok {
+			for k, v := range opt {
+				if strings.EqualFold(k, "mode") || strings.EqualFold(k, "skipTlsVerification") && v != false {
+					return rejectBody
+				}
+			}
+		}
+	}
+	return policy
+}
+
 func (p *proxy) fallbackReason(r *http.Request, route string, f fields, size int) routeReason {
-	const maxTranslated = 64 << 10
 	if stateless[r.URL.EscapedPath()] != route || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		return reasonNoncanonical
 	}
@@ -229,29 +265,17 @@ func (p *proxy) stateless(r *http.Request, route string) decision {
 	if f == nil || !utf8.Valid(body) {
 		return block(http.StatusBadRequest)
 	}
-	requiresXYZ := false
-	for key, value := range f {
-		if strings.EqualFold(key, "mode") {
-			requiresXYZ = true
-		}
-		if strings.EqualFold(key, "skipTlsVerification") && value != false {
-			return block(http.StatusUnprocessableEntity)
-		}
-		if opt, ok := value.(fields); ok {
-			for k, v := range opt {
-				if strings.EqualFold(k, "mode") || strings.EqualFold(k, "skipTlsVerification") && v != false {
-					return block(http.StatusUnprocessableEntity)
-				}
-			}
-		}
+	policy := f.policy()
+	if policy == rejectBody {
+		return block(http.StatusUnprocessableEntity)
 	}
 	if reason := p.fallbackReason(r, route, f, len(body)); reason != "" {
-		if requiresXYZ {
+		if policy == requireXYZ {
 			return block(http.StatusUnprocessableEntity)
 		}
 		return decision{legacy, 0, reason}
 	}
-	if !requiresXYZ && !p.ready(r.Context()) {
+	if policy == allowLegacy && !p.ready(r.Context()) {
 		return decision{legacy, 0, reasonNotReady}
 	}
 	return decision{translated, 0, reasonTranslated}

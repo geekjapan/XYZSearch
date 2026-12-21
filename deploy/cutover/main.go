@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
@@ -43,6 +44,8 @@ func run(ctx context.Context) error {
 	standbyKey := flags.String("standby-token-file", "", "local search-only token file")
 	canary := flags.String("canary", "", "canary Tailscale address")
 	if err := flags.Parse(os.Args[1:]); errors.Is(err, flag.ErrHelp) {
+		// The offline command is never a valid server option. Advertise it only in help.
+		flags.Bool("check-search", false, "check one synthetic /v2/search body from stdin offline, used alone")
 		flags.SetOutput(os.Stderr)
 		flags.PrintDefaults()
 		return nil
@@ -101,6 +104,21 @@ func run(ctx context.Context) error {
 }
 
 func main() {
+	// Inspect the command before parsing server flags. A string flag could
+	// otherwise consume -check-search as a value and start a live gateway.
+	for _, arg := range os.Args[1:] {
+		name, _, assigned := strings.Cut(arg, "=")
+		if name == "-check-search" || name == "--check-search" {
+			if len(os.Args) != 2 || assigned {
+				os.Exit(1)
+			}
+			report := checkSearch(os.Stdin)
+			if json.NewEncoder(os.Stdout).Encode(report) != nil || report.Result != "compatible" {
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx); err != nil {
