@@ -55,7 +55,9 @@ impl Selection {
     }
 
     pub(crate) fn response(media_type: &str, url: &Url, body: &str) -> Self {
-        if matches!(media_type, "text/html" | "application/xhtml+xml") {
+        if matches!(media_type, "text/html" | "application/xhtml+xml")
+            || mixed_markup(media_type, body)
+        {
             return Self::html();
         }
         if direct_markdown(media_type, url, body) {
@@ -102,6 +104,34 @@ impl Page<'_> {
         }
         super::main_markdown_limited(&self.html, base, max)
     }
+}
+
+/// Markdown can include raw HTML. Treat potentially hidden subtrees as
+/// markup while leaving fenced examples and type parameters intact.
+fn mixed_markup(media_type: &str, body: &str) -> bool {
+    if !matches!(
+        media_type,
+        "text/plain" | "text/markdown" | "text/x-markdown"
+    ) || !body.contains('<')
+    {
+        return false;
+    }
+    static MARKUP: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)<(?:!--|!doctype|(?:script|style|noscript|template|html|head|body|form|input|dialog|details|meta)\b|[a-z][a-z0-9-]*(?:\s|$))").unwrap()
+    });
+    let mut fence = None;
+    for line in body.lines() {
+        if let Some(marker) = fence {
+            if super::closes_fence(line, marker) {
+                fence = None;
+            }
+        } else if let Some(marker) = super::fence_marker(line) {
+            fence = Some(marker);
+        } else if MARKUP.is_match(line) {
+            return true;
+        }
+    }
+    false
 }
 
 fn direct_markdown(media_type: &str, url: &Url, body: &str) -> bool {
