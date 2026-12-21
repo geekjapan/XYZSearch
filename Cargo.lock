@@ -2778,6 +2778,8 @@ dependencies = [
  "base64 0.23.1",
  "bson",
  "chrono",
+ "cssparser",
+ "ego-tree",
  "encoding_rs",
  "futures",
  "getrandom 0.4.4",

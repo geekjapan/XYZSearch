@@ -113,7 +113,7 @@ fn markdown_supports_definition_figure_details_and_task_lists() {
         "<html><body><article>\
          <dl><dt>port</dt><dd>The listening port.</dd><dt>bind</dt><dd>The bind address.</dd></dl>\
          <figure><img src=\"https://example.test/i.png\" alt=\"diagram\"><figcaption>Figure one.</figcaption></figure>\
-         <details><summary>More detail</summary><p>Hidden explanation.</p></details>\
+         <details open><summary>More detail</summary><p>Hidden explanation.</p></details>\
          <ul><li><input type=\"checkbox\" checked>done</li><li><input type=\"checkbox\">pending</li></ul>\
          </article></body></html>",
     );
