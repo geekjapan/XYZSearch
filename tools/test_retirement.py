@@ -1,5 +1,6 @@
 """Offline checks of the retirement report. All operations use synthetic data."""
 import json
+from itertools import product
 from pathlib import Path
 import subprocess
 import sys
@@ -236,9 +237,13 @@ class RetirementTests(unittest.TestCase):
 
     def test_invalid_reason_keeps_the_legacy_dispatch_without_attributing_it(self):
         stamp = END - DAY
-        for reason in ('native', 'v2_unknown', 'legacy-only', 'LEGACY_ONLY', '', 'private-fixture'):
-            with self.subTest(reason=reason):
-                bad = event(f'backend=firecrawl route=search status=200 ms=4 reason={reason}', stamp)
+        invalid = ('native', 'v2_unknown', 'legacy-only', 'LEGACY_ONLY', '', 'private-fixture')
+        for op, reason in product(('search', 'agent_status', 'crawl_active'), invalid):
+            with self.subTest(op=op, reason=reason):
+                line = f'backend=firecrawl route={op} status=200 ms=4 reason={reason}'
+                with self.assertRaises(ValueError):
+                    parse_operation(line)
+                bad = event(line, stamp)
                 data = report(series() + [bad], CLEAR, now=END)
                 self.assertEqual(data['old_dispatches'], 1)
                 self.assertEqual(data['old_by_cause'], {'unknown': 1})
