@@ -2,12 +2,15 @@
 package main
 
 import (
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,6 +126,80 @@ func (f *fixture) send(method, path, body, xff, auth, backend string, status int
 		f.Fatal("legacy host or authorization changed")
 	}
 	return r
+}
+
+func setupWithLog(t *testing.T, backend, route string, status int, reason string) *fixture {
+	t.Helper()
+	var lines strings.Builder
+	output, flags := log.Writer(), log.Flags()
+	log.SetOutput(&lines)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(output)
+		log.SetFlags(flags)
+		if backend == "" {
+			backend = "none"
+		}
+		want := fmt.Sprintf(`^backend=%s route=%s status=%d ms=[0-9]+ reason=%s\n$`, backend, route, status, reason)
+		if !regexp.MustCompile(want).MatchString(lines.String()) {
+			t.Errorf("got log %q, want %s", lines.String(), want)
+		}
+	})
+	return setup(t)
+}
+
+func TestRoutingLog(t *testing.T) {
+	const query = `{"query":"private-query"}`
+	const key = "Bearer fc-private-key"
+	for _, tc := range []struct {
+		path, body, auth, backend, route, reason string
+		status                                   int
+	}{
+		{"/v2/crawl/private-job", query, key, "firecrawl", "other", "legacy_only", 200},
+		{"/agents/private-agent/mcp", query, "Bearer xyz_private", "xyzsearch", "mcp", "native", 200},
+		{"/v2/search", query, key, "xyzsearch", "search", "translated", 200},
+		{"/v2/%73earch", query, key, "firecrawl", "other", "noncanonical", 200},
+		{"/v2/scrape", `{"url":"https://private.example/private-path","private-key":1}`, key, "firecrawl", "scrape", "unknown_field", 200},
+		{"/v2/search", `{"query":"q","mode":"local","private-key":"private-value"}`, key, "", "search", "blocked", 422},
+		{"/v2/search", `{"query":"private-query","skipTlsVerification":true}`, key, "", "search", "blocked", 422},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f := setupWithLog(t, tc.backend, tc.route, tc.status, tc.reason)
+			f.send("POST", tc.path, tc.body, "100.64.2.9", tc.auth, tc.backend, tc.status)
+		})
+	}
+}
+
+func TestSearchFallbackLog(t *testing.T) {
+	const query = `{"query":"private-query"}`
+	const source = "100.64.2.9"
+	for _, tc := range []struct {
+		path, body, source, stage, reason string
+		checks                            int32
+	}{
+		{"/v2/search?private-key=private-value", query, source, "live", "noncanonical", 0},
+		{"/v2/search", strings.Repeat(" ", 65536) + query, source, "live", "content", 0},
+		{"/v2/search", query, "100.64.2.8", "live", "unverified_identity", 0},
+		{"/v2/search", query, source, "legacy", "rollout_stage", 0},
+		{"/v2/search", `{"query":"q","private-key":"private-value","limit":11}`, source, "live", "unknown_field", 0},
+		{"/v2/search", `{"query":"q","scrapeOptions":{"private-key":"private-value"}}`, source, "live", "unknown_field", 0},
+		{"/v2/search", `{"query":"q","limit":11}`, source, "live", "unsupported_value", 0},
+		{"/v2/search", `{"query":"q","scrapeOptions":{"formats":["private-format"]}}`, source, "live", "unsupported_value", 0},
+		{"/v2/search", `{"query":"q","lang":"private-locale"}`, source, "live", "unsupported_locale", 0},
+		{"/v2/search", `{"query":"q","sources":["news"],"scrapeOptions":{}}`, source, "live", "source_combination", 0},
+		{"/v2/search", query, source, "live", "not_ready", 1},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f := setupWithLog(t, "firecrawl", "search", 200, tc.reason)
+			f.untagged = false
+			f.unhealthy.Store(true)
+			f.setStage(tc.stage)
+			f.send("POST", tc.path, tc.body, tc.source, "Bearer fc-private-key", "firecrawl", 200)
+			if n := f.checks.Load(); n != tc.checks {
+				t.Errorf("got %d readiness checks, want %d", n, tc.checks)
+			}
+		})
+	}
 }
 
 func TestStatefulFirecrawl(t *testing.T) {
