@@ -202,7 +202,8 @@ impl<T: DeserializeOwned> FromRequest<AppState> for Input<T> {
         let python_sdk = body
             .get("origin")
             .and_then(Value::as_str)
-            .is_some_and(|value| value.starts_with("python-sdk@"));
+            .and_then(|value| value.split_once('@'))
+            .is_some_and(|(client, _)| client == "python-sdk" || client.starts_with("python-sdk."));
         if let Some(fields) = body.as_object_mut() {
             fields.remove("origin");
             fields.remove("integration");
