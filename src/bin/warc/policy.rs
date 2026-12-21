@@ -175,6 +175,7 @@ fn media(headers: Vec<(String, String)>) -> Result<Media> {
 fn public_url(text: &str) -> Result<Url> {
     let url = Url::parse(text).map_err(|_| REJECTED)?;
     if text.len() > 1024
+        || sensitive(text)
         || text != url.as_str()
         || !fetch::is_fetchable(&url)
         || !url.username().is_empty()
@@ -189,9 +190,12 @@ fn public_url(text: &str) -> Result<Url> {
             .path()
             .split('/')
             .any(|s| s.len() > 80 || sensitive_name(s))
-        || url
-            .host_str()
-            .is_none_or(|h| !h.contains('.') || h.ends_with(".local") || h.ends_with(".internal"))
+        || url.host_str().is_none_or(|h| {
+            !h.contains('.')
+                || h.ends_with(".local")
+                || h.ends_with(".internal")
+                || sensitive_name(h)
+        })
     {
         return Err(REJECTED);
     }
@@ -224,13 +228,24 @@ fn sensitive_name(value: &str) -> bool {
 pub(super) fn sensitive(text: &str) -> bool {
     static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r#"(?ix)(?:\b(?:set-cookie|cookie|authorization|pass(?:word|wd)|(?:api[-_]?)?key|(?:access[-_]?|refresh[-_]?)?token|secret|csrf|session(?:id)?|signature|sig|sid)["']?\s*[:=]|\bbearer\s+\S+|-----BEGIN[^\n]*PRIVATE\s+KEY|https?://[^\s/]+@|\b(?:sk-|ghp_|github_pat_|AKIA)[a-z0-9_-]{10,}|\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.)"#
-    ).unwrap()
+            r#"(?ix)
+              \b (?: set-cookie | cookie | authorization | pass(?:word|wd)
+                   | (?:api[-_]?)?key | (?:access[-_]?|refresh[-_]?)?token
+                   | (?:client[-_]?)?secret | csrf | session(?:[-_]?id)? | signature
+                   | sig | sid ) ["']? \s* [:=]
+            | \b bearer \s+ \S+
+            | -----BEGIN [^\n]* PRIVATE \s+ KEY
+            | https?:// [^\s/]+ @
+            | \b (?:sk-|ghp_|github_pat_|AKIA) [a-z0-9_-]{10,}
+            | \b eyJ [a-z0-9_-]+ \. [a-z0-9_-]+ \.
+        "#,
+        )
+        .unwrap()
     });
     PRIVATE.is_match(text)
 }
 
-fn markup_allowed(page: &Html) -> bool {
+fn markup_allowed(page: &Html, base: &Url) -> bool {
     let directives = crawl::page_directives(page, None);
     if directives.noindex || directives.max_snippet.is_some() {
         return false;
@@ -256,10 +271,19 @@ fn markup_allowed(page: &Html) -> bool {
         }
         for (name, value) in element.value().attrs() {
             if name.starts_with("on")
+                || name.starts_with("data-")
+                || matches!(
+                    name,
+                    "nonce" | "srcset" | "srcdoc" | "value" | "action" | "ping" | "formaction"
+                )
                 || sensitive_name(name)
                 || sensitive(value)
-                || (matches!(name, "href" | "src" | "action" | "srcset")
-                    && (value.contains(['?', '@', '%']) || value.split('/').any(sensitive_name)))
+                || (matches!(name, "href" | "src")
+                    && base
+                        .join(value)
+                        .ok()
+                        .and_then(|url| public_url(url.as_str()).ok())
+                        .is_none())
             {
                 return false;
             }
@@ -306,9 +330,13 @@ pub(super) fn check(records: &[Record], bodies: &[String], created: i64) -> Resu
 
 pub(super) fn parse(record: &Record, body: &str) -> Result<Html> {
     let page = content::parse_html(body).map_err(|_| REJECTED)?;
+    let url = public_url(&record.url)?;
+    // Inspect decoded HTML and adjacent text nodes as well as the original
+    // bytes, so entities and inline formatting cannot split a marker.
     if sensitive(body)
-        || !markup_allowed(&page)
-        || AccessIssue::in_document(&public_url(&record.url)?, &page).is_some()
+        || sensitive(&page.root_element().text().collect::<String>())
+        || !markup_allowed(&page, &url)
+        || AccessIssue::in_document(&url, &page).is_some()
     {
         return Err(REJECTED);
     }
