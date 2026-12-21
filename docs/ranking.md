@@ -25,6 +25,12 @@ can slow that search. Missing or unreadable graph data leaves BM25 active.
 Graph updates follow the index commit, so an interrupted job can leave the
 graph one update behind until retry.
 
+For plain, multiword Japanese queries on v4, 入門 gives extra weight to
+チュートリアル and インタプリタ to インタープリタ. These optional terms have a
+weight of 0.5 and cannot qualify a document on their own. Quoted phrases,
+operators and single terms keep the original matching rules. The query
+sent to external providers is unchanged.
+
 ## Offline check
 
 Run `cargo test --lib local_crawl_quality`. The offline test passed. The fixture uses two pages with

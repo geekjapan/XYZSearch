@@ -1,0 +1,57 @@
+# Python 公式ドキュメントの日英版を v4 索引に追加する
+
+[英語版](https://docs.python.org/3/download.html)と[日本語版](https://docs.python.org/ja/3/download.html)が配布する HTML ZIP を使う。既存のチュートリアルと同じ公開 URL に揃え、日英の別ページを両方残す。配布サイトへのアクセスは ZIP の取得時だけで、変換と登録はオフラインで行う。
+
+## 1. 公開アーカイブを変換する
+
+リポジトリのルートで実行する。以下は Python 3.15 系の例。配布版が変わったら両ページのリンクを確認し、両方を同じリリースに揃える。ZIP、本文、索引は作業用の非公開ディレクトリに保存する。
+
+```bash
+set -euo pipefail
+umask 077
+work=$(mktemp -d)
+for lang in en ja; do
+  prefix=3
+  if [ "$lang" = ja ]; then prefix=ja/3; fi
+  curl --fail --silent --show-error --proto '=https' --max-filesize 83886080 \
+    "https://docs.python.org/$prefix/archives/python-3.15-docs-html.zip" \
+    --output "$work/$lang.zip"
+done
+sha256sum "$work"/{en,ja}.zip
+python3 tools/python_docs.py --en "$work/en.zip" --ja "$work/ja.zip" \
+  --output "$work/python.jsonl"
+```
+
+変換器は ZIP 内のマニュアルを直接読み、本文、タイトル、言語、公開 URL を取り出す。チュートリアル、ライブラリ、言語仕様、FAQ、用語集など[対象パス](../tools/python_docs.py)を限定する。リダイレクト、索引登録を拒否するページ、ナビゲーション、スクリプト、静的素材を除く。日本語の本文には英語が混在する場合がある。版の不一致、チュートリアルの欠落、重複エントリー、不正なパス、サイズ超過を検出すると中止する。出力先には存在しないファイルを指定する。
+
+## 2. 元の索引を保持して別の場所で検査する
+
+次の例は `rustxng-index` が PATH にあり、既存の索引が `index-docs` にある場合。更新ジョブの停止を確認する。実運用では索引とともにシードや更新用の補助データも独立して保管する。
+
+```bash
+rustxng-index backup "$work/backup" --index index-docs
+rustxng-index restore "$work/backup" --index "$work/next"
+rustxng-index verify --index "$work/next"
+rustxng-index import-jsonl "$work/python.jsonl" --index "$work/next"
+rustxng-index compact --index "$work/next"
+rustxng-index verify --index "$work/next"
+rustxng-index search --index "$work/next" "JSON エンコーダーとデコーダー"
+rustxng-index search --index "$work/next" "JSON encoder and decoder"
+```
+
+`import-jsonl` の入力は信頼できる UTF-8 ファイルに限る。各行は `url`、`title`、`body`、`lang` の4つの文字列を持つ JSON オブジェクト。1行2 MiB、10万行、各 URL は入力時8,192バイト、正規化後の URL は合計32 MiB まで。認証情報を含む URL、localhost、非公開 IP リテラルを拒否する。DNS 解決やコンテンツの取得は行わないため、ホスト名の実際の接続先までは確認しない。
+
+正規化後の URL が入力内で重複すると処理を中止する。全行の検査後に一度だけコミットする。既存の同じ URL は更新され、入力にないページは残る。差し替えたページは以前の再取得用バリデーターを使わない。次回の配布版で消えた URL の削除や埋め込みベクトルの再生成は別途行う。
+
+## 3. 日英それぞれの順位を比較する
+
+検査用のサーバーで `[search].local_index_path` に新しい索引を指定して起動する。検索専用トークンを `XYZ_MCP_TOKEN` にプロセス限定で渡す。
+
+```bash
+python3 tools/evaluate_search.py --candidate http://127.0.0.1:18082
+python3 tools/evaluate_search.py --candidate http://127.0.0.1:18082 --suite python
+```
+
+両方とも `mode=local` で各言語20問ずつ実行する。既存の比較問題と、日英それぞれの Python マニュアルの個別ページを探す問題を分けて集計する。`success` は応答成功数、`hits_at_5` は期待 URL が上位5件に入った数。`ranks` の0は圏外を示す。外部検索に切り替わった場合は測定を中止する。
+
+切り替え時は新しい索引を永続領域に配置して設定を更新し、サーバーを再起動する。復旧時は以前のパスに戻し、再起動して同じ2組を測り直す。既存のジョブ領域や認証設定には手を加えない。

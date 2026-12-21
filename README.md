@@ -51,6 +51,8 @@ rustxng-index search --index index-docs-v4 "Python tutorial"
 
 件数と日英の結果を確認後、サーバー設定の `[search]` に `local_index_path = "index-docs-v4"` を指定して再起動します。旧ディレクトリを残すと設定を戻して復旧できます。上限や深さは従来の収集範囲に合わせます。
 
+[Python 公式ドキュメントの日英版を一括登録する手順](docs/python-docs.md)では、公開 HTML ZIP から既存の v4 索引へ追加し、日英の検索順位を確認できます。
+
 ## AIエージェントから利用できる機能
 
 同じツールを MCP と認証付き `POST /api/v1/tools/{name}` から呼び出せます。利用する機能に合わせて追加のワーカーを起動してください。
