@@ -241,6 +241,62 @@ fn resources(_: Option<Cpu>) -> (Sample, Option<Cpu>) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_failed_metrics_collector_does_not_interrupt_a_real_local_search() {
+        use crate::localindex::{LocalIndex, Page};
+        use crate::{Query, SearchRequest, Searcher, Settings};
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let index = LocalIndex::open_for_write(dir.path()).unwrap();
+            index
+                .add(&Page {
+                    url: "https://local.invalid/",
+                    title: "needle",
+                    body: "sample",
+                    snippet: "",
+                    lang: "en",
+                })
+                .unwrap();
+            index.commit().unwrap();
+        }
+        let mut settings = Settings::defaults();
+        settings.engines.clear();
+        settings.general.enable_metrics = true;
+        settings.mcp.auth_token = "test-only".into();
+        settings.search.local_index_path = dir.path().display().to_string();
+        settings.search.wikipedia_index_path.clear();
+        let searcher = Searcher::new(settings).unwrap();
+        let history = searcher.metrics.history.as_ref().unwrap().clone();
+        let failed = history.clone();
+        assert!(
+            std::thread::spawn(move || {
+                let _guard = failed.hours.lock().unwrap();
+                panic!("simulate a failed aggregate update");
+            })
+            .join()
+            .is_err()
+        );
+        let query = SearchRequest::new(Query::parse("needle", &searcher.registry, &[]));
+        assert_eq!(searcher.search(query).await.results.len(), 1);
+        assert!(history.snapshot().is_none());
+        assert_eq!(history.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn tool_cardinality_and_retained_hours_bound_the_report_size() {
+        let history = History::new();
+        for id in 0..MAX_TOOLS + 1 {
+            history.tool(&format!("{id:064}"));
+        }
+        history.tool(&"a".repeat(65));
+        let mut sample = history.snapshot().unwrap().hours.remove(0);
+        assert_eq!(sample.tools.len(), MAX_TOOLS);
+        assert_eq!(history.dropped.load(Ordering::Relaxed), 2);
+        sample.tools.values_mut().for_each(|v| *v = u64::MAX);
+        let bytes = serde_json::to_vec(&vec![sample; HOURS]).unwrap().len();
+        assert!(bytes < 2 * 1024 * 1024);
+    }
+
     #[test]
     fn retention_is_bounded_and_collection_failure_cannot_block_a_search() {
         let h = History::new();

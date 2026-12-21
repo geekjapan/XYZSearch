@@ -56,6 +56,10 @@ async function verify() {
     await click('7日間');
     await click('索引と巡回');
     assert.match(await text('#indexes'), /技術資料/);
+    assert.match(await text('#indexes'), /分離資料/);
+    await page.locator('summary').click();
+    assert.match(await text('#indexes'), /abcdecafabcdecafabcdecafabcdecaf/);
+    assert.match(await text('#indexes'), /実行中断 1/);
     assert.match(await text('#indexes'), /確認画面 1/);
     assert.match(await text('#indexes'), /取得制限 1/);
     assert.match(await text('#indexes'), /正常.*0 件/);

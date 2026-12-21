@@ -6,6 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+const GENERATION: &str = "abcdecafabcdecafabcdecafabcdecaf";
 const JOB: &str = "00aabbcc11223344556677889911eeff";
 
 fn build_jobs(folder: &Path) {
@@ -33,7 +34,9 @@ fn build_jobs(folder: &Path) {
         (JOB, "partially_completed", 6, 4),
         ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "completed", 0, 0),
         ("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "failed", 2, 1),
-        ("cccccccccccccccccccccccccccccccc", "paused", 2, 0),
+        ("cccccccccccccccccccccccccccccccc", "running", 2, 0),
+        ("dddddddddddddddddddddddddddddddd", "failed", 2, 2),
+        ("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "completed", 1, 2),
     ] {
         let job = folder.join(id);
         fs::create_dir_all(&job).unwrap();
@@ -44,8 +47,24 @@ fn build_jobs(folder: &Path) {
             state["progress"]["exploration"] = json!({"remaining":3, "reason":"page_budget",
                 "failures":{"challenge":1,"robots":1,"rate_limited":1,"private-string":1}});
         }
+        if status == "running" {
+            fs::File::create(job.join("lock")).unwrap();
+        }
+        if id.starts_with('d') {
+            state["progress"]["expires_at_ms"] = json!(1);
+        }
         fs::write(job.join("state"), state.to_string()).unwrap();
     }
+    let isolated = folder.join("themes").join("分離資料");
+    fs::create_dir_all(isolated.join("generations")).unwrap();
+    let mut managed = config.clone();
+    managed["name"] = json!("分離資料");
+    managed["access"] = json!({"readers":["private-name"]});
+    fs::write(isolated.join("theme.json"), managed.to_string()).unwrap();
+    fs::File::create(isolated.join("lock")).unwrap();
+    fs::write(isolated.join("current.json"), json!(GENERATION).to_string()).unwrap();
+    fixture(&isolated.join("generations").join(GENERATION));
+
     let empty = folder.join("themes").join("空の資料");
     fs::create_dir_all(&empty).unwrap();
     let mut second = config;
@@ -147,7 +166,18 @@ async fn fixture_worker() {
         assert_eq!(jobs[key], 1, "{key}");
     }
     let themes = report["crawl"]["themes"].as_array().unwrap();
-    assert_eq!(themes.len(), 2);
+    assert_eq!(themes.len(), 3);
+    let isolated = themes
+        .iter()
+        .find(|item| item["name"] == "分離資料")
+        .unwrap();
+    assert_eq!(isolated["index"]["generation"], GENERATION);
+    assert_eq!(isolated["index"]["documents"], 3);
+    assert_eq!(jobs["unknown"], 1);
+    assert_eq!(
+        jobs["stops"],
+        json!({"page_budget":1,"interrupted":1,"unknown":2})
+    );
     let theme = themes
         .iter()
         .find(|item| item["name"] == "技術資料")
