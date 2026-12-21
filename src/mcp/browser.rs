@@ -518,7 +518,8 @@ mod tests {
         State(url): State<String>,
         Path(op): Path<String>,
         axum::Json(body): axum::Json<Value>,
-    ) -> axum::Json<Value> {
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
         assert_eq!(body["owner"], "alice");
         if matches!(op.as_str(), "close" | "interact") {
             assert_eq!(body["id"], ID);
@@ -532,23 +533,34 @@ mod tests {
         if body["actions"][0]["milliseconds"] == 75 {
             return axum::Json(json!({
                 "url":url, "title":"Waited", "html":"<main>人間であることを確認してください。</main>", "id":ID
-            }));
+            })).into_response();
         }
         if body["actions"][0]["milliseconds"] == 80 {
             return axum::Json(json!({
                 "url":url, "title":"Waited", "html":"<main>Private</main>", "id":ID,
                 "http":{"status_code":403}
-            }));
+            }))
+            .into_response();
+        }
+        if body["actions"][0]["milliseconds"] == 85 {
+            return (
+                axum::http::StatusCode::BAD_GATEWAY,
+                axum::Json(json!({
+                    "error":"Document unavailable","statusCode":429,"challenged":false
+                })),
+            )
+                .into_response();
         }
         let text = match op.as_str() {
             "create" => "Ready",
-            "close" => return axum::Json(json!({"closed":true})),
+            "close" => return axum::Json(json!({"closed":true})).into_response(),
             "scrape" if body["actions"] == json!([{"type":"wait","milliseconds":50}]) => {
                 return axum::Json(json!({
                     "url":url,"title":"Waited","html":"<main>Ready</main>",
                     "xRobotsTag":["another-bot: noindex", "nosnippet"],
                     "http":{"status_code":203,"content_type":"text/html; charset=utf-8"}
-                }));
+                }))
+                .into_response();
             }
             "interact" | "scrape" => {
                 assert_eq!(
@@ -562,7 +574,7 @@ mod tests {
         axum::Json(json!({
             "id":ID, "url":url, "title":"Sample",
             "html":format!("<title>Sample</title><main><button>Save</button><p>{text}</p><a href='/again'>Again</a></main>")
-        }))
+        })).into_response()
     }
 
     #[test]
@@ -657,7 +669,11 @@ mod tests {
             "button"
         );
         let actions = json!([{"type":"click","selector":"button"}]);
-        for (milliseconds, kind) in [(75, "challenge"), (80, "access_denied")] {
+        for (milliseconds, kind) in [
+            (75, "challenge"),
+            (80, "access_denied"),
+            (85, "rate_limited"),
+        ] {
             let wait = json!([{"type":"wait","milliseconds":milliseconds}]);
             for (name, args) in [
                 (

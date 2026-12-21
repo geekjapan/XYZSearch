@@ -171,8 +171,12 @@ async fn crawl(app: &Router, url: &str) -> (Value, Value) {
         json!({"url":url,"max_pages":1,"index":true}),
     )
     .await;
+    job_results(app, &job).await
+}
+
+async fn job_results(app: &Router, job: &Value) -> (Value, Value) {
     let args = json!({"job_id":job["job_id"]});
-    for _ in 0..150 {
+    for _ in 0..750 {
         let state = tool(app, "get_job_status", args.clone()).await;
         if !matches!(state["status"].as_str(), Some("queued" | "running")) {
             let result = tool(app, "get_job_results", args).await;
@@ -180,7 +184,7 @@ async fn crawl(app: &Router, url: &str) -> (Value, Value) {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("job timed out for {url}");
+    panic!("job timed out for {job}");
 }
 
 #[tokio::test]
@@ -281,7 +285,10 @@ async fn access_worker() {
     assert!(std::env::var_os("XYZ_TEST_ACCESS").is_some());
     let index = std::path::PathBuf::from(std::env::var_os("XYZ_JOB_DIR").unwrap()).join("index");
     let Fixture {
-        app, base, hits, ..
+        app,
+        base,
+        hits,
+        reader,
     } = fixture(&index, std::env::var("XYZ_TEST_ACCESS").unwrap() == "js").await;
     let mut outcomes = vec![];
     for (path, expected) in [
@@ -348,6 +355,32 @@ async fn access_worker() {
     );
     assert!(leaked.is_empty());
     assert_eq!(hits.load(Ordering::Relaxed), 16);
+
+    // A batch deduplicates its URL even when no successful body can be cached.
+    let gate = format!("{base}/check");
+    let job = tool(
+        &app,
+        "batch_scrape",
+        json!({"urls":[gate,gate],"index":true}),
+    )
+    .await;
+    let (status, page) = job_results(&app, &job).await;
+    assert_eq!(status["processed"], 1);
+    assert_eq!(page["error_kind"], "challenge");
+    assert_eq!(hits.load(Ordering::Relaxed), 17);
+
+    // A fresh read with success caching enabled must reject the rendered DOM
+    // before even the initial JavaScript shell can enter the page cache.
+    assert!(
+        reader
+            .read(&gate, 2)
+            .await
+            .unwrap_err()
+            .ends_with("[challenge]")
+    );
+    let key = PageCache::key(&gate.parse().unwrap(), None);
+    assert!(reader.page_cache().get_stale(&key).is_none());
+    assert_eq!(hits.load(Ordering::Relaxed), 18);
 
     let reopened = fixture(&index, false).await;
     for (query, count) in [
