@@ -286,9 +286,27 @@ impl Checkpoint {
         let progress = self.progress.clone();
         let reader = server.pages.clone();
         let index_path = server.searcher.settings.search.local_index_path.clone();
+        let refresh = self.index.then(|| server.searcher.clone());
         tokio::spawn(async move {
             let (_permit, _guard) = (permit, guard);
-            if let Err(error) = self.run(&folder, &reader, index_path).await {
+            let result = self.run(&folder, &reader, index_path).await;
+            // A delayed reader can still show a withdrawn excerpt. A job may
+            // also have created the first index since the server started.
+            let refreshed = if let Some(searcher) = refresh {
+                tokio::task::spawn_blocking(move || {
+                    if let Some(index) = searcher.local_index.get() {
+                        return index.reload();
+                    }
+                    searcher.reload_local_indexes();
+                    Ok(())
+                })
+                .await
+                .map_err(err)
+                .and_then(|result| result)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = result.and(refreshed) {
                 self.progress.status = Phase::Failed;
                 self.progress.message = error;
             }
