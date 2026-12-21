@@ -163,6 +163,11 @@ async fn access_checks_instead_of_robots_are_unavailable_and_not_cached() {
         ("", "text/plain", "Sign in to continue"),
         (
             "",
+            "text/plain",
+            "Login required. <form><input type=password></form>",
+        ),
+        (
+            "",
             "text/html; charset=UTF-8",
             "<html><title>Waiting</title></html>",
         ),
@@ -185,8 +190,8 @@ async fn access_checks_instead_of_robots_are_unavailable_and_not_cached() {
                             ([("cf-mitigated", mitigation), ("content-type", mime)], body)
                         } else {
                             (
-                                [("cf-mitigated", ""), ("content-type", "text/plain")],
-                                "User-agent: *\nAllow: /",
+                                [("cf-mitigated", ""), ("content-type", "text/html")],
+                                "# <comment>\nUser-agent: *\nAllow: /",
                             )
                         }
                     }
@@ -213,9 +218,10 @@ async fn access_checks_instead_of_robots_are_unavailable_and_not_cached() {
 
 #[tokio::test]
 async fn access_checks_preserve_retry_after_for_sibling_requests() {
-    for status in [
-        StatusCode::TOO_MANY_REQUESTS,
-        StatusCode::SERVICE_UNAVAILABLE,
+    for (status, wait) in [
+        (StatusCode::TOO_MANY_REQUESTS, "3600"),
+        (StatusCode::SERVICE_UNAVAILABLE, "3600"),
+        (StatusCode::TOO_MANY_REQUESTS, "1"),
     ] {
         let hits = Arc::new(AtomicUsize::new(0));
         let records = hits.clone();
@@ -226,7 +232,7 @@ async fn access_checks_preserve_retry_after_for_sibling_requests() {
                 async move {
                     (
                         status,
-                        [("cf-mitigated", "challenge"), ("retry-after", "3600")],
+                        [("cf-mitigated", "challenge"), ("retry-after", wait)],
                         "wait",
                     )
                 }
@@ -235,14 +241,21 @@ async fn access_checks_preserve_retry_after_for_sibling_requests() {
         let reader =
             PageReader::new(&Default::default(), &[("example.com".into(), address)]).unwrap();
         let base = format!("http://example.com:{}", address.port());
+        let start = std::time::Instant::now();
         let first = reader
             .read(&format!("{base}/first"), 100)
             .await
             .unwrap_err();
         assert_eq!(rustxng::fetch::classify_fetch_error(&first), "challenge");
         let later = reader.read(&format!("{base}/next"), 100).await.unwrap_err();
-        assert_eq!(hits.load(Ordering::SeqCst), 1, "{status}");
-        assert!(later.contains("retry after"), "{later}");
+        if wait == "1" {
+            assert_eq!(rustxng::fetch::classify_fetch_error(&later), "challenge");
+            assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+            assert_eq!(hits.load(Ordering::SeqCst), 2);
+        } else {
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "{status}");
+            assert!(later.contains("retry after"), "{later}");
+        }
     }
 }
 

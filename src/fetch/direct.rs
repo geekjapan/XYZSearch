@@ -571,6 +571,37 @@ fn cache_policy(headers: &reqwest::header::HeaderMap) -> Option<CachePolicy> {
     Some(policy)
 }
 
+/// An access screen served at /robots.txt is not an empty policy. Some
+/// intermediaries return login pages with status 200 and even text/plain.
+pub fn robots_policy(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &[u8],
+    product: &str,
+) -> crate::robots::Robots {
+    use crate::robots::Robots;
+    if AccessIssue::challenged(headers) || headers.contains_key(reqwest::header::CONTENT_RANGE) {
+        return Robots::deny_all();
+    }
+    let text = String::from_utf8_lossy(body);
+    if (200..300).contains(&status) {
+        let content = text.trim_start_matches('\u{feff}').trim_start();
+        // Hosts sometimes label even valid directives and empty policies
+        // as text/html. Check for actual markup after comments and whitespace.
+        let markup = content.lines().any(|line| {
+            let line = line.split('#').next().unwrap_or_default().trim_start();
+            line.starts_with('<')
+                || line
+                    .split_once('<')
+                    .is_some_and(|(_, tag)| tag.contains('>'))
+        });
+        if markup || AccessIssue::in_text(content).is_some() {
+            return Robots::deny_all();
+        }
+    }
+    Robots::from_response(status, &text, product)
+}
+
 /// Shared cache limit for CLI and direct robots policies. Never cache a failure.
 pub fn robots_cache_ttl(status: u16, headers: &reqwest::header::HeaderMap) -> Duration {
     let cache = cache_policy(headers).unwrap_or_default();
@@ -1726,12 +1757,6 @@ impl PageReader {
             ));
         }
         let expires = Instant::now() + robots_cache_ttl(status, response.headers());
-        if response
-            .headers()
-            .contains_key(reqwest::header::CONTENT_RANGE)
-        {
-            return Err("robots.txt is unavailable (partial response)".into());
-        }
         let reusable = !crate::network::url_has_credentials(response.url());
         let body = if response.status().is_success() {
             read_capped_body(&mut response, crate::robots::MAX_BYTES)
@@ -1740,9 +1765,10 @@ impl PageReader {
         } else {
             Vec::new()
         };
-        let policy = Arc::new(crate::robots::Robots::from_response(
+        let policy = Arc::new(robots_policy(
             status,
-            &String::from_utf8_lossy(&body),
+            response.headers(),
+            &body,
             crate::crawl::WEB_AGENT,
         ));
         if policy.is_unreachable() {
@@ -2046,6 +2072,8 @@ impl PageReader {
             })?;
             let received_at = Instant::now();
             let status = received.status();
+            // A challenge is terminal for this page but its wait applies to every sibling.
+            let retry_after = self.pacing.retry_after(&received)?;
             if AccessIssue::challenged(received.headers()) {
                 return Err(FetchError::Access(AccessIssue::Challenge));
             }
@@ -2113,7 +2141,7 @@ impl PageReader {
                 probe = false;
                 continue;
             }
-            if let Some(delay) = self.pacing.retry_after(&received)?
+            if let Some(delay) = retry_after
                 && !rate_retried
                 && delay <= super::MAX_RETRY_AFTER
             {
@@ -2998,33 +3026,17 @@ mod tests {
 
     #[tokio::test]
     async fn renderer_fallback_static_keeps_the_extracted_text() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use axum::{Router, response::Html, routing::get};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut buffer = [0u8; 1024];
-                loop {
-                    let count = stream.read(&mut buffer).await.unwrap();
-                    if count == 0 || buffer[..count].windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let body = "<html><body>static fixture text</body></html>";
-                stream
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            }
-        });
+        let site = Router::new()
+            .route("/robots.txt", get(async || "User-agent: *\nAllow: /"))
+            .route(
+                "/article",
+                get(async || Html("<html><body>static fixture text</body></html>")),
+            );
+        tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
 
         let reader = PageReader::new(
             &crate::settings::Outgoing::default(),

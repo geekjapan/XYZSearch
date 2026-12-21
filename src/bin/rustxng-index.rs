@@ -1159,7 +1159,7 @@ fn same_site(source: &url::Url, target: &url::Url) -> bool {
 }
 
 /// Read at most `limit` bytes of a response body.
-fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Option<Vec<u8>> {
+fn read_capped(response: impl Read, limit: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     response
         .take(limit as u64 + 1)
@@ -1732,25 +1732,18 @@ impl Crawl {
         robots_url.set_fragment(None);
         let mut expires = Instant::now();
         let policy = match self.request(client, robots_url, delay, Resource::Robots) {
-            Ok(response)
-                if !response
-                    .headers()
-                    .contains_key(reqwest::header::CONTENT_RANGE) =>
-            {
+            Ok(mut response) => {
                 let status = response.status().as_u16();
                 expires =
                     Instant::now() + rustxng::fetch::robots_cache_ttl(status, response.headers());
-                if response.status().is_success() {
-                    read_capped(response, ROBOTS_MAX_BYTES).map_or_else(Robots::deny_all, |body| {
-                        Robots::from_response(
-                            status,
-                            &String::from_utf8_lossy(&body),
-                            crawl::PRODUCT,
-                        )
-                    })
+                let body = if response.status().is_success() {
+                    read_capped(&mut response, ROBOTS_MAX_BYTES)
                 } else {
-                    Robots::from_response(status, "", crawl::PRODUCT)
-                }
+                    Some(Vec::new())
+                };
+                body.map_or_else(Robots::deny_all, |body| {
+                    rustxng::fetch::robots_policy(status, response.headers(), &body, crawl::PRODUCT)
+                })
             }
             _ => Robots::deny_all(),
         };
@@ -1844,11 +1837,10 @@ impl Crawl {
                 }
             }
             let response = request.send().map_err(|_| FetchError::Failed)?;
-            if resource == Resource::Page && AccessIssue::challenged(response.headers()) {
-                return Err(FetchError::Access(AccessIssue::Challenge));
-            }
+            let challenge = AccessIssue::challenged(response.headers())
+                .then_some(FetchError::Access(AccessIssue::Challenge));
             if matches!(response.status().as_u16(), 429 | 503) {
-                if response.status().as_u16() == 429 {
+                if response.status().as_u16() == 429 && challenge.is_none() {
                     eprintln!("{host} {}", AccessIssue::RateLimited);
                 }
                 let pause =
@@ -1860,13 +1852,17 @@ impl Crawl {
                         .insert(host.to_string());
                     self.note_discovery_incomplete();
                     self.counters.backoffs.fetch_add(1, Ordering::Relaxed);
-                    return Err(FetchError::Deferred);
+                    return Err(challenge.unwrap_or(FetchError::Deferred));
                 }
                 self.back_off(host, pause);
                 if resource == Resource::Sitemap {
                     self.counters.failed.fetch_add(1, Ordering::Relaxed);
                 }
-                return Err(FetchError::Backoff);
+                // Store the host pause, but never retry a challenged page.
+                return Err(challenge.unwrap_or(FetchError::Backoff));
+            }
+            if let Some(error) = challenge {
+                return Err(error);
             }
             if resource == Resource::Page && matches!(response.status().as_u16(), 200 | 304) {
                 self.politeness.record_success(host, now_ms());
@@ -3480,11 +3476,20 @@ fn fetch(
             (None, None, None)
         };
     let conditional = if_none_match.is_some() || if_modified_since.is_some();
-    let denied = |issue| {
+    let withdraw = || Fetch::Remove {
+        urls: vec![url.to_string()],
+        links: Vec::new(),
+    };
+    let denied = |issue, refresh_excerpt| {
         eprintln!("{} {issue}", host_key(url));
         counters.failed.fetch_add(1, Ordering::Relaxed);
         crawl.note_discovery_incomplete();
-        Fetch::Skipped
+        // A prior 304 applies to the stored article, unlike headers on the gate.
+        if refresh_excerpt {
+            withdraw()
+        } else {
+            Fetch::Skipped
+        }
     };
     let mut response = match crawl.request_validated(
         client,
@@ -3505,7 +3510,7 @@ fn fetch(
             crawl.note_discovery_incomplete();
             return Fetch::Skipped;
         }
-        Err(FetchError::Access(issue)) => return denied(issue),
+        Err(FetchError::Access(issue)) => return denied(issue, false),
         Err(FetchError::Backoff) => return Fetch::Backoff,
         Err(FetchError::Failed) => return Fetch::Transient,
         Err(FetchError::Interrupted) => return Fetch::Interrupted,
@@ -3516,10 +3521,6 @@ fn fetch(
         if !conditional || validated_hash.is_none() || response.url().as_str() != url {
             return Fetch::Transient;
         }
-        let withdraw = || Fetch::Remove {
-            urls: vec![url.to_string()],
-            links: Vec::new(),
-        };
         if directives.noindex {
             counters.noindex.fetch_add(1, Ordering::Relaxed);
             return withdraw();
@@ -3536,6 +3537,7 @@ fn fetch(
             refresh_excerpt = true;
             response = match crawl.request(client, response.url().clone(), delay, Resource::Page) {
                 Ok(fresh) if fresh.status().as_u16() == 200 => fresh,
+                Err(FetchError::Access(issue)) => return denied(issue, refresh_excerpt),
                 _ => {
                     counters.failed.fetch_add(1, Ordering::Relaxed);
                     crawl.note_discovery_incomplete();
@@ -3575,7 +3577,7 @@ fn fetch(
         };
     }
     if let Some(issue) = AccessIssue::for_status(response.status().as_u16()) {
-        return denied(issue);
+        return denied(issue, refresh_excerpt);
     }
     if matches!(response.status().as_u16(), 404 | 410) {
         return Fetch::Remove {
@@ -3624,7 +3626,7 @@ fn fetch(
         return unreadable();
     };
     if let Some(issue) = AccessIssue::in_document(&base, &html) {
-        return denied(issue);
+        return denied(issue, refresh_excerpt);
     }
     directives.merge(crawl::meta_directives(&html, crawl::PRODUCT));
 
@@ -3831,6 +3833,7 @@ mod tests {
             ("cf-mitigated: challenge\r\n", "User-agent: *\nAllow: /"),
             ("", "<form><input type=password></form>"),
             ("", "Sign in to continue"),
+            ("", "Login required. <form><input type=password></form>"),
             (
                 "Content-Type: text/html\r\n",
                 "<html><title>Waiting</title></html>",
@@ -3856,12 +3859,13 @@ mod tests {
 
     #[test]
     fn cli_access_checks_preserve_retry_after_for_sibling_requests() {
-        for status in [429, 503] {
+        for (status, wait) in [(429, 3600), (503, 3600), (503, 1)] {
             let server = TestServer::new(move |_, path, _| match path {
                 "/robots.txt" => reply(200, "", ""),
+                "/next" => reply(200, "", "sibling"),
                 _ => reply(
                     status,
-                    "cf-mitigated: challenge\r\nRetry-After: 3600\r\n",
+                    &format!("cf-mitigated: challenge\r\nRetry-After: {wait}\r\n"),
                     "wait",
                 ),
             });
@@ -3869,13 +3873,20 @@ mod tests {
             let client = server.client();
             let request =
                 |path| state.request(&client, server.url(path), Duration::ZERO, Resource::Page);
+            let start = Instant::now();
             assert!(matches!(
                 request("/first"),
                 Err(FetchError::Access(AccessIssue::Challenge))
             ));
             let next = request("/next");
-            assert_eq!(server.paths(), ["/robots.txt", "/first"], "{status}");
-            assert!(matches!(next, Err(FetchError::Deferred)));
+            if wait == 1 {
+                assert!(next.is_ok());
+                assert!(start.elapsed() >= Duration::from_secs(1));
+                assert_eq!(server.paths(), ["/robots.txt", "/first", "/next"]);
+            } else {
+                assert_eq!(server.paths(), ["/robots.txt", "/first"], "{status}");
+                assert!(matches!(next, Err(FetchError::Deferred)));
+            }
         }
     }
 
