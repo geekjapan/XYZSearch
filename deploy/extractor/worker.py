@@ -15,6 +15,8 @@ from referencing import Registry
 from scrapling import Selector
 import soupsieve
 
+import row_selectors
+
 
 def schema_validator(schema):
     if not isinstance(schema, dict) or len(json.dumps(schema, ensure_ascii=False).encode()) > 16_384:
@@ -40,13 +42,19 @@ def validate(schema, data=...):
     return {"valid": data is ... or validator.is_valid(data)}
 
 
-def extract(html, syntax, selector, fields, schema):
+def extract(html, syntax, selector, fields, schema, generate=False, attributes=None,
+            capture=False, model=None):
     if not (1 <= len(fields) <= 20 and 1 <= len(selector) <= 512):
         raise ValueError
     if len(html.encode()) > 2_000_000:
         raise ValueError
     validator = schema_validator(schema)
-    document = Selector(html)
+    if generate or attributes or capture or model is not None:
+        return row_selectors.extract(html, syntax, selector, fields, validator,
+                                     attributes=attributes or {}, generate=generate,
+                                     capture=capture, model=model)
+    # A predicate can probe attributes even when the field only returns text.
+    document = Selector(root=row_selectors.public_document(html))
     if syntax == "css":
         elements = document.css(selector)
         strategy = JsonCssExtractionStrategy
@@ -74,7 +82,7 @@ def extract(html, syntax, selector, fields, schema):
         parser = strategy({"baseSelector": element.tag if syntax == "css" else ".",
                            "fields": specs,
                            "baseFields": [{"name": "", "type": "text"}]})
-        item = parser.extract("", str(element.html_content))[0]
+        item = parser.extract("", row_selectors.public_fragment(element))[0]
         values = {name: item.get(name) for name in fields}
         remaining -= len(json.dumps(values, ensure_ascii=False).encode())
         if remaining < 0:
