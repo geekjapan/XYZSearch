@@ -171,6 +171,17 @@ class Extraction(unittest.TestCase):
         self.assertIsNone(row["values"]["price"])
         self.assertEqual(row["decisions"]["price"], "identity_mismatch")
 
+    def test_adaptive_extraction_bounds_values_before_accumulating_fields(self):
+        from unittest.mock import patch
+        import row_selectors
+        from worker import extract
+        markup = "<article><p>" + "本" * 40001 + "</p></article>"
+        for mode in ({"capture": True}, {"generate": True}):
+            with patch.object(row_selectors, "value_of", wraps=row_selectors.value_of) as read:
+                with self.assertRaises(OverflowError):
+                    extract(markup, "css", "article", {"a": "p", "b": "p"}, {}, **mode)
+                self.assertEqual(read.call_count, 1)
+
     def test_exact_match_rejects_a_conflicting_explicit_role(self):
         for syntax, selector, field in [("css", "article", ".cost"),
                                         ("xpath", "//article", ".//b[@class='cost']")]:

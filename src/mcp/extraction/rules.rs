@@ -306,6 +306,35 @@ mod tests {
     }
 
     #[test]
+    fn sweep_rechecks_expiry_after_restart_without_touching_unmanaged_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let inactive = Store {
+            file: dir.path().join(format!("{}.json", "a".repeat(64))),
+            fields: 1,
+            signature: [0; 32],
+        };
+        let active = Store {
+            file: dir.path().join(format!("{}.json", "b".repeat(64))),
+            ..inactive.clone()
+        };
+        let rows = || {
+            vec![RowShape {
+                id: 42,
+                tag: 21,
+                fields: vec![Some([1; 9])],
+            }]
+        };
+        inactive.write(rows(), Duration::ZERO).unwrap();
+        active.write(rows(), Duration::from_secs(30)).unwrap();
+        let other = dir.path().join("other.json");
+        fs::copy(&inactive.file, &other).unwrap();
+        reap_expired(dir.path()).unwrap();
+        assert!(!inactive.file.exists());
+        assert!(active.load().is_ok());
+        assert!(other.exists());
+    }
+
+    #[test]
     fn replays_preserve_expiry_and_old_timers_cannot_erase_replacements() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store {
