@@ -686,6 +686,15 @@ class TestSearch(ClientTestCase):
 
 
 class TestScrape(ClientTestCase):
+    def test_advertised_alternatives_are_optional(self):
+        link = {"url": "https://example.org/feed", "kind": "json_feed", "future": True}
+        for cls in (CrawledPage, ScrapeResult):
+            self.assertEqual(cls.from_dict({}).alternatives, [])
+            parsed = cls.from_dict({"alternatives": [link]}).alternatives[0]
+            self.assertEqual((parsed.url, parsed.kind), (link["url"], "json_feed"))
+            self.assertEqual(parsed.extra, {"future": True})
+
+
     def test_scrape_query_parameters(self) -> None:
         result = self.client.scrape(
             "https://example.com/docs",

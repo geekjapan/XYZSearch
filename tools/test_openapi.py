@@ -272,6 +272,7 @@ class OpenApiContractTests(unittest.TestCase):
             ("web/scrape_api.rs", ("ScrapeResult", "BatchReport")),
             ("web/crawl_api.rs", ("CrawledPage", "CrawlReport")),
             ("content/chunker.rs", ("ContentChunk",)),
+            ("content/sources.rs", ("SourceLink",)),
             ("evidence/mod.rs", ("SourceTimestamps", "GroundedSource", "EvidenceBundle")),
             ("evidence/quote.rs", ("LocatedQuote", "CitationCheck")),
             ("evidence/independence.rs", ("SourceCluster", "IndependenceReport")),
@@ -291,6 +292,7 @@ class OpenApiContractTests(unittest.TestCase):
     def test_documented_enums_match_the_code(self) -> None:
         for schema, field, name, source in (
             ("ContentChunk", "kind", "ChunkKind", "content/chunker.rs"),
+            ("SourceLink", "kind", "SourceKind", "content/sources.rs"),
             ("SourceCluster", "reason", "ClusterReason", "evidence/independence.rs"),
             ("TopicComparison", "consensus", "ConsensusLevel", "evidence/compare.rs"),
             ("EvidenceConflict", "conflict_kind", "ConflictKind", "evidence/compare.rs"),

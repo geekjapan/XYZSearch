@@ -77,6 +77,7 @@ const SCRAPE_RESPONSE = {
   published: "2025-01-01T00:00:00Z",
   modified: "2025-02-01T00:00:00Z",
   feeds: ["https://example.com/feed.xml"],
+  alternatives: [{ url: "https://example.com/feed.xml", kind: "rss" }],
   robots: "noindex",
   alternates: { fr: "https://example.com/fr/docs" },
   next: "https://example.com/docs?page=2",
@@ -579,6 +580,7 @@ test("scrape response is parsed with records", async () => {
   assert.equal(result.markdown, "# Docs\n\nHello");
   assert.equal(result.fingerprint, "0123456789abcdef");
   assert.deepEqual(result.feeds, ["https://example.com/feed.xml"]);
+  assert.equal(result.alternatives?.[0]?.kind, "rss");
   assert.deepEqual(result.alternates, { fr: "https://example.com/fr/docs" });
   assert.equal(result.next, "https://example.com/docs?page=2");
   const record = result.records?.[0];
