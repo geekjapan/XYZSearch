@@ -73,6 +73,10 @@ var (
 	}
 )
 
+func (f fields) webOnly() bool {
+	return f["sources"] == nil || list(1, 1, oneOf("web"))(f["sources"])
+}
+
 func (f fields) localeSupported() bool {
 	lang, specified := f["lang"].(string)
 	if country, ok := f["country"].(string); ok {
@@ -124,7 +128,7 @@ func (f fields) unsupported(route string) routeReason {
 			return reasonUnsupportedLocale
 		}
 		if opt, ok := f["scrapeOptions"].(fields); ok {
-			if f["sources"] != nil && !list(1, 1, oneOf("web"))(f["sources"]) {
+			if !f.webOnly() {
 				return reasonSourceCombination
 			}
 			return opt.mismatch(markdown, sdk)

@@ -108,7 +108,7 @@ func (p *proxy) rolloutRestriction(r *http.Request, route string, f fields) rout
 	plain := route == "search" && f["scrapeOptions"] == nil
 	switch strings.TrimSpace(string(stage)) {
 	case "canary":
-		if ip == p.canary && plain && (f["sources"] == nil || list(1, 1, oneOf("web"))(f["sources"])) {
+		if ip == p.canary && plain && f.webOnly() {
 			return ""
 		}
 	case "search":
