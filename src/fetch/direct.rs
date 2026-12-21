@@ -580,6 +580,36 @@ pub fn robots_cache_ttl(status: u16, headers: &reqwest::header::HeaderMap) -> Du
     cache.max_age.unwrap_or(ROBOTS_TTL).min(ROBOTS_TTL)
 }
 
+fn response_content_type(response: &reqwest::Response) -> String {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("text/html")
+        .to_ascii_lowercase()
+}
+
+async fn checked_text(
+    url: &reqwest::Url,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<String, FetchError> {
+    let content = decode_text(bytes, content_type);
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if matches!(media_type, "text/plain" | "text/markdown")
+        && let Some(issue) = AccessIssue::in_text(&content)
+    {
+        return Err(FetchError::Access(issue));
+    }
+    if matches!(media_type, "text/html" | "application/xhtml+xml")
+        || matches!(media_type, "text/plain" | "application/octet-stream")
+            && content.trim_start().starts_with('<')
+    {
+        return super::check_html(url, content).await;
+    }
+    Ok(content)
+}
+
 fn accepts_text_media_type(media_type: &str, markup: bool) -> bool {
     media_type.starts_with("text/")
         || media_type.ends_with("+xml")
@@ -698,6 +728,25 @@ pub(crate) enum FetchError {
         retry_hint: String,
     },
     Other(String),
+}
+
+impl FetchError {
+    fn upstream(response: &reqwest::Response) -> Self {
+        // Keep the site's hint when the requested wait exceeded our cap.
+        let retry_hint = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| {
+                let hint: String = value.trim().chars().take(30).collect();
+                format!("; the site asks to retry after {hint}")
+            })
+            .unwrap_or_default();
+        Self::Upstream {
+            status: response.status(),
+            retry_hint,
+        }
+    }
 }
 
 impl From<String> for FetchError {
@@ -2140,12 +2189,22 @@ impl PageReader {
                 .await?
                 .response;
             if !response.status().is_success() {
-                return Err(format!("document answered {}", response.status()));
+                return Err(String::from(FetchError::upstream(&response)));
             }
             let source = response.url().to_string();
             let bytes = self
                 .read_limited(&mut response, self.max_body_bytes.min(MAX_BODY_BYTES))
                 .await?;
+            // A PDF/Office link may have redirected to an HTML login page.
+            // Preserve genuine document bytes even if their MIME type is wrong.
+            if !bytes.starts_with(b"%PDF-") && !bytes.starts_with(b"PK\x03\x04") {
+                let content_type = response_content_type(&response);
+                if content_type.starts_with("text/")
+                    || content_type.starts_with("application/xhtml+xml")
+                {
+                    checked_text(response.url(), &content_type, &bytes).await?;
+                }
+            }
             Ok((source, bytes))
         })
         .await
@@ -2225,28 +2284,9 @@ impl PageReader {
             }));
         }
         if !response.status().is_success() {
-            // Surface a Retry-After hint with the failure so an agent can
-            // schedule its own retry when the wait exceeded our cap.
-            let retry_hint = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .map(|value| {
-                    let hint: String = value.trim().chars().take(30).collect();
-                    format!("; the site asks to retry after {hint}")
-                })
-                .unwrap_or_default();
-            return Err(FetchError::Upstream {
-                status: response.status(),
-                retry_hint,
-            });
+            return Err(FetchError::upstream(&response));
         }
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("text/html")
-            .to_ascii_lowercase();
+        let content_type = response_content_type(&response);
         let media_type = content_type.split(';').next().unwrap_or_default().trim();
         let is_text = accepts_text_media_type(media_type, markup);
         let is_pdf = media_type == "application/pdf";
@@ -2298,10 +2338,11 @@ impl PageReader {
         } else if is_pdf {
             Err("the response is not a PDF document".into())
         } else if is_text {
-            let mut content = decode_text(&body, &content_type);
-            if !probe && (html_media_type.is_some() || media_type == "text/plain") {
-                content = super::check_html(response.url(), content).await?;
-            }
+            let content = if probe {
+                String::new()
+            } else {
+                checked_text(response.url(), &content_type, &body).await?
+            };
             let initial_response = if automatic_get && unchanged_url {
                 InitialResponse::from_get(&response, &body, &content)
             } else {
