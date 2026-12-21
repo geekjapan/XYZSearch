@@ -37,6 +37,8 @@ use crate::settings::{FetchProvider, FetchSettings, Outgoing};
 /// A page returned by an external fetching backend.
 #[derive(Clone, Debug, Default)]
 pub struct FetchedPage {
+    /// The actual direct response, if the source reports its address.
+    pub provenance: Option<crate::content::ReadProvenance>,
     pub text: Arc<str>,
     pub source_truncated: bool,
     /// Optional status behind a degraded answer, e.g. a static fallback after

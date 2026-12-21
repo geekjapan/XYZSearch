@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Resolve exactly one selected public source, or list local URL candidates.
 use super::*;
-use crate::content::{SourceKind, SourceLink, source_url};
+use crate::content::{SourceKind, SourceLink, SourceScope as Scope, source_url};
 use crate::crawl::page_directives;
 use crate::fetch::{AcceptLanguage, ConditionalHeaders, FetchError, ServedBody};
 use std::time::Instant;
@@ -21,17 +21,6 @@ struct Resolve {
     #[serde(default = "default_read_chars")]
     #[schemars(range(min = 1, max = 20000))]
     max_chars: usize,
-}
-
-#[derive(Default, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum Scope {
-    #[default]
-    Unavailable,
-    UrlOnly,
-    Metadata,
-    Body,
-    Alternative,
 }
 
 #[derive(Default, Serialize, JsonSchema)]
@@ -129,7 +118,7 @@ impl Resolution {
                     .unwrap_or_default()
                     .trim()
                     .to_ascii_lowercase();
-                if let Some(kind) = media::feed_kind(&body, &mime) {
+                if let Some(kind) = crate::content::feed_kind(&body, &mime) {
                     let rows =
                         off_thread(move || media::feed_rows(kind, &body, &base, 0, count)).await?;
                     self.scope = Scope::Metadata;
@@ -159,7 +148,12 @@ impl Resolution {
                     self.truncated = links.len() > count;
                     links.truncate(count);
                     self.alternatives = links;
-                    self.body(text, limit, self.truncated);
+                    if text.is_empty() && !self.alternatives.is_empty() {
+                        self.scope = Scope::UrlOnly;
+                        self.reason = Some("Only links were advertised. Select a URL to read it.");
+                    } else {
+                        self.body(text, limit, self.truncated);
+                    }
                 } else {
                     self.source_kind = Some(match mime.as_str() {
                         "text/markdown" | "text/x-markdown" => SourceKind::Markdown,
@@ -220,7 +214,12 @@ impl McpServer {
         } else if args.alternative_url.is_some()
             || input.contains("://")
             || input.starts_with("//")
-            || Url::parse(input).is_ok()
+            || Url::parse(input).is_ok_and(|url| {
+                matches!(
+                    url.scheme(),
+                    "http" | "https" | "file" | "data" | "javascript" | "ftp" | "mailto"
+                )
+            })
         {
             result.unavailable(
                 "invalid_url",

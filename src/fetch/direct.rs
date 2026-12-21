@@ -458,6 +458,25 @@ enum PageBody {
     },
 }
 
+impl PageBody {
+    fn provenance(&self) -> Option<crate::content::ReadProvenance> {
+        use crate::content::ReadProvenance;
+        match self {
+            Self::Text {
+                url,
+                content,
+                media_type,
+                x_robots_tag,
+                ..
+            } => ReadProvenance::new(url, media_type, content, x_robots_tag),
+            Self::Pdf {
+                url, x_robots_tag, ..
+            } => ReadProvenance::new(url, "application/pdf", "", x_robots_tag),
+            Self::NotModified { .. } => None,
+        }
+    }
+}
+
 /// A served page with its kind preserved for a caller that wants more than
 /// text: markup it parses itself, or PDF bytes it extracts.
 pub enum ServedBody {
@@ -1121,7 +1140,11 @@ impl PageReader {
         {
             // A 304 renews the page while its extracted text stays valid.
             let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched.fetched_at));
-            return Ok(PageContent { fetched_at, ..page });
+            return Ok(PageContent {
+                fetched_at,
+                provenance: fetched.body.provenance(),
+                ..page
+            });
         }
         let render_error = self
             .render_fetched(&mut fetched, parsed, language, false, None, &mut permit)
@@ -1137,6 +1160,7 @@ impl PageReader {
             ..
         } = fetched;
         let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched_at));
+        let provenance = body.provenance();
         let prohibited = match &body {
             PageBody::Text { cache_policy, .. } | PageBody::Pdf { cache_policy, .. } => {
                 cache_policy.prohibited
@@ -1178,6 +1202,7 @@ impl PageReader {
         }
         let text: Arc<str> = text.into();
         let content = PageContent {
+            provenance,
             source_truncated,
             text,
             status: render_error.as_ref().map(|_| "render_failed".to_owned()),

@@ -207,35 +207,6 @@ struct FeedPage {
     restrictions: Option<String>,
 }
 
-/// A feed is often served as generic XML. Determine its kind from the
-/// document, ignoring the declared type of the page that linked it.
-pub(super) fn feed_kind(body: &str, mime: &str) -> Option<SourceKind> {
-    use quick_xml::events::Event;
-    if mime == "application/feed+json" {
-        return Some(SourceKind::JsonFeed);
-    }
-    if !body
-        .trim_start_matches(['\u{feff}', ' ', '\r', '\t', '\n'])
-        .starts_with('<')
-    {
-        return None;
-    }
-    let mut reader = quick_xml::Reader::from_str(body);
-    loop {
-        match reader.read_event().ok()? {
-            Event::Start(tag) | Event::Empty(tag) => {
-                return match tag.local_name().as_ref() {
-                    "rss" => Some(SourceKind::Rss),
-                    "feed" => Some(SourceKind::Atom),
-                    _ => None,
-                };
-            }
-            Event::Eof => return None,
-            _ => {}
-        }
-    }
-}
-
 pub(super) fn feed_rows(
     kind: SourceKind,
     body: &str,
@@ -362,7 +333,8 @@ impl McpServer {
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
-            let kind = feed_kind(&body, &mime).ok_or("Expected an RSS, Atom or JSON Feed")?;
+            let kind = crate::content::feed_kind(&body, &mime)
+                .ok_or("Expected an RSS, Atom or JSON Feed")?;
             Ok((kind, feed_rows(kind, &body, &base, a.offset, a.limit)?))
         })
         .await?;

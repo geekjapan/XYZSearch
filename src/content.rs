@@ -14,8 +14,8 @@ use scraper::{ElementRef, Html};
 mod chunker;
 mod document;
 mod sources;
-pub use sources::{SourceKind, SourceLink};
-pub(crate) use sources::{advertised_kind, feed_links, source_links, source_url};
+pub use sources::{ReadProvenance, SourceKind, SourceLink, SourceScope};
+pub(crate) use sources::{advertised_kind, feed_kind, feed_links, source_links, source_url};
 
 pub use chunker::{ChunkKind, ContentChunk, chunk_html, chunk_markdown};
 pub use document::{RenderedDocument, render_document};
