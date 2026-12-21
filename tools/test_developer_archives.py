@@ -83,7 +83,6 @@ class DeveloperArchivesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.convert()
 
-
     def archive(self, files, urls):
         from io import BytesIO
         import tarfile
@@ -106,7 +105,6 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual(row['title'], 'SELECT')
         self.assertEqual(row['body'], text)
         self.assertEqual(row['url'], 'https://numpy.org/doc/2.5/sql-select.html')
-
 
     def test_ruby_resolves_public_version_and_joins_overloads(self):
         one = '引数で与えられた検索対象の文字列を調べて、指定された条件を満たすかどうかを返します。'
@@ -132,7 +130,6 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual(row['url'], self.site['base'] + suffix)
         self.assertEqual(row['title'], 'String#include?')
         self.assertEqual(row['body'], one + ' ' + two)
-
 
     def test_markdown_sources_require_public_paths_and_exclude_drafts(self):
         text = 'Understand how the container runtime manages the process and filesystem of a running container.'
@@ -166,7 +163,6 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual(row['title'], 'Narrowing')
         self.assertTrue(row['url'].endswith('/docs/handbook/2/narrowing.html'))
 
-
     def test_archive_redirect_must_have_an_allowed_policy(self):
         (self.root / 'mirror.org.robots').write_text('User-agent: *\nDisallow: /*.zip$')
         (self.root / 'numpy.zip').write_bytes(b'archive')
@@ -177,7 +173,6 @@ class DeveloperArchivesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.convert(**{'mirror.org.robots': mirror, 'numpy.zip': archive})
         self.assertFalse(self.target.exists())
-
 
     def test_gtk_checks_owning_type_and_published_c_identifier(self):
         note = 'Sets the visibility of a widget in this application, preserving its relationship to the window.'
@@ -200,7 +195,6 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual(row['body'], note)
         self.assertEqual(row['title'], 'Gtk.Widget.set_visible')
 
-
     def test_django_uses_published_directory_and_excludes_the_sidebars(self):
         text = 'このガイドではウェブアプリケーションでデータベースを利用する方法と、ビューから利用者にデータを表示する方法を例とともに説明します。' * 2
         page = f'<div id="yui-main"><section>{text}</section></div><div>Sidebar</div>'
@@ -212,6 +206,63 @@ class DeveloperArchivesTests(unittest.TestCase):
         row = json.loads((self.target / 'pages.jsonl').read_text())
         self.assertEqual(row['url'], self.site['base'] + 'intro/tutorial/')
         self.assertEqual(row['body'], text)
+
+    def test_python_reference_reads_literal_docstrings_without_importing_code(self):
+        note = 'Return the average of the supplied numbers, with an option to ignore missing values in the sequence.'
+        file = 'lib/example/_math.py'
+        program = f'''raise RuntimeError("do not import")
+def average(x):
+    """{note}
+
+    Examples
+    --------
+    >>> hidden()
+    """
+def hidden(x):
+    """{note} Unpublished."""
+'''
+        site = self.archive({file: program, 'lib/example/__init__.py': 'from ._math import average',
+                             'lib/example/tests/data.py': program}, [])
+        self.inventory({'api/example.average': 'average', 'api/example.tests.data.average': 'test',
+                        'api/example.missing': 'no source'})
+        self.convert(dict(site, catalog='numpy.inv', reader='python', package='lib/example', scope=['api/']))
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['title'], 'example.average')
+        self.assertEqual(row['body'], note)
+        self.assertEqual(row['url'], self.site['base'] + 'api/example.average.html')
+        self.assertEqual(json.loads((self.target / 'manifest.jsonl').read_text())['path'], file)
+
+    def test_python_excludes_modules_with_separate_terms_and_private_members(self):
+        note = 'Return a summary of the measurements, accounting for all included samples at their original weight.'
+        program = f'''class Data:
+    def _private(self):
+        """{note} Private."""
+    def summary(self):
+        """{note}
+
+        .. code-block:: python
+
+            import example
+        """
+'''
+        files = {'lib/example/core.py': program, 'lib/example/vendor_copy.py': program,
+                 'lib/example/api/__init__.py': 'from ..core import Data as Result'}
+        site = self.archive(files, [])
+        self.inventory({'api/example.api.Result.summary': 'summary', 'api/example.api.Result._private': 'private',
+                        'api/example.vendor_copy.Data.summary': 'excluded'})
+        result = self.convert(dict(site, catalog='numpy.inv', reader='python', package='lib/example',
+                                   scope=['api/'], exclude_modules=['lib/example/vendor_copy.py']))
+        self.assertNotIn('duplicate_body', result['sources']['sample'])
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['title'], 'example.api.Result.summary')
+        self.assertEqual(row['body'], note)
+
+    def test_malformed_policy_rejects_all_direct_inputs(self):
+        (self.root / 'numpy.org.robots').write_text('User-agent: *\nDisallow: wrong.example/relative')
+        with self.assertRaises(ValueError):
+            self.convert()
+        self.assertFalse(self.target.exists())
+
 
 
 if __name__ == '__main__':

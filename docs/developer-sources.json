@@ -438,6 +438,158 @@
         "credit": "Django Software Foundation and individual contributors",
         "license": "BSD-3-Clause",
         "license_url": "https://raw.githubusercontent.com/django/django/stable/6.1.x/LICENSE"
+      },
+      "networkx": {
+        "reader": "python",
+        "base": "https://networkx.org/documentation/stable/",
+        "lang": "en",
+        "revision": "3.7",
+        "root": "networkx-networkx-3.7/",
+        "archive": "networkx.tar.gz",
+        "catalog": "networkx.inv",
+        "notice": "networkx.LICENSE",
+        "scope": [
+          "reference/"
+        ],
+        "package": "networkx",
+        "credit": "NetworkX developers",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/networkx/networkx/networkx-3.7/LICENSE.txt",
+        "exclude_modules": [
+          "networkx/algorithms/bipartite/matching.py",
+          "networkx/algorithms/triads.py",
+          "networkx/algorithms/centrality/second_order.py"
+        ]
+      },
+      "matplotlib": {
+        "reader": "python",
+        "base": "https://matplotlib.org/stable/",
+        "lang": "en",
+        "revision": "3.11.2",
+        "root": "matplotlib-3.11.2/",
+        "archive": "matplotlib.tar.gz",
+        "catalog": "matplotlib.inv",
+        "notice": "matplotlib.LICENSE",
+        "scope": [
+          "api/_as_gen/"
+        ],
+        "package": "lib/matplotlib",
+        "credit": "Matplotlib Development Team and John D. Hunter",
+        "license": "Matplotlib",
+        "license_url": "https://raw.githubusercontent.com/matplotlib/matplotlib/v3.11.2/LICENSE/LICENSE"
+      },
+      "scikit": {
+        "reader": "python",
+        "base": "https://scikit-learn.org/stable/",
+        "lang": "en",
+        "revision": "1.10.0",
+        "root": "scikit-learn-1.10.0/",
+        "archive": "scikit.tar.gz",
+        "catalog": "scikit.inv",
+        "notice": "scikit.LICENSE",
+        "scope": [
+          "modules/generated/"
+        ],
+        "package": "sklearn",
+        "credit": "The scikit-learn developers",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/scikit-learn/scikit-learn/1.10.0/COPYING",
+        "exclude_modules": [
+          "sklearn/cluster/_hdbscan/",
+          "sklearn/model_selection/_split.py"
+        ]
+      },
+      "statsmodels": {
+        "reader": "python",
+        "base": "https://www.statsmodels.org/stable/",
+        "lang": "en",
+        "revision": "0.15.0",
+        "root": "statsmodels-0.15.0/",
+        "archive": "statsmodels.tar.gz",
+        "catalog": "statsmodels.inv",
+        "notice": "statsmodels.LICENSE",
+        "scope": [
+          "generated/"
+        ],
+        "package": "statsmodels",
+        "credit": "Jonathan E. Taylor, SciPy developers and statsmodels developers",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/statsmodels/statsmodels/v0.15.0/LICENSE.txt",
+        "exclude_modules": [
+          "statsmodels/multivariate/factor_rotation/",
+          "statsmodels/stats/libqsturng/",
+          "statsmodels/sandbox/",
+          "statsmodels/tsa/statespace/",
+          "statsmodels/regression/recursive_ls.py",
+          "statsmodels/regression/rolling.py",
+          "statsmodels/tools/parallel.py"
+        ]
+      },
+      "xarray": {
+        "reader": "python",
+        "base": "https://docs.xarray.dev/en/stable/",
+        "lang": "en",
+        "revision": "2026.12.0",
+        "root": "xarray-2026.12.0/",
+        "archive": "xarray.tar.gz",
+        "catalog": "xarray.inv",
+        "notice": "xarray.LICENSE",
+        "scope": [
+          "generated/"
+        ],
+        "package": "xarray",
+        "credit": "Xarray developers",
+        "license": "Apache-2.0",
+        "license_url": "https://raw.githubusercontent.com/pydata/xarray/v2026.12.0/LICENSE",
+        "exclude_modules": [
+          "xarray/coding/",
+          "xarray/compat/",
+          "xarray/core/accessor_str.py",
+          "xarray/core/resample_cftime.py",
+          "xarray/core/utils.py",
+          "xarray/util/deprecation_helpers.py"
+        ]
+      },
+      "cupy": {
+        "reader": "python",
+        "base": "https://docs.cupy.dev/en/stable/",
+        "lang": "en",
+        "revision": "14.3.0",
+        "root": "cupy-14.3.0/",
+        "archive": "cupy.tar.gz",
+        "catalog": "cupy.inv",
+        "notice": "cupy.LICENSE",
+        "scope": [
+          "reference/generated/"
+        ],
+        "package": "cupy",
+        "credit": "Preferred Infrastructure, Inc. and Preferred Networks, Inc.",
+        "license": "MIT",
+        "license_url": "https://raw.githubusercontent.com/cupy/cupy/v14.3.0/LICENSE",
+        "exclude_modules": [
+          "cupy/random/"
+        ]
+      },
+      "astropy": {
+        "reader": "python",
+        "base": "https://docs.astropy.org/en/stable/",
+        "lang": "en",
+        "revision": "8.0.0",
+        "root": "astropy-8.0.0/",
+        "archive": "astropy.tar.gz",
+        "catalog": "astropy.inv",
+        "notice": "astropy.LICENSE",
+        "scope": [
+          "api/"
+        ],
+        "package": "astropy",
+        "credit": "Astropy developers",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/astropy/astropy/v8.0.0/LICENSE.rst",
+        "exclude_modules": [
+          "astropy/io/ascii/",
+          "astropy/modeling/functional_models.py"
+        ]
       }
     },
     "files": {
@@ -501,10 +653,104 @@
         "url": "https://docs.djangoproject.com/ja/6.1/objects.inv",
         "sha256": "906bb474e320d24bf8e9816771e6e593dd1f1dc013f4e9c4e421539be70fee9c"
       },
+      "networkx.tar.gz": {
+        "url": "https://codeload.github.com/networkx/networkx/tar.gz/refs/tags/networkx-3.7",
+        "sha256": "41b53397dd99965dce78feefe320b493b135ab883e18a8f93b14e8c1387e8a50"
+      },
+      "networkx.inv": {
+        "url": "https://networkx.org/documentation/stable/objects.inv",
+        "sha256": "eb8e30da6fb9d7d6a95453857985dd1275d996e1bd70fcbc2827042f07f84aeb"
+      },
+      "networkx.LICENSE": {
+        "url": "https://raw.githubusercontent.com/networkx/networkx/networkx-3.7/LICENSE.txt",
+        "sha256": "6025f323ea29dc2f0ee0abd9523bf910186f55b0e148e6ebf646c55566278e2e"
+      },
+      "matplotlib.tar.gz": {
+        "url": "https://codeload.github.com/matplotlib/matplotlib/tar.gz/refs/tags/v3.11.2",
+        "sha256": "14b555ae7477ff593d842fba9714b5cbc6ea1db9461d2ea9d6da3ec0dc420f1a"
+      },
+      "matplotlib.inv": {
+        "url": "https://matplotlib.org/stable/objects.inv",
+        "sha256": "1f9b5ee2fcdc39a726003084cdda9f10c7c54c47e01a4ad2ffa57502dec79b82"
+      },
+      "matplotlib.LICENSE": {
+        "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/v3.11.2/LICENSE/LICENSE",
+        "sha256": "5a1a81ea301728c8bba2933da832c0cd62229daf20893a024ab3d53244468dbc"
+      },
+      "scikit.tar.gz": {
+        "url": "https://codeload.github.com/scikit-learn/scikit-learn/tar.gz/refs/tags/1.10.0",
+        "sha256": "96a191bd617d7e77a28b6ae211584f2c1192dc2baca32f5ac276a251a750f378"
+      },
+      "scikit.inv": {
+        "url": "https://scikit-learn.org/stable/objects.inv",
+        "sha256": "fcdb57ce2c2632f305ec861e4adbe3d867934995b0068b7c8fcce05618f49466"
+      },
+      "scikit.LICENSE": {
+        "url": "https://raw.githubusercontent.com/scikit-learn/scikit-learn/1.10.0/COPYING",
+        "sha256": "50d6a9d340f19ab355609917993114daf5f47e3161067bcf34955bbd05cd9cb0"
+      },
+      "statsmodels.tar.gz": {
+        "url": "https://codeload.github.com/statsmodels/statsmodels/tar.gz/refs/tags/v0.15.0",
+        "sha256": "135a862489ae3377b723cf098da659483bd55da01d5600d9f755d26c43feba63"
+      },
+      "statsmodels.inv": {
+        "url": "https://www.statsmodels.org/stable/objects.inv",
+        "sha256": "0e61a3d5ab4925f516bdceb8a50b3a33691103e756fb7a7f9950cbbd548d4103"
+      },
+      "statsmodels.LICENSE": {
+        "url": "https://raw.githubusercontent.com/statsmodels/statsmodels/v0.15.0/LICENSE.txt",
+        "sha256": "1ca78e1dec9dcebc55f3b96a862317f23e76422c5fc943568d955aad1f6b5fad"
+      },
+      "xarray.tar.gz": {
+        "url": "https://codeload.github.com/pydata/xarray/tar.gz/refs/tags/v2026.12.0",
+        "sha256": "424f277474158d09b4ea7a09b240f9c1f08b4ccf81c76d808de4d398e9526285"
+      },
+      "xarray.inv": {
+        "url": "https://docs.xarray.dev/en/stable/objects.inv",
+        "sha256": "3b8286db2181dda09c95cdca07a8d68e804b7a47e5b85e9fd4f8ae0645705b7a"
+      },
+      "xarray.LICENSE": {
+        "url": "https://raw.githubusercontent.com/pydata/xarray/v2026.12.0/LICENSE",
+        "sha256": "533d735a2bbc40eccebe20014c38a2bf6fb1afd488398d2c508006496099af17"
+      },
+      "cupy.tar.gz": {
+        "url": "https://codeload.github.com/cupy/cupy/tar.gz/refs/tags/v14.3.0",
+        "sha256": "8f27c62fee5b5dc0a6bd2e9c1894cfa26fdb8ec44b2754f783ec80e09e3380f8"
+      },
+      "cupy.inv": {
+        "url": "https://docs.cupy.dev/en/stable/objects.inv",
+        "sha256": "4580925f8d3220f71e08fd7c90ce7426d4a1e752b261ad30c84851855c361bad"
+      },
+      "cupy.LICENSE": {
+        "url": "https://raw.githubusercontent.com/cupy/cupy/v14.3.0/LICENSE",
+        "sha256": "231c4efc36295f733f4d278eb254f592cf9d1955a7503971fc47af4136c7442b"
+      },
+      "astropy.tar.gz": {
+        "url": "https://codeload.github.com/astropy/astropy/tar.gz/refs/tags/v8.0.0",
+        "sha256": "548fc956adaefe9b19face1bd674a5f983d7d8f5e132a27f0ecb46d6ea5b2791"
+      },
+      "astropy.inv": {
+        "url": "https://docs.astropy.org/en/stable/objects.inv",
+        "sha256": "8607b7f2c4e005252c6e01f088c15e81b6ef2185268f26e4516355ecd45f34fd"
+      },
+      "astropy.LICENSE": {
+        "url": "https://raw.githubusercontent.com/astropy/astropy/v8.0.0/LICENSE.rst",
+        "sha256": "97d28d33c40cadc630cddfca53969fdd9dc44ede20faa2d892ba730933e9a20e"
+      },
       "codeload.github.com.robots": {
         "url": "https://codeload.github.com/robots.txt",
         "status": 404,
         "sha256": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed"
+      },
+      "docs.astropy.org.robots": {
+        "url": "https://docs.astropy.org/robots.txt",
+        "status": 200,
+        "sha256": "a28000ba9c25239aa87b3ea7a93af4b39477eb811f8e327addbde25c268d03bf"
+      },
+      "docs.cupy.dev.robots": {
+        "url": "https://docs.cupy.dev/robots.txt",
+        "status": 200,
+        "sha256": "1af0c4597c1915e40d1d060c231cf4b885947f41b042d32769cf17cf2e911a3d"
       },
       "docs.djangoproject.com.robots": {
         "url": "https://docs.djangoproject.com/robots.txt",
@@ -516,15 +762,40 @@
         "status": 404,
         "sha256": "cea75b0a503a77e1c60a39c02d8849c285aed5d983b1e96c6e7c90b735982d32"
       },
+      "docs.xarray.dev.robots": {
+        "url": "https://docs.xarray.dev/robots.txt",
+        "status": 200,
+        "sha256": "022185e1fa7e5f78a2113cfa4b05f60bb16048f15c91ffde9a5014920842be89"
+      },
+      "matplotlib.org.robots": {
+        "url": "https://matplotlib.org/robots.txt",
+        "status": 200,
+        "sha256": "f27e4454a677b36ca5459e3834f831d1aa2b3e51b7b8612964233e91aacfa0f7"
+      },
       "media.djangoproject.com.robots": {
         "url": "https://media.djangoproject.com/robots.txt",
         "status": 404,
         "sha256": "55f7d9e99b8e2d4e0e193b2f0275501e6d9c1ebd29cadbea6a0da48a8587e3e0"
       },
+      "networkx.org.robots": {
+        "url": "https://networkx.org/robots.txt",
+        "status": 404,
+        "sha256": "b620507312c5e97566a3c6cfaf99144fefc18a0da7d941401dfa0f5f58fb0368"
+      },
       "raw.githubusercontent.com.robots": {
         "url": "https://raw.githubusercontent.com/robots.txt",
         "status": 404,
         "sha256": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed"
+      },
+      "scikit-learn.org.robots": {
+        "url": "https://scikit-learn.org/robots.txt",
+        "status": 404,
+        "sha256": "b620507312c5e97566a3c6cfaf99144fefc18a0da7d941401dfa0f5f58fb0368"
+      },
+      "www.statsmodels.org.robots": {
+        "url": "https://www.statsmodels.org/robots.txt",
+        "status": 404,
+        "sha256": "b620507312c5e97566a3c6cfaf99144fefc18a0da7d941401dfa0f5f58fb0368"
       }
     }
   }

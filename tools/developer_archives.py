@@ -1,6 +1,7 @@
 """Build a local XYZSearch candidate from pinned archives and public URL lists."""
 
 import argparse
+import ast
 from collections import Counter
 import hashlib
 from html.parser import HTMLParser
@@ -19,7 +20,7 @@ from manual_archives import digest, line, prose
 
 
 PINS = Path(__file__).resolve().parents[1] / 'docs/developer-sources.json'
-MAX_CATALOG = 8 << 20
+MAX_CATALOG = 12 << 20
 
 
 def allowed(policies, url):
@@ -360,8 +361,66 @@ def gir(root, source, counts):
             yield name, f'{prefix}.{symbol_name}.html', meta['ns'] + '.' + symbol_name, prose(text)
 
 
+def python_files(root, source, counts):
+    package = source['package']
+    prefix = len(package) - len(package.split('/')[-1])
+    ignored = {'tests', 'test', 'testing', 'fixtures', 'benchmarks', 'extern', 'externals', '_vendor', 'vendor'}
+    pattern = re.compile(re.escape(package) + r'/[\w/]+\.py')
+    for path, text in documents(root / source['archive'], source, pattern.fullmatch):
+        # The project notice alone does not cover all bundled modules.
+        if (path.startswith(tuple(source.get('exclude_modules', []))) or ignored.intersection(path.split('/'))
+                or Path(path).name.startswith('test_')):
+            continue
+        try:
+            module = ast.parse(text)
+        except SyntaxError:
+            counts['unsupported_modules'] += 1
+            continue
+        name = path[prefix:-3].replace('/', '.').removesuffix('.__init__')
+        yield path, name, module.body
+
+
+def api_docs(root, source, counts):
+    published = inventory(root / source['catalog'])
+    counts['published'] = len(published)
+    imports, definitions = {}, {}
+    for path, module, statements in python_files(root, source, counts):
+        for node in statements:
+            if isinstance(node, ast.ImportFrom) and node.module and path.endswith('/__init__.py'):
+                parts = module.split('.') if node.level else []
+                if node.level > 1:
+                    parts = parts[:1 - node.level]
+                target = '.'.join([*parts, node.module])
+                for exported in node.names:
+                    imports[module + '.' + (exported.asname or exported.name)] = target + '.' + exported.name
+            if not isinstance(node, (ast.FunctionDef, ast.ClassDef)) or node.name.startswith('_'):
+                continue
+            name = module + '.' + node.name
+            definitions[name] = path, ast.get_docstring(node)
+            if isinstance(node, ast.ClassDef):
+                for method in node.body:
+                    if isinstance(method, ast.FunctionDef) and not method.name.startswith('_'):
+                        definitions[name + '.' + method.name] = path, ast.get_docstring(method)
+    for stem, (suffix, _) in published.items():
+        symbol = stem.split('/')[-1]
+        if (not stem.startswith(tuple(source['scope'])) or suffix != stem + '.html'
+                or not symbol.startswith(source['package'].split('/')[-1] + '.') or '._' in symbol):
+            counts['outside_scope'] += 1
+            continue
+        parent, _, field = symbol.rpartition('.')
+        key = imports.get(symbol, imports.get(parent, parent) + '.' + field)
+        path, raw = definitions.get(key, (None, None))
+        if not raw or re.search(r'(?im)^\s*\.\. (?:deprecated|raw|include)::|\b(?:TODO|FIXME)\b', raw):
+            counts['unmatched_or_hidden'] += 1
+            continue
+        text = re.split(r'(?m)^(?:Examples?|References|See Also)\n-+|^\s*(?:>>>|\.\. (?:plot|code-block)::)'
+                        r'|::\n\n +(?=import |from |def |class )', raw)[0]
+        text = re.sub(r'(?m)^(-{3,}|\.\. .+)$|%\([^)]+\)s|:[\w:]+:(?=\x60)', '', text)
+        yield path, suffix, symbol, prose(text)
+
+
 READERS = {'sphinx': sphinx, 'postgres': postgres, 'ruby': ruby,
-           'go': guides, 'typescript': guides, 'docker': guides, 'gir': gir, 'django': sphinx}
+           'go': guides, 'typescript': guides, 'docker': guides, 'gir': gir, 'django': sphinx, 'python': api_docs}
 
 
 def build(root, target, pins=None):
@@ -382,6 +441,8 @@ def build(root, target, pins=None):
             changes = 'Plain text for search. Markup and code blocks removed.'
             if source['reader'] == 'gir':
                 changes = '2026-12-21: Extracted public API descriptions, parameter and return text from GIR.'
+            elif source['reader'] == 'python':
+                changes = 'Extracted literal API docstrings as plain text. Examples and markup removed.'
             for name, suffix, title, body in READERS[source['reader']](root, source, counts):
                 if (not suffix or suffix.startswith('/') or re.search(r'[?#%\\\s]', suffix)
                         or set(suffix.rstrip('/').split('/')) & {'', '.', '..'}):
