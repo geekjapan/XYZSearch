@@ -83,8 +83,13 @@ async function verify() {
     await shot('mobile-indexes');
     await click('検索経路');
     await shot('mobile-routes');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.setViewportSize({ width: 320, height: 760 });
+    await shot('compact-dark');
+    const updated = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/admin/dashboard');
     await click('更新');
-    await page.getByRole('button', {name:'更新',exact:true}).waitFor();
+    assert.equal((await updated).status(), 200);
+    await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
     const content = await page.content();
     assert.doesNotMatch(content, /test-only-|private-|00aabbcc11223344556677889911eeff|needle/);
     assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0,0]);

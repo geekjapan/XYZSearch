@@ -49,6 +49,9 @@ fn checkpoint(folder: &Path, now: u64) -> Result<Option<Record>, ()> {
     let bytes = read_bounded(&folder.join("state"), MAX_CHECKPOINT).map_err(|_| ())?;
     let mut job: Record = serde_json::from_slice(&bytes).map_err(|_| ())?;
     let p = &mut job.progress;
+    p.completed_at_ms = p
+        .completed_at_ms
+        .filter(|ms| *ms >= 1000 && *ms / 1000 <= now as i64);
     if p.expires_at_ms.is_some_and(|ms| ms / 1000 <= now as i64) {
         return Ok(None);
     }
@@ -143,7 +146,7 @@ impl Record {
             "remaining":self.remaining(), "indexed":p.indexed, "errors":p.errors,
             "reasons":self.reasons(), "reason":self.stop(),
             "pending_index":self.pending.as_ref().map(Vec::len),
-            "completed_at":p.completed_at_ms.filter(|ms| *ms > 0).map(|ms| ms/1000)})
+            "completed_at":p.completed_at_ms.map(|ms| ms/1000)})
     }
 }
 

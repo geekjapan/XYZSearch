@@ -176,16 +176,29 @@ async fn check_access() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = request(&app, "/api/v1/tools/private-spoof", READER, Some(json!({}))).await;
-    assert_ne!(status, StatusCode::OK);
+    for path in ["/api/v1/tools/read_page", "/api/v1/tools/private-spoof"] {
+        let (status, _) = request(&app, path, READER, Some(json!({}))).await;
+        assert_ne!(status, StatusCode::OK);
+    }
     let data = dashboard(&app).await;
-    let hour = data["history"]["hours"].as_array().unwrap().last().unwrap();
-    assert_eq!(hour["attempts"], 3);
-    assert_eq!(hour["successes"], 3);
-    assert_eq!(hour["empty"], 1);
-    assert_eq!(hour["decisions"], 2);
-    assert_eq!(hour["fallbacks"], 1);
-    assert_eq!(hour["tools"], json!({"search":1}));
+    let hours = data["history"]["hours"].as_array().unwrap();
+    let sum = |key: &str| {
+        hours
+            .iter()
+            .map(|hour| hour[key].as_u64().unwrap())
+            .sum::<u64>()
+    };
+    assert_eq!(sum("attempts"), 3);
+    assert_eq!(sum("successes"), 3);
+    assert_eq!(sum("empty"), 1);
+    assert_eq!(sum("decisions"), 2);
+    assert_eq!(sum("fallbacks"), 1);
+    let tools = hours
+        .iter()
+        .filter(|hour| hour["tools"] != json!({}))
+        .collect::<Vec<_>>();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["tools"], json!({"search":1}));
     assert_eq!(data["indexes"][0]["documents"], 3);
     assert_eq!(
         data["indexes"][0]["languages"],
