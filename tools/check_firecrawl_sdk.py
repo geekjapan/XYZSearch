@@ -32,9 +32,9 @@ def main():
     print('Map OK')
 
     query = 'Python tutorial'
-    results = client.search(query, limit=2).web
+    results = client.search(query, limit=2, timeout=15000).web
     assert len(results) == 2 and any(hit.url.startswith('https://docs.python.org/') for hit in results)
-    print('Search OK')
+    print('Search with timeout OK')
 
     pages = client.search(query, limit=1, scrape_options={'formats': ['markdown']}).web
     assert len(pages) == 1 and 'Python' in pages[0].markdown

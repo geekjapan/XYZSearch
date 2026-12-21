@@ -1,4 +1,5 @@
 """Exercise the XYZSearch v2 compatibility layer on a disposable HTTP server."""
+from http.client import HTTPConnection, parse_headers
 import json
 import os
 from pathlib import Path
@@ -29,11 +30,37 @@ def request(path, data=None, *, token="admin", method=None, status=200):
         return result
 
 
+def check_search_deadline(query):
+    body = json.dumps(dict(query, timeout=1)).encode()
+    conn = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("POST", "/v2/search", headers={
+            "Authorization": "Bearer reader", "Content-Type": "application/json",
+            "Content-Length": str(len(body)), "Expect": "100-continue"})
+        # Hyper sends 100 Continue when the handler starts reading the body.
+        with conn.sock.makefile("rb") as interim:
+            assert interim.readline().split()[1] == b"100"
+            parse_headers(interim)
+        time.sleep(.02)
+        conn.send(body)
+        with conn.getresponse() as resp:
+            result = json.load(resp)
+            assert resp.status == 504 and result["success"] is False and result["error"], result
+    finally:
+        conn.close()
+
+
 def check():
     query = dict(query="checkpoint", mode="local", limit=2, sources=["web"])
     request("search", query, token="invalid", status=401)
     result = request("search", query, token="reader")
     assert result["data"]["web"][0]["url"].endswith("/wiki/Recovery") and result["creditsUsed"] == 0
+    check_search_deadline(query)
+    timed = request("search", dict(query, timeout=15000), token="reader")
+    assert timed["data"]["web"] == result["data"]["web"] and not timed["fallbackUsed"], timed
+    for timeout in (0, -1, 300001, 1.5, "15000", True, None):
+        request("search", dict(query, timeout=timeout), status=422)
+    request("search", dict(query, scrapeOptions={"timeout":15000}), status=422)
     assert request("search", dict(query, lang="en", country="US"))["data"]["web"]
     for mode in ("local", "local_only", "auto"):
         mixed = request("search", dict(query, mode=mode, sources=["web", "news", "images"]))
@@ -58,6 +85,7 @@ def check():
     request("scrape", dict(sdk, url=public, storeInCache=False), token="reader", status=400)
     empty = dict(query, query="unindexedtestxyz", scrapeOptions=sdk)
     assert request("search", empty)["data"]["web"] == []
+    assert request("search", dict(empty, timeout=300000))["data"]["web"] == []
     for key in ("removeBase64Images", "fastMode", "blockAds", "mobile"):
         changed = dict(sdk, **{key: not sdk[key]})
         request("scrape", dict(changed, url=public), token="reader", status=422)

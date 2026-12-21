@@ -288,6 +288,9 @@ func TestRestrictedServiceToken(t *testing.T) {
 	const source = "100.64.2.9"
 	const sdk = `"onlyMainContent":true,"removeBase64Images":true,"blockAds":true,"fastMode":false,"mobile":false,"storeInCache":true,"maxAge":14400000`
 	for _, tc := range []struct{ path, body string }{
+		{"/v2/search", `{"query":"x","timeout":15000}`},
+		{"/v2/search", `{"query":"x","mode":"local","timeout":1}`},
+		{"/v2/search", `{"query":"x","timeout":300000,"scrapeOptions":{"formats":["markdown"]}}`},
 		{"/v2/search", `{"query":"x","limit":2,"origin":"python-sdk","integration":"test","lang":"en","country":"US","includeDomains":["example.org"],"excludeDomains":[],"sources":["images","web","news"]}`},
 		{"/v2/search", `{"query":"x","sources":["web"],"scrapeOptions":{"formats":["markdown"],` + sdk + `}}`},
 		{"/v2/map", `{"url":"https://example.org/","search":"x","sitemap":"skip","includeSubdomains":false,"limit":200,"links":true,"searchResults":false}`},
@@ -298,6 +301,11 @@ func TestRestrictedServiceToken(t *testing.T) {
 		f.send("POST", tc.path, tc.body, source, "", "xyzsearch", 200)
 	}
 	for _, tc := range []struct{ path, body string }{
+		{"/v2/search", `{"query":"x","timeout":0}`},
+		{"/v2/search", `{"query":"x","timeout":300001}`},
+		{"/v2/search", `{"query":"x","timeout":"15000"}`},
+		{"/v2/search", `{"query":"x","timeout":1.5}`},
+		{"/v2/search", `{"query":"x","scrapeOptions":{"timeout":15000}}`},
 		{"/v2/search", `{"query":"x","limit":11}`},
 		{"/v2/search", `{"query":"x","sources":[{"type":"web"}]}`},
 		{"/v2/search", `{"query":"x","sources":["news"],"scrapeOptions":{}}`},
@@ -325,6 +333,7 @@ func TestNoPolicyDowngrade(t *testing.T) {
 	for _, stage := range []string{"legacy", "canary", "search", "live", "bad"} {
 		f.setStage(stage)
 		for _, tc := range []struct{ path, body string }{
+			{"/v2/search", `{"query":"q","mode":"local","timeout":300001}`},
 			{"/v2/search", `{"query":"q","mode":"local","unknown":1}`},
 			{"/v2/search", `{"query":"q","m\u006fde":"local_only","sources":["other"]}`},
 			{"/v2/search/", `{"query":"q","mode":"local"}`},
@@ -370,12 +379,16 @@ func TestNoReplay(t *testing.T) {
 			io.WriteString(w, `{"ready":true,"local_index":true}`)
 			return
 		}
-		if xyzCalls.Add(1) == 2 {
+		switch xyzCalls.Add(1) {
+		case 2:
 			c, _, _ := w.(http.Hijacker).Hijack()
 			c.Close()
 			return
+		case 3:
+			w.WriteHeader(http.StatusGatewayTimeout)
+		default:
+			w.WriteHeader(http.StatusUnprocessableEntity)
 		}
-		w.WriteHeader(http.StatusUnprocessableEntity)
 		io.WriteString(w, `{"success":false}`)
 	}))
 	defer candidate.Close()
@@ -386,9 +399,12 @@ func TestNoReplay(t *testing.T) {
 	p := proxy{legacy: origin(old.URL, false), xyz: origin(candidate.URL, true), token: "service", stageFile: stage}
 	entry := httptest.NewServer(&p)
 	defer entry.Close()
-	for i, status := range []int{422, 502} {
-
-		req, _ := http.NewRequest("POST", entry.URL+"/v2/search", strings.NewReader(`{"query":"q"}`))
+	for i, status := range []int{422, 502, 504} {
+		body := `{"query":"q"}`
+		if status == 504 {
+			body = `{"query":"q","timeout":1}`
+		}
+		req, _ := http.NewRequest("POST", entry.URL+"/v2/search", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", "100.65.0.1")
 		req.Header.Set("Tailscale-User-Login", "test")
@@ -401,7 +417,7 @@ func TestNoReplay(t *testing.T) {
 		if err != nil || resp.StatusCode != status || resp.Header.Get("X-XYZSearch-Backend") != "xyzsearch" {
 			t.Fatalf("unexpected status %d", resp.StatusCode)
 		}
-		if status == 422 && string(data) != `{"success":false}` {
+		if status != 502 && string(data) != `{"success":false}` {
 			t.Fatal("refusal changed")
 		}
 		if xyzCalls.Load() != int32(i+1) || legacyCalls.Load() != 0 {
