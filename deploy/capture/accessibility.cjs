@@ -73,6 +73,7 @@ function observe(root, { depth, limit, prior }) {
     return root.isConnected;
   }
   if (visibleRoot()) walk(root, ':scope', 0);
+  prior = undefined; // Do not retain a chain of previous snapshots.
   function live(index) {
     const el = elements[index], row = rows[index];
     if (!el?.isConnected || !visibleRoot() || (el !== root && root.querySelector(row.path) !== el)) return false;
@@ -133,12 +134,12 @@ exports.AccessibleControls = class AccessibleControls {
       holder = await root.evaluateHandle(observe, { depth: max_depth, limit: max_items, prior: old?.holder });
       let { rows, truncated } = await holder.evaluate(s => ({ rows: s.rows, truncated: s.truncated }));
       const descriptions = await Promise.all(rows.map(row => describe(root, row.path)));
-      const safe = await holder.evaluate((s, names) => {
-        if (!s.rows.every((_, index) => s.live(index))) return null;
-        const entered = Array.from(document.querySelectorAll('input,textarea'), field => field.value)
-          .filter(value => value && value !== 'on');
+      const safe = await root.evaluate((current, { s, names }) => {
+        if (s.root !== current || !s.rows.every((_, index) => s.live(index))) return null;
+        const entered = Array.from(document.querySelectorAll('input:not([type=radio i],[type=checkbox i]),textarea'),
+          field => field.value).filter(Boolean);
         return names.map(name => !!name && !entered.some(value => name.includes(value)));
-      }, descriptions.map(item => item?.name));
+      }, { s: holder, names: descriptions.map(item => item?.name) });
       if (!safe || this.generation !== generation) throw new TargetChanged();
       const entries = new Map();
       let budget = max_chars;
@@ -178,7 +179,8 @@ exports.AccessibleControls = class AccessibleControls {
       const path = await old.holder.evaluate((s, i) => s.rows[i].path, index);
       const current = await describe(old.root, path);
       if (current?.role !== item.role || current.name !== item.name) throw new TargetChanged();
-      const handle = await old.holder.evaluateHandle((s, i) => s.live(i) ? s.elements[i] : null, index);
+      const handle = await old.root.evaluateHandle((root, { s, i }) =>
+        s.root === root && s.live(i) ? s.elements[i] : null, { s: old.holder, i: index });
       if (old !== this.previous || !handle.asElement()) {
         await handle.dispose();
         throw new TargetChanged();
@@ -193,13 +195,27 @@ exports.AccessibleControls = class AccessibleControls {
 // Only persistent sessions need the text and controls projection. Keep
 // renderer and explicit raw scrape responses byte-for-byte unchanged.
 exports.sessionHTML = function sessionHTML() {
+  const fields = 'input:not([type=radio i],[type=checkbox i],[type=submit i],[type=button i],[type=reset i]),textarea';
+  const entered = new Set(Array.from(document.querySelectorAll(fields), field => field.value).filter(Boolean));
   const copy = document.documentElement.cloneNode(true);
   for (const input of copy.querySelectorAll('input,textarea')) input.removeAttribute('value');
-  for (const field of copy.querySelectorAll('textarea,[contenteditable]:not([contenteditable=false i]),[role=textbox i],[role=searchbox i]')) {
-    const text = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
-    while (text.nextNode()) text.currentNode.data = '';
+  const editors = 'textarea,[contenteditable]:not([contenteditable=false i]),[role=textbox i],[role=searchbox i]';
+  function echoed(text) {
+    for (const value of entered) if (text.includes(value)) return true;
+    return false;
   }
-  return copy.outerHTML;
+  const walker = document.createTreeWalker(copy, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  do {
+    const node = walker.currentNode;
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (node.parentElement.closest(editors) || echoed(node.data)) node.data = '';
+    } else if (entered.size) {
+      for (const attr of Array.from(node.attributes)) {
+        if (echoed(attr.value)) node.removeAttributeNode(attr);
+      }
+    }
+  } while (walker.nextNode());
+  return { html: copy.outerHTML, title: echoed(document.title) ? '' : document.title };
 };
 
 // Stop between actions even if a site updates the DOM without navigating.
@@ -210,7 +226,7 @@ exports.accessPrompt = function accessPrompt() {
   if (challenge.test(title) || challenge.test(lead) ||
       /^(just a moment|security check|human verification|本人確認)[.!…。\s]*$/.test(title) ||
       document.querySelector('#challenge-form')) return 200;
-  if (document.querySelector('input[type=password i]') &&
-      /^(sign in|log in|login|ログイン)/.test(title + '\n' + lead)) return 401;
+  const login = /^(sign in|log in|login|ログイン)/;
+  if (document.querySelector('input[type=password i]') && (login.test(title) || login.test(lead))) return 401;
   return 0;
 };

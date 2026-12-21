@@ -4,7 +4,7 @@ import type { ElementHandle, Page } from 'playwright';
 export class TargetChanged extends Error {}
 export function validAccessibility(options: unknown): boolean;
 export function validTarget(target: unknown): boolean;
-export function sessionHTML(): string;
+export function sessionHTML(): { html: string; title: string };
 export function accessPrompt(): number;
 export class AccessibleControls {
   constructor(page: Page);

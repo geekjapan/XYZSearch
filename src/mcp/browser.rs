@@ -305,12 +305,15 @@ fn discard_editable_text(document: &mut scraper::Html) {
     let mut values = Vec::new();
     for edge in document.root_element().traverse() {
         match edge {
-            Edge::Open(node) if editable.is_none() => {
-                if scraper::ElementRef::wrap(node).is_some_and(|el| selector.matches(&el)) {
-                    editable = Some(node.id());
-                }
+            Edge::Open(node)
+                if editable.is_none()
+                    && scraper::ElementRef::wrap(node).is_some_and(|el| selector.matches(&el)) =>
+            {
+                editable = Some(node.id());
             }
-            Edge::Open(node) if node.value().is_text() => values.push(node.id()),
+            Edge::Open(node) if editable.is_some() && node.value().is_text() => {
+                values.push(node.id())
+            }
             Edge::Close(node) if editable == Some(node.id()) => editable = None,
             _ => {}
         }

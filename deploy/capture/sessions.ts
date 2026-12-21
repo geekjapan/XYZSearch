@@ -280,11 +280,10 @@ async function snapshot(session: Session, persistent: boolean, options: unknown)
   if (security.blockedNavigationRequestUrl) throw new Error('Navigation blocked');
   const url = page.url();
   await assertSafeTargetUrl(url);
-  const title = await page.title();
   const html = await page.content();
   if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
   const snapshot = await page.evaluate(readLayout, { limit: 2000000, html });
-  const safe = persistent ? await page.evaluate(sessionHTML) : html;
+  const safe = persistent ? await page.evaluate(sessionHTML) : { html, title: await page.title() };
   const accessibility = options === undefined ? undefined :
     await (session.accessibility ??= new AccessibleControls(page)).take(options);
   session.checkAccess();
@@ -292,7 +291,7 @@ async function snapshot(session: Session, persistent: boolean, options: unknown)
       page.url() !== url || session.state === 'closed') {
     throw new Error('Page changed during read');
   }
-  return { url, title, html: safe, statusCode, xRobotsTag, layout: snapshot?.layout, accessibility };
+  return { url, ...safe, statusCode, xRobotsTag, layout: snapshot?.layout, accessibility };
 }
 
 type BrowserAction =
