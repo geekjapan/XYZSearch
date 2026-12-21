@@ -26,6 +26,8 @@ type Session = {
   owner: string;
   page: Page;
   initialStatus: number;
+  checkAccess: () => void;
+  readonly robotsHeaders: Promise<string[] | undefined>;
   readonly reloadStatus?: Promise<number | undefined>;
   initialDocument?: { url: string; contentType?: string };
   security: ContextSecurityState;
@@ -78,7 +80,119 @@ async function readInitialDocument(url: string, token: unknown) {
   }
 }
 
-async function createSession(owner: string, url: string, renderOnly: boolean, token: unknown) {
+class DocumentUnavailable extends Error {
+  readonly statusCode: number;
+  readonly challenged: boolean;
+  constructor(statusCode: number, challenged: boolean) {
+    super('Document unavailable');
+    this.statusCode = statusCode;
+    this.challenged = challenged;
+  }
+}
+
+// Remember a blocked main document across actions and delayed navigations.
+// A blocked image or embedded frame does not determine access to the page.
+function watchAccess(page: Page) {
+  let denied: DocumentUnavailable | undefined;
+  page.on('response', response => {
+    if (!response.request().isNavigationRequest() || response.frame() !== page.mainFrame()) return;
+    const challenged = response.headers()['cf-mitigated']?.trim().toLowerCase() === 'challenge';
+    if (challenged || [401, 403, 429, 451].includes(response.status())) {
+      denied ??= new DocumentUnavailable(response.status(), challenged);
+    }
+  });
+  return () => { if (denied) throw denied; };
+}
+
+type BrowserPolicy = {
+  origin: string;
+  rules: { allow: boolean; pattern: string }[];
+  delayMs: number;
+  documentOnly?: boolean;
+};
+
+// Rust has already selected the applicable product groups and normalized the
+// patterns. Match their literal runs without compiling site input as regex.
+function browserAllowed(target: URL, policy: BrowserPolicy) {
+  if (target.origin !== policy.origin || target.username || target.password) return false;
+  const path = (target.pathname + target.search).replace(/%([0-9a-f]{2})/gi, (escape, hex) => {
+    const char = String.fromCharCode(parseInt(hex, 16));
+    return /[a-z0-9._~-]/i.test(char) ? char : escape.toUpperCase();
+  });
+  let best = -1, allowed = true;
+  for (const { pattern, allow } of policy.rules) {
+    if (pattern.length < best) continue;
+    const anchored = pattern.endsWith('$');
+    const parts = (anchored ? pattern.slice(0, -1) : pattern).split('*');
+    if (!path.startsWith(parts[0])) continue;
+    let end = parts[0].length;
+    for (const part of parts.slice(1)) {
+      end = path.indexOf(part, end);
+      if (end < 0) break;
+      end += part.length;
+    }
+    if (end < 0 || (anchored && (parts.length === 1 ? end !== path.length : !path.endsWith(parts[parts.length - 1])))) continue;
+    allowed = allow || (pattern.length === best && allowed);
+    best = pattern.length;
+  }
+  return allowed;
+}
+
+const browserPauses = new Map<string, number>();
+
+async function reserveBrowserRequest(host: string, delay: number) {
+  for (;;) {
+    const now = Date.now();
+    const pause = (browserPauses.get(host) ?? 0) - now;
+    if (pause > 6000) return false;
+    if (pause <= 0) {
+      if (delay) browserPauses.set(host, now + delay);
+      return true;
+    }
+    await new Promise(resolve => setTimeout(resolve, pause));
+  }
+}
+
+// Playwright routes can miss the second request of an HTTP redirect. Pause
+// each Chromium request before the existing DNS and socket checks continue.
+async function guardBrowser(page: Page, security: ContextSecurityState, url: string,
+                            policy: BrowserPolicy, renderOnly: boolean) {
+  const checked = new URL(url);
+  checked.hash = '';
+  if (!policy || policy.origin !== checked.origin || !Array.isArray(policy.rules) ||
+      !Number.isInteger(policy.delayMs) || policy.delayMs < 0 || policy.delayMs > 6000 ||
+      policy.rules.some(r => typeof r.allow !== 'boolean' || typeof r.pattern !== 'string') ||
+      !browserAllowed(checked, policy)) throw new Error('Unknown or restricted browser target');
+  for (const [host, until] of browserPauses) if (until <= Date.now()) browserPauses.delete(host);
+  if (browserPauses.size >= 512 && !browserPauses.has(checked.hostname)) throw new Error('Browser busy');
+  const cdp = await page.context().newCDPSession(page);
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  cdp.on('Fetch.requestPaused', async event => {
+    const main = event.resourceType === 'Document' && event.frameId === frameTree.frame.id;
+    const { request, requestId } = event;
+    try {
+      const target = new URL(request.url);
+      if (browserAllowed(target, policy) && (main || !policy.documentOnly) &&
+          (!main || !renderOnly || (target.href === checked.href && request.method === 'GET' && !event.redirectedRequestId)) &&
+          await reserveBrowserRequest(checked.hostname, policy.delayMs)) {
+        await cdp.send('Fetch.continueRequest', { requestId });
+        return;
+      }
+    } catch { /* A failed check leaves the request paused. */ }
+    if (main) security.blockedNavigationRequestUrl = request.url;
+    await cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+  });
+  page.on('response', response => {
+    if (response.status() !== 429 && response.status() !== 503) return;
+    const hint = response.headers()['retry-after']?.trim();
+    if (!hint) return;
+    const until = /^\d+$/.test(hint) ? Date.now() + Number(hint) * 1000 : Date.parse(hint);
+    if (until > (browserPauses.get(checked.hostname) ?? Date.now())) browserPauses.set(checked.hostname, until);
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+}
+
+async function createSession(owner: string, url: string, renderOnly: boolean, token: unknown, policy: BrowserPolicy) {
   await assertSafeTargetUrl(url);
   if (new URL(url).username || new URL(url).password) throw new InsecureConnectionError(url, 'credentials');
   if (pageSemaphore.getAvailablePermits() === 0) return;
@@ -89,9 +203,17 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     context = fresh;
     await context.routeWebSocket('**/*', socket => socket.close());
     const page = await context.newPage();
+    const checkAccess = watchAccess(page);
+    await guardBrowser(page, securityState, url, policy, renderOnly);
     page.setDefaultTimeout(5000);
     context.on('page', popup => void popup.close().catch(() => {}));
     const initial = await readInitialDocument(url, token);
+    let robotsHeaders: Session['robotsHeaders'] = Promise.resolve([]);
+    page.on('response', response => {
+      if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
+        robotsHeaders = response.headerValues('x-robots-tag').catch(() => undefined);
+      }
+    });
     let reloadStatus: Session['reloadStatus'];
     if (initial) {
       await page.route(target => target.href === url, (route, request) => {
@@ -114,6 +236,7 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
       }, { times: 1 });
     }
     const response = await page.goto(url, { waitUntil: 'load', timeout: renderOnly ? 11000 : 15000 });
+    checkAccess();
     if (!response?.ok() || securityState.blockedNavigationRequestUrl) throw new Error('Navigation failed');
     if (renderOnly && (response.request().redirectedFrom() || response.url() !== url)) {
       throw new Error('Render target changed');
@@ -121,7 +244,8 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
     const id = randomBytes(16).toString('hex');
     const contentType = response.headers()['content-type'];
     const session: Session = {
-      owner, page, initialStatus: response.status(), security: securityState, state: 'idle',
+      owner, page, checkAccess, initialStatus: response.status(), security: securityState, state: 'idle',
+      get robotsHeaders() { return robotsHeaders; },
       get reloadStatus() { return reloadStatus; },
       initialDocument: { url: response.url(), contentType: contentType && Buffer.byteLength(contentType) <= 512 ? contentType : undefined },
       expire: setTimeout(() => void dispose(id), lifetime),
@@ -140,19 +264,24 @@ async function createSession(owner: string, url: string, renderOnly: boolean, to
 }
 
 async function snapshot(session: Session) {
-  const { page, security, reloadStatus } = session;
+  const { page, security, reloadStatus, robotsHeaders } = session;
+  const xRobotsTag = await robotsHeaders;
+  if (!xRobotsTag) throw new Error('Missing navigation headers');
   const statusCode = reloadStatus ? await reloadStatus : session.initialStatus;
+  session.checkAccess();
   if (!statusCode) throw new Error('Reload failed');
+  if (security.blockedNavigationRequestUrl) throw new Error('Navigation blocked');
   const url = page.url();
   await assertSafeTargetUrl(url);
   const title = await page.title();
   const html = await page.content();
-  if (security.blockedNavigationRequestUrl || session.reloadStatus !== reloadStatus ||
+  session.checkAccess();
+  if (security.blockedNavigationRequestUrl || session.robotsHeaders !== robotsHeaders || session.reloadStatus !== reloadStatus ||
       page.url() !== url || session.state === 'closed') {
     throw new Error('Page changed during read');
   }
   if (Buffer.byteLength(html) > 2000000) throw new Error('Page too large');
-  return { url, title, html, statusCode };
+  return { url, title, html, statusCode, xRobotsTag };
 }
 
 type BrowserAction =
@@ -217,6 +346,7 @@ async function execute(session: Session, actions: BrowserAction[], autoSnapshot:
   const { page } = session;
   const target = (selector?: string) => page.locator('css=' + (selector ?? ':focus'));
   for (const action of actions) {
+    session.checkAccess();
     if (session.security.blockedNavigationRequestUrl) throw new Error('Navigation blocked');
     switch (action.type) {
       case 'click': await target(action.selector).click(); break;
@@ -256,7 +386,7 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
     const autoSnapshot = renderOnly && owner === 'renderer' && req.body.autoSnapshot === true &&
       actions.length === 1 && wait.type === 'wait' && 'milliseconds' in wait && wait.milliseconds === 500;
     const token = autoSnapshot ? req.body.initialDocument : undefined;
-    id = opening ? await createSession(owner, url, renderOnly, token) : req.body.id;
+    id = opening ? await createSession(owner, url, renderOnly, token, req.body.robotsPolicy) : req.body.id;
     if (opening && !id) {
       res.status(503).json({ error: 'Browser busy' });
       return;
@@ -297,6 +427,10 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
     }
   } catch (error) {
     if (id) await dispose(id);
+    if (error instanceof DocumentUnavailable) {
+      res.status(502).json({ error: error.message, statusCode: error.statusCode, challenged: error.challenged });
+      return;
+    }
     res.status(error instanceof InsecureConnectionError ? 403 : 502).json({ error: 'Browser operation failed' });
   }
 });

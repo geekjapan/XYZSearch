@@ -19,10 +19,9 @@ use scraper::{ElementRef, Html, Selector};
 use tokio::time::Instant;
 
 use crate::content::{parse_html, run_parser};
-use crate::crawl::{page_links_limited, sitemap_locations};
+use crate::crawl::{crawlable_links_limited, sitemap_locations};
 use crate::fetch::PageReader;
 use crate::research::CancelToken;
-use crate::robots::Robots;
 
 /// Most URLs one `/map` call returns.
 pub const MAX_MAP_URLS: usize = 5_000;
@@ -93,16 +92,6 @@ pub struct MapReport {
     pub errors: Vec<String>,
     /// Wall time for the whole mapping — parity with `CrawlReport`.
     pub elapsed_ms: u64,
-}
-
-/// Read one body with the shared page reader.
-///
-/// The raw markup is required, not the extracted text: `robots.txt` and
-/// sitemap declarations are line- and tag-sensitive, seed links live in
-/// `<a href>` attributes, and `/extract`/`/scrape` parse `<script>` and
-/// `<table>` elements — all of which text extraction discards.
-pub(crate) async fn body(reader: &PageReader, url: &str) -> Result<String, String> {
-    reader.raw(url).await
 }
 
 /// Read one body and learn the address it was finally served from.
@@ -323,29 +312,35 @@ async fn discover(
     let mut errors: Vec<String> = Vec::new();
     let mut used_sitemap = false;
 
-    let root = format!("{origin}/robots.txt");
     let mut queue: Vec<(String, u8, UrlSource)> = Vec::new();
     if options.sitemap != "skip" {
-        match map_fetch(deadline, cancel, body(reader, &root)).await {
-            Some(Ok(text)) => {
-                let robots = Robots::parse(&text, crate::crawl::PRODUCT);
+        match map_fetch(deadline, cancel, reader.fetch_robots(&seed_url)).await {
+            Some(Ok(robots)) => {
                 for sitemap in robots.sitemaps().iter().take(MAX_SITEMAPS) {
                     queue.push((sitemap.clone(), 1, UrlSource::RobotsSitemap));
                 }
             }
-            // A missing robots.txt is not an error: the seed links still work.
-            Some(Err(error)) => errors.push(format!("robots.txt: {error}")),
+            Some(Err(error)) => errors.push(error),
             None => {}
         }
     }
+    let policy_checked = errors.is_empty();
+    let language = crate::fetch::AcceptLanguage::default();
     let mut followed = 0usize;
     while let Some((sitemap, depth, source)) = queue.pop() {
         if followed >= MAX_SITEMAPS || urls.len() >= limit {
             break;
         }
+        if !options.accepts(&seed_url, &sitemap) {
+            continue;
+        }
+        let Ok(origin) = reqwest::Url::parse(&sitemap) else {
+            continue;
+        };
         followed += 1;
-        let text = match map_fetch(deadline, cancel, body(reader, &sitemap)).await {
-            Some(Ok(text)) => text,
+        let read = reader.raw_resolved_with_origin(&sitemap, Some((&origin).into()), &language);
+        let text = match map_fetch(deadline, cancel, read).await {
+            Some(Ok((text, _, _))) => text,
             Some(Err(error)) => {
                 errors.push(format!("{sitemap}: {error}"));
                 continue;
@@ -389,9 +384,17 @@ async fn discover(
         }
     }
 
-    let seed_body = if options.sitemap != "only" && options.links.unwrap_or(urls.is_empty()) {
-        let language = crate::fetch::AcceptLanguage::default();
-        match map_fetch(deadline, cancel, body_resolved(reader, seed, &language)).await {
+    let seed_body = if policy_checked
+        && options.sitemap != "only"
+        && options.links.unwrap_or(urls.is_empty())
+    {
+        match map_fetch(
+            deadline,
+            cancel,
+            reader.raw_resolved_with_origin(seed, Some((&seed_url).into()), &language),
+        )
+        .await
+        {
             Some(Ok(resolved)) => Some(resolved),
             Some(Err(error)) => {
                 errors.push(format!("{seed}: {error}"));
@@ -402,9 +405,9 @@ async fn discover(
     } else {
         None
     };
-    if let Some((text, final_url)) = seed_body {
+    if let Some((text, final_url, tags)) = seed_body {
         let base = reqwest::Url::parse(&final_url).unwrap_or_else(|_| seed_url.clone());
-        let parse = run_parser(move || seed_links(&text, &base));
+        let parse = run_parser(move || seed_links(&text, &base, tags.as_deref()));
         let links = match map_fetch(deadline, cancel, parse).await {
             Some(parsed) => parsed.and_then(|links| links).unwrap_or_else(|error| {
                 errors.push(format!("{seed}: {error}"));
@@ -453,13 +456,16 @@ async fn discover(
 }
 
 /// The pages a seed page leads to, normalised like the sitemap entries.
-fn seed_links(body: &str, base: &reqwest::Url) -> Result<Vec<String>, String> {
+fn seed_links(body: &str, base: &reqwest::Url, tags: Option<&str>) -> Result<Vec<String>, String> {
     let document = parse_html(body)?;
+    if crate::crawl::page_directives(&document, tags).nofollow {
+        return Ok(Vec::new());
+    }
     // A `<meta http-equiv=refresh>` is a page-declared navigation like any
     // anchor — a redirect stub's target should appear in the map.
     Ok(crate::content::meta_refresh_target(&document, Some(base))
         .into_iter()
-        .chain(page_links_limited(&document, base, MAX_SEED_LINKS))
+        .chain(crawlable_links_limited(&document, base, MAX_SEED_LINKS))
         .take(MAX_SEED_LINKS)
         .filter_map(|link| crate::crawl::normalize_url(&link))
         .collect())

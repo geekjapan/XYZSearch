@@ -42,6 +42,7 @@ struct Fixture {
     pages: Arc<Mutex<Vec<String>>>,
     queries: Arc<Mutex<Vec<String>>>,
     llm_requests: Arc<AtomicUsize>,
+    messages: Arc<Mutex<Vec<Value>>>,
     /// Every request of any kind, robots.txt included.
     requests: Arc<AtomicUsize>,
 }
@@ -62,6 +63,16 @@ fn search_results(query: &str, port: u16) -> Value {
         "Ownership guide",
         "Rust ownership rules.",
     );
+    if query.starts_with("verification") {
+        return json!([
+            hit(
+                format!("http://beta.example:{port}/check"),
+                "Unusable result",
+                "Verification snippet should not be cited."
+            ),
+            alpha,
+        ]);
+    }
     if query.starts_with("nofollow") {
         return json!([hit(
             format!("http://beta.example:{port}/nofollow"),
@@ -144,6 +155,9 @@ async fn page(host: &str, path: &str, port: u16) -> Response {
             tokio::time::sleep(Duration::from_secs(30)).await;
             StatusCode::GATEWAY_TIMEOUT.into_response()
         }
+        ("beta.example", "/check") => html(
+            "<title>Just a moment...</title>", "<p>Verify you are human to continue.</p>"
+        ),
         ("beta.example", "/nofollow") => html(
             "<title>Pinning</title>",
             "<p>Pinning and nofollow.</p>\
@@ -226,6 +240,8 @@ impl Fixture {
         let queries = Arc::new(Mutex::new(Vec::new()));
         let llm_requests = Arc::new(AtomicUsize::new(0));
         let seen_llm = llm_requests.clone();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let seen_messages = messages.clone();
         let requests = Arc::new(AtomicUsize::new(0));
         let seen_requests = requests.clone();
         let (seen_pages, seen_queries) = (pages.clone(), queries.clone());
@@ -244,6 +260,7 @@ impl Fixture {
                 "/chat/completions",
                 axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
                     seen_llm.fetch_add(1, Ordering::Relaxed);
+                    seen_messages.lock().unwrap().push(body["messages"].clone());
                     let planning = body["messages"][0]["content"]
                         .as_str()
                         .unwrap()
@@ -277,6 +294,7 @@ impl Fixture {
             pages,
             queries,
             llm_requests,
+            messages,
             requests,
         }
     }
@@ -549,6 +567,49 @@ async fn stage_three_retains_the_map_when_a_later_sitemap_times_out() {
             "http://sitemap.example:{}/pinning-retained",
             fixture.address.port()
         )])
+    );
+}
+
+#[tokio::test]
+async fn a_challenged_source_does_not_fall_back_to_its_search_snippet() {
+    let fixture = Fixture::start().await;
+    for depth in [1, 2] {
+        let mut settings = fixture.settings();
+        if depth == 2 {
+            fixture.enable_llm(&mut settings);
+        }
+        let report = send_json(
+            &fixture.app_with(settings),
+            get(&format!(
+                "/research?q=verification&depth={depth}&max_queries=1&include_evidence=1"
+            )),
+        )
+        .await;
+        let sources = report["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1, "{report}");
+        assert!(
+            sources[0]["url"]
+                .as_str()
+                .unwrap()
+                .contains("/guide/ownership")
+        );
+        assert!(!report.to_string().contains("Verification snippet"));
+        assert!(!report["evidence"].to_string().contains("/check"));
+    }
+    let prompts = fixture.messages.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    let synthesis = prompts[0].to_string();
+    assert!(synthesis.contains("ownership"), "{synthesis}");
+    assert!(!synthesis.contains("Verification snippet"));
+    assert!(!synthesis.contains("Verify you are human"));
+    assert!(!synthesis.contains("/check"));
+    assert_eq!(
+        fixture
+            .pages()
+            .iter()
+            .filter(|p| p.ends_with("/check"))
+            .count(),
+        2
     );
 }
 

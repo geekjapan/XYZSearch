@@ -29,8 +29,7 @@ use super::AppState;
 use super::extract_api::{error, flag_enabled, url_argument};
 use super::limiter::ClientAddr;
 use super::scrape_api::{
-    BudgetedPage, Chunking, PageParts, PdfContent, budgeted_response, fetched_at, is_false,
-    token_budget,
+    BudgetedPage, Chunking, PageParts, PdfContent, budgeted_response, is_false, token_budget,
 };
 use crate::content::ContentChunk;
 use crate::fetch::PageReader;
@@ -285,6 +284,15 @@ impl PageOutcome {
     }
 }
 
+impl CrawledPage {
+    pub(crate) fn directives(&self) -> crate::crawl::Directives {
+        crate::crawl::header_directives(
+            self.robots.as_deref().unwrap_or_default(),
+            crate::crawl::WEB_AGENT,
+        )
+    }
+}
+
 impl BudgetedPage for CrawledPage {
     fn parts(&mut self) -> PageParts<'_> {
         PageParts {
@@ -350,31 +358,14 @@ fn path_patterns(value: Option<&str>, name: &str) -> Result<Vec<regex::Regex>, S
     Ok(patterns)
 }
 
-/// What `include_paths`/`exclude_paths` match against: the candidate's path
-/// with its query. The parameters name *paths*, so `^/docs` anchors work
-/// the way the caller writes them; matching against the whole URL would
-/// silently defeat every anchored pattern.
-fn path_target(url: &str) -> String {
-    match Url::parse(url) {
-        Ok(url) => match url.query() {
-            Some(query) => format!("{}?{query}", url.path()),
-            None => url.path().to_string(),
-        },
-        Err(_) => url.to_string(),
-    }
-}
-
 /// Whether a discovered link may enter the frontier: `exclude_paths` wins,
 /// then `include_paths` must match when any were given.
 fn admitted(candidate: &str, bounds: &CrawlBounds) -> bool {
     if bounds.include.is_empty() && bounds.exclude.is_empty() {
         return true;
     }
-    let path = path_target(candidate);
-    if bounds.exclude.iter().any(|pattern| pattern.is_match(&path)) {
-        return false;
-    }
-    bounds.include.is_empty() || bounds.include.iter().any(|pattern| pattern.is_match(&path))
+    Url::parse(candidate)
+        .is_ok_and(|url| crate::crawl::admitted_path(&url, &bounds.include, &bounds.exclude))
 }
 
 /// The parse-time facts of one fetched body.
@@ -441,13 +432,7 @@ fn dissect(
     let author = crate::content::page_author(&document);
     let published = crate::content::page_published(&document);
     let modified = crate::content::page_modified(&document);
-    let mut directives = crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
-    if let Some(value) = x_robots_tag {
-        directives.merge(crate::crawl::header_directives(
-            value,
-            crate::crawl::WEB_AGENT,
-        ));
-    }
+    let directives = crate::crawl::page_directives(&document, x_robots_tag);
     let robots = directives.label();
     // RFC 8288 `Link:` targets resolve against the request URI — the
     // served URL — never the page's declared `<base href>`.
@@ -598,33 +583,29 @@ async fn fetch_page(
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down", started);
     };
-    let (served_body, final_url, hops) = match reader
-        .served_resolved_same_origin(
+    let scope = crate::fetch::FetchScope {
+        origin: boundary.origin(),
+        include: bounds.include.clone(),
+        exclude: bounds.exclude.clone(),
+    };
+    let (served_body, final_url, hops, fetched_at) = match reader
+        .served_resolved_with_origin(
             url,
-            boundary,
+            Some(scope),
             &bounds.language,
             &crate::fetch::ConditionalHeaders::NONE,
         )
         .await
     {
         Ok(parts) => parts,
-        Err(reason) => return PageOutcome::error(url, depth, &reason, started),
+        Err(reason) => return PageOutcome::error(url, depth, &String::from(reason), started),
     };
-    // An origin-bound read never comes from the page cache.
-    let fetched_at = fetched_at(reader, url, &bounds.language, false);
-    // Candidates were admitted on their *requested* path; a redirect can
-    // still land on a filtered path, so the served URL must pass again.
-    // The seed itself is exempt — the caller chose it, and the contract is
-    // that path filters gate discovered pages, never the seed.
-    let served = crate::crawl::normalize_url(&final_url).unwrap_or_else(|| final_url.clone());
-    if depth > 0 && !admitted(&served, bounds) {
-        return PageOutcome::error(url, depth, "the redirect left the permitted paths", started);
-    }
     let boundary = boundary.clone();
     let page_url = final_url.clone();
     let max_chars = bounds.max_chars;
     if let crate::fetch::ServedBody::Pdf {
         bytes,
+        x_robots_tag,
         last_modified,
         etag,
         ..
@@ -645,6 +626,7 @@ async fn fetch_page(
                     digest: Some(digest),
                     redirects: hops,
                     media_type: Some("pdf"),
+                    robots: x_robots_tag,
                     chunks: content.chunks,
                     markdown: Some(content.markdown),
                     fingerprint: Some(content.fingerprint),
@@ -742,13 +724,12 @@ async fn fetch_page(
 
 /// How long to pause after a page answered `429` or `503` — the statuses
 /// the fetch itself retries once on `Retry-After`. The hint echoed in the
-/// error is used when it parses as seconds (capped like the fetch's own
-/// wait), otherwise a polite one-second default.
+/// error is used when it parses as seconds, otherwise a one-second default.
 fn throttle_delay(error: &str) -> Option<Duration> {
     if !error.contains("the page answered 429") && !error.contains("the page answered 503") {
         return None;
     }
-    let hinted = crate::crawl::retry_after_secs(error).unwrap_or(1).min(6);
+    let hinted = crate::crawl::retry_after_secs(error).unwrap_or(1);
     Some(Duration::from_secs(hinted))
 }
 
@@ -780,14 +761,7 @@ async fn crawl_site(
     // The crawl boundary is the seed's origin: a redirect that lands
     // elsewhere must not smuggle the frontier onto another site.
     let boundary = Url::parse(seed).map_err(|_| "not a valid URL".to_string())?;
-    // A site that names a Crawl-delay gets one request at a time with the
-    // declared pause in between; the deadline still bounds the whole
-    // crawl. A 429 later in the walk can raise this too — see the level
-    // loop below.
-    let mut pacing = reader
-        .crawl_delay(seed)
-        .await
-        .filter(|delay| !delay.is_zero());
+    let mut pacing: Option<Duration> = None;
     let mut truncated = false;
     let mut deadline_hit = false;
     let mut fetches_done = 0usize;
@@ -843,6 +817,11 @@ async fn crawl_site(
         }
         let mut outcomes: Vec<(usize, PageOutcome)> = Vec::new();
         if let Some(delay) = pacing {
+            if delay > crate::fetch::MAX_RETRY_AFTER && fetches_done > 0 {
+                truncated = true;
+                errors.push("crawl deferred until the site's requested pause has elapsed".into());
+                break;
+            }
             for (order, url) in level_urls.iter().enumerate() {
                 if fetches_done > 0 {
                     if deadline.saturating_duration_since(Instant::now()) <= delay {
@@ -899,6 +878,13 @@ async fn crawl_site(
             // when it goes out of scope; the collected ones are counted.
         }
         outcomes.sort_by_key(|(order, _)| *order);
+        // The seed already checked robots.txt. Reuse its scheduling hint for
+        // later levels. The reader also enforces uncached rules on every hop.
+        if level == 0 {
+            pacing = reader
+                .cached_crawl_delay(&boundary)
+                .filter(|delay| !delay.is_zero());
+        }
         // A 429 from the site asks for slower traffic: the hinted
         // Retry-After — or a polite default — joins the same serial pacing
         // Crawl-delay uses, so the rest of this crawl does not keep
@@ -1088,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn a_throttled_answer_names_a_bounded_pause() {
+    fn a_throttled_answer_preserves_the_requested_pause() {
         // No hint in the message — a polite one-second default.
         assert_eq!(
             throttle_delay("the page answered 429"),
@@ -1101,12 +1087,12 @@ mod tests {
             ),
             Some(Duration::from_secs(4))
         );
-        // 503 signals the same "slow down"; a huge hint is capped.
+        // A long pause must defer the next request.
         assert_eq!(
             throttle_delay(
                 "the page answered 503 Service Unavailable; the site asks to retry after 99"
             ),
-            Some(Duration::from_secs(6))
+            Some(Duration::from_secs(99))
         );
         // Junk hints and other statuses are not throttling signals.
         assert_eq!(
@@ -1213,7 +1199,12 @@ mod tests {
             let read: Vec<_> = report
                 .pages
                 .iter()
-                .map(|page| (page.status, path_target(&page.url)))
+                .map(|page| {
+                    (
+                        page.status,
+                        Url::parse(&page.url).unwrap().path().to_owned(),
+                    )
+                })
                 .collect();
             assert_eq!(read, [("ok", "/".into()), ("ok", "/a".into())], "{time:?}");
             assert!(report.truncated);

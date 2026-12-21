@@ -57,7 +57,14 @@ struct Error(StatusCode, String);
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"success":false,"error":self.1}))).into_response()
+        let mut body = json!({"success":false,"error":self.1});
+        if let Some(issue) = crate::fetch::AccessIssue::from_message(&self.1) {
+            body["errorKind"] = issue.kind().into();
+            if let Some(seconds) = crate::crawl::retry_after_secs(&self.1) {
+                body["retryAfterSeconds"] = seconds.into();
+            }
+        }
+        (self.0, Json(body)).into_response()
     }
 }
 

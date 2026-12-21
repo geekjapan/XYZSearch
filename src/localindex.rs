@@ -59,6 +59,25 @@ pub struct Page<'a> {
     pub snippet: &'a str,
 }
 
+impl Page<'_> {
+    fn excerpt(&self, directives: crate::crawl::Directives) -> String {
+        if directives.max_snippet == Some(0) {
+            return String::new();
+        }
+        let mut snippet = if self.snippet.is_empty() {
+            crate::crawl::snippet(self.body, SNIPPET_CHARS)
+        } else {
+            self.snippet.to_string()
+        };
+        if let Some(limit) = directives.max_snippet
+            && let Some((end, _)) = snippet.char_indices().nth(limit)
+        {
+            snippet.truncate(end);
+        }
+        snippet
+    }
+}
+
 /// One search hit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -360,6 +379,11 @@ impl LocalIndex {
         Ok(())
     }
 
+    /// The current title and permitted search excerpt, without a ranking query.
+    pub fn result_for_url(&self, url: &str) -> Result<Option<Hit>, String> {
+        Ok(self.stored_document(url)?.map(|doc| self.hit(&doc, 0.0)))
+    }
+
     /// The stored document of one URL, if the index holds it.
     fn stored_document(&self, url: &str) -> Result<Option<TantivyDocument>, String> {
         check_url_size(url)?;
@@ -387,9 +411,42 @@ impl LocalIndex {
 
     /// A language or canonical-link change matters even with identical page text.
     pub fn matches_crawled(&self, url: &str, lang: &str, canonical: &str) -> Result<bool, String> {
+        self.matches_stored(url, lang, canonical, None)
+    }
+
+    /// Match the excerpt too. X-Robots-Tag can change without changing the text.
+    pub fn matches_crawled_page(
+        &self,
+        page: &Page<'_>,
+        canonical: &str,
+        directives: crate::crawl::Directives,
+    ) -> Result<bool, String> {
+        self.matches_stored(
+            page.url,
+            page.lang,
+            canonical,
+            Some(&page.excerpt(directives)),
+        )
+    }
+
+    fn matches_stored(
+        &self,
+        url: &str,
+        lang: &str,
+        canonical: &str,
+        snippet: Option<&str>,
+    ) -> Result<bool, String> {
         let Some(document) = self.stored_document(url)? else {
             return Ok(false);
         };
+        if let Some(expected) = snippet
+            && document
+                .get_first(self.fields.snippet)
+                .and_then(|v| v.as_str())
+                != Some(expected)
+        {
+            return Ok(false);
+        }
         if document
             .get_first(self.fields.lang)
             .and_then(|v| v.as_str())
@@ -424,6 +481,19 @@ impl LocalIndex {
         self.add_at(page, indexed_now(), Some(canonical))
     }
 
+    /// Store search text and its permitted excerpt separately.
+    pub fn add_with_directives(
+        &self,
+        page: &Page<'_>,
+        canonical: Option<&str>,
+        directives: crate::crawl::Directives,
+    ) -> Result<(), String> {
+        if directives.noindex {
+            return self.remove(page.url);
+        }
+        self.write_page(page, indexed_now(), canonical, directives)
+    }
+
     /// Add a page with a given index time. Tests pin the stamp; production
     /// goes through [`add`](Self::add).
     fn add_at(
@@ -432,12 +502,23 @@ impl LocalIndex {
         indexed_at: u64,
         canonical: Option<&str>,
     ) -> Result<(), String> {
+        self.write_page(
+            page,
+            indexed_at,
+            canonical,
+            crate::crawl::Directives::default(),
+        )
+    }
+
+    fn write_page(
+        &self,
+        page: &Page<'_>,
+        indexed_at: u64,
+        canonical: Option<&str>,
+        directives: crate::crawl::Directives,
+    ) -> Result<(), String> {
         check_url_size(page.url)?;
-        let snippet = if page.snippet.is_empty() {
-            crate::crawl::snippet(page.body, SNIPPET_CHARS)
-        } else {
-            page.snippet.to_string()
-        };
+        let snippet = page.excerpt(directives);
         let mut document = doc!(
             self.fields.url_text => url_words(page.url),
             self.fields.snippet => snippet,

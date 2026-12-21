@@ -19,7 +19,7 @@ class Server(BaseHTTPRequestHandler):
     def do_POST(self):
         self.server.request_data = (self.path, self.headers.get("Authorization"),
                                     json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-        self.send_response(200)
+        self.send_response(getattr(self.server, "status", 200))
         self.end_headers()
         if self.path == "/session/scrape":
             self.wfile.write(json.dumps(self.server.snapshot, ensure_ascii=False).encode())
@@ -50,7 +50,9 @@ class Bridge(unittest.TestCase):
             [sys.executable, str(Path(__file__).with_name("render.py"))],
             input=json.dumps({"url": target, "html": html, "max_bytes": 1024, **fields}).encode(),
             env=env, timeout=15)
-        message = json.loads(result)
+        self.message = message = json.loads(result)
+        if message["type"] == "blocked":
+            return message
         if message["type"] == "error":
             raise ValueError(message["message"])
         return base64.b64decode(message["body"]).decode()
@@ -94,6 +96,39 @@ class Bridge(unittest.TestCase):
             self.assertTrue(params["renderOnly"])
             self.assertIs(params.get("autoSnapshot", False), auto)
             self.assertEqual(params["actions"], [{"type": "wait", "milliseconds": 500}])
+
+    def test_capture_preserves_document_access_errors(self):
+        self.renderer()
+        self.server.status = 502
+        for status, challenged in [(200, True), (403, False), (429, False)]:
+            self.server.snapshot = {"error": "Document unavailable", "statusCode": status,
+                                    "challenged": challenged, "html": "private"}
+            self.assertEqual(self.render(None, capture=True),
+                             {"type": "blocked", "status_code": status, "challenged": challenged})
+        self.server.snapshot = {"error": "Browser operation failed"}
+        with self.assertRaisesRegex(ValueError, "Capture rendering failed"):
+            self.render(None, capture=True)
+
+    def test_capture_asks_for_a_new_check_before_navigation(self):
+        self.renderer()
+        self.server.snapshot = {"url": "https://example.org/", "html": "<main>Read</main>",
+                                "statusCode": 200}
+        page = {"url": "https://example.org/", "html": None, "max_bytes": 1024, "check_navigation": True}
+        policy = {"origin": "https://example.org", "delayMs": 150, "rules": []}
+        output = subprocess.check_output(
+            [sys.executable, str(Path(__file__).with_name("render.py"))],
+            input=(json.dumps(page) + "\n" + json.dumps(policy) + "\n").encode(),
+            env={"XYZ_RENDER_URL": self.endpoint}, timeout=15)
+        self.assertEqual(json.loads(output.splitlines()[0])["type"], "navigate")
+        self.assertEqual(self.server.request_data[2].get("robotsPolicy"), policy)
+
+    def test_capture_preserves_each_robots_header_for_the_reader(self):
+        self.renderer()
+        tags = ["unrelated: none", "nosnippet"]
+        self.server.snapshot = {"url": "https://example.org/", "html": "<main>Read</main>",
+                                "statusCode": 200, "xRobotsTag": tags}
+        self.render(None, capture=True)
+        self.assertEqual(self.message.get("xRobotsTag"), tags)
 
     def test_capture_rejects_invalid_snapshot_without_firecrawl_retry(self):
         self.renderer()

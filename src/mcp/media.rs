@@ -509,6 +509,7 @@ impl McpServer {
         let capture = std::env::var("XYZ_SCREENSHOT_URL")
             .ok()
             .filter(|v| !v.is_empty());
+        let using_capture = capture.is_some();
         let (endpoint, token) = match capture {
             Some(endpoint) => (endpoint, None),
             None => (
@@ -527,10 +528,15 @@ impl McpServer {
             .build()
             .map_err(|_| "cannot build screenshot client")?;
         let endpoint = format!("{}/v2/scrape", endpoint.trim_end_matches('/'));
-        let mut request = client.post(endpoint).json(&json!({
+        let policy = self.pages.browser_policy(base.as_str(), false).await?;
+        let mut params = json!({
             "url":base.as_str(), "formats":["screenshot"],
             "skipTlsVerification":false,"maxAge":0,"timeout":20000
-        }));
+        });
+        if using_capture {
+            params["robotsPolicy"] = policy;
+        }
+        let mut request = client.post(endpoint).json(&params);
         if let Some(key) = token {
             request = request.bearer_auth(key)
         }
@@ -648,6 +654,7 @@ mod tests {
                 format!("http://example.com:{}/final", addr.port())
             );
             assert_eq!(request["formats"], json!(["screenshot"]));
+            assert_eq!(request["robotsPolicy"]["rules"], json!([]));
             let data = match CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => {
                     json!({"warning":"The engine used does not support the following features: screenshot"})

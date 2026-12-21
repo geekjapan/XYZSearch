@@ -170,6 +170,9 @@ impl DeepSeekSource {
                 "DeepSeek Fetch returned no readable text".to_string(),
             ));
         }
+        if let Some(issue) = super::AccessIssue::in_text(content) {
+            return Err((false, issue.to_string()));
+        }
         let source_truncated = content.chars().count() > max_chars;
         Ok(FetchedPage {
             text: Arc::from(crate::content::truncate(content, max_chars)),
@@ -288,6 +291,32 @@ mod tests {
             .expect("DeepSeek page");
         assert_eq!(&*page.text, "abcde…");
         assert!(page.source_truncated);
+    }
+
+    #[tokio::test]
+    async fn markdown_access_screen_is_refused_before_truncation_and_retry() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let app = Router::new().route(
+            "/v1/tools/fetch",
+            post(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async {
+                    axum::Json(
+                        serde_json::json!({"content":"# Security check\n\nVerify you are human."}),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let source =
+            DeepSeekSource::from_settings(&settings(base_url), 5.0, &Outgoing::default()).unwrap();
+        let target = reqwest::Url::parse("https://example.com/article").unwrap();
+        let error = source.fetch(&target, 2).await.unwrap_err();
+        assert!(error.ends_with("[challenge]"), "{error}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -45,8 +45,8 @@ pub fn record(path: &str, page: &CrawledPage, links: &[String]) -> Result<(), St
         "{}.json",
         crate::crawl::body_digest(url.as_bytes()).trim_start_matches("sha256:")
     ));
-    let robots = page.robots.as_deref().unwrap_or("");
-    if page.status != "ok" || robots.contains("noindex") {
+    let robots = page.directives();
+    if page.status != "ok" || robots.noindex {
         return match std::fs::remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             Ok(()) => revision(&root),
@@ -56,7 +56,7 @@ pub fn record(path: &str, page: &CrawledPage, links: &[String]) -> Result<(), St
     let mut links: BTreeMap<_, _> = links
         .iter()
         .take(crate::crawl::MAX_PAGE_LINKS)
-        .filter(|_| !robots.contains("nofollow"))
+        .filter(|_| !robots.nofollow)
         .filter_map(|link| normalize_url(link))
         .filter(|target| target != &url)
         .map(|link| (link, String::new()))

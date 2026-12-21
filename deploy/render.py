@@ -8,6 +8,7 @@ import re
 import secrets
 import sys
 import time
+import urllib.error
 import urllib.request
 
 DOCUMENTS = Path("/run/xyz-render")
@@ -19,14 +20,32 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class DocumentUnavailable(Exception):
+    """A classified document must not trigger the static fallback."""
+
+
+def raise_for_access(reply):
+    status = reply.get("statusCode")
+    challenged = reply.get("challenged") is True
+    if isinstance(status, int) and (challenged or status in (401, 403, 429, 451)):
+        raise DocumentUnavailable(status, challenged)
+
+
 def post(endpoint, params, max_bytes, key=None):
     request = urllib.request.Request(endpoint, data=json.dumps(params).encode(),
                                      headers={"Content-Type": "application/json"})
     if key:
         request.add_header("Authorization", "Bearer " + key)
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with client.open(request, timeout=13) as response:
-        return json.loads(response.read(max_bytes * 3))
+    try:
+        with client.open(request, timeout=13) as response:
+            return json.loads(response.read(max_bytes * 3))
+    except urllib.error.HTTPError as error:
+        if error.code == 502 and params.get("renderOnly"):
+            reply = json.loads(error.read(1024))
+            if reply.get("error") == "Document unavailable":
+                raise_for_access(reply)
+        raise
 
 
 def reclaim_expired_documents():
@@ -63,7 +82,7 @@ def post_capture(endpoint, params, page):
                 created.unlink()
 
 
-def render(page, env):
+def render(page, env, robots=None):
     html = page["html"]
     mode = env.get("XYZ_RENDER", "auto")
     if mode == "off":
@@ -75,15 +94,27 @@ def render(page, env):
         visible = re.sub(r"<(head|script|style|noscript)\b[^>]*>.*?</\1\s*>", "", html, flags=re.I | re.S)
         if len("".join(re.sub(r"<[^>]*>", "", visible).split())) >= 200:
             return html
+    policy = None
+    if page.get("check_navigation"):
+        print(json.dumps({"type": "navigate"}), flush=True)
+        policy = json.loads(sys.stdin.readline())
     if env.get("XYZ_RENDER_URL"):
         endpoint = env["XYZ_RENDER_URL"].rstrip("/") + "/session/scrape"
         params = {"url": page["url"], "owner": "renderer", "renderOnly": True,
                   "actions": [{"type": "wait", "milliseconds": 500}]}
+        if policy is not None:
+            params["robotsPolicy"] = policy
         if auto_snapshot:
             params["autoSnapshot"] = True
         reply = post_capture(endpoint, params, page)
+        raise_for_access(reply)
         if reply["url"] != page["url"] or not 200 <= reply["statusCode"] < 300:
             raise ValueError("Capture did not serve the checked URL")
+        if robots is not None:
+            tags = reply.get("xRobotsTag", [])
+            if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                raise ValueError("Invalid capture robots headers")
+            robots.extend(tags)
         rendered = reply["html"]
     else:
         endpoint = env["FIRECRAWL_URL"].rstrip("/") + "/v2/scrape"
@@ -92,6 +123,7 @@ def render(page, env):
         if html is not None:
             params["waitFor"] = 500
         reply = post(endpoint, params, page["max_bytes"], env.get("FIRECRAWL_API_KEY"))
+        raise_for_access(reply.get("data", {}).get("metadata", {}))
         if not reply["success"]:
             raise ValueError("Firecrawl rendering failed")
         if html is None:
@@ -106,8 +138,12 @@ def render(page, env):
 
 if __name__ == "__main__":
     try:
-        body = render(json.loads(sys.stdin.readline()), os.environ)
-        print(json.dumps({"type": "html", "body": base64.b64encode(body.encode()).decode()}))
+        robots = []
+        body = render(json.loads(sys.stdin.readline()), os.environ, robots)
+        print(json.dumps({"type": "html", "body": base64.b64encode(body.encode()).decode(),
+                          "xRobotsTag": robots}))
+    except DocumentUnavailable as error:
+        print(json.dumps({"type": "blocked", "status_code": error.args[0], "challenged": error.args[1]}))
     except Exception:
         backend = "Capture" if os.environ.get("XYZ_RENDER_URL") else "Firecrawl"
         print(json.dumps({"type": "error", "message": backend + " rendering failed"}))

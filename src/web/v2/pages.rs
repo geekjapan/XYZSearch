@@ -74,6 +74,12 @@ pub(super) fn document(mut page: Value) -> Value {
             metadata["contentType"] = http["content_type"].take();
         }
     }
+    if !page["error_kind"].is_null() {
+        metadata["errorKind"] = page["error_kind"].take();
+    }
+    if !page["retry_after_secs"].is_null() {
+        metadata["retryAfterSeconds"] = page["retry_after_secs"].take();
+    }
     for key in [
         "title",
         "description",

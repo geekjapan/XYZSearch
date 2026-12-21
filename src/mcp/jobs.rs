@@ -189,6 +189,33 @@ fn valid_url(url: &str) -> bool {
 static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+fn update_index(
+    db: &LocalIndex,
+    requested: &str,
+    page: &crate::web::crawl_api::CrawledPage,
+    allowed: bool,
+) -> Result<(), String> {
+    if requested != page.url {
+        db.remove(requested)?;
+    }
+    if allowed {
+        db.add_with_directives(
+            &Page {
+                url: &page.url,
+                title: page.title.as_deref().unwrap_or(""),
+                body: page.markdown.as_deref().unwrap_or(""),
+                lang: page.language.as_deref().unwrap_or(""),
+                snippet: "",
+            },
+            None,
+            page.directives(),
+        )?;
+    } else {
+        db.remove(&page.url)?;
+    }
+    db.commit()
+}
+
 impl Checkpoint {
     fn create(urls: Vec<String>, walk: Walk) -> Result<Self, String> {
         permission(walk.index)?;
@@ -308,8 +335,10 @@ impl Checkpoint {
                 },
             )?;
             let mut indexed = false;
+            let directives = page.directives();
             let skip_insert = previous.is_some_and(|body| body.indexed)
-                && !page.robots.as_deref().unwrap_or("").contains("noindex");
+                && !directives.noindex
+                && directives.max_snippet.is_none();
             if self.index
                 && ((page.status == "ok" && !skip_insert)
                     || page.error.as_ref().is_some_and(|e| {
@@ -320,31 +349,20 @@ impl Checkpoint {
                 let _guard = WRITER.lock().await;
                 let path = index_path.clone();
                 let theme = self.theme.clone();
+                let requested = url.clone();
                 let for_vectors = page.clone();
                 let outgoing = links.clone();
                 let page = page.clone();
                 let added = tokio::task::spawn_blocking(move || -> Result<bool, String> {
                     let db = LocalIndex::open_for_write(Path::new(&path))?;
-                    let allowed = page.status == "ok"
-                        && !page.robots.as_deref().unwrap_or("").contains("noindex");
+                    let allowed = page.status == "ok" && !directives.noindex;
                     if let Some(t) = theme {
-                        t.update(&page, allowed && relevant)?;
+                        t.update(&requested, &page, allowed && relevant)?;
                     }
                     if allowed && !relevant {
                         return Ok(false);
                     }
-                    if allowed {
-                        db.add(&Page {
-                            url: &page.url,
-                            title: page.title.as_deref().unwrap_or(""),
-                            body: page.markdown.as_deref().unwrap_or(""),
-                            lang: page.language.as_deref().unwrap_or(""),
-                            snippet: "",
-                        })?;
-                    } else {
-                        db.remove(&page.url)?
-                    }
-                    db.commit()?;
+                    update_index(&db, &requested, &page, allowed)?;
                     crate::ranking::record(&path, &page, &outgoing)?;
                     Ok(allowed)
                 })
@@ -353,14 +371,8 @@ impl Checkpoint {
                 drop(_guard);
                 indexed = added;
                 self.progress.indexed += usize::from(added);
-                if (added
-                    || for_vectors.status != "ok"
-                    || for_vectors
-                        .robots
-                        .as_deref()
-                        .unwrap_or("")
-                        .contains("noindex"))
-                    && let Err(error) = super::vectors::sync(&for_vectors, added).await
+                if (added || for_vectors.status != "ok" || directives.noindex)
+                    && let Err(error) = super::vectors::sync(&url, &for_vectors, added).await
                 {
                     self.progress.message = format!("Vector update failed: {error}");
                 }
@@ -407,12 +419,8 @@ impl Checkpoint {
             // An empty frontier must be persisted together with the terminal phase.
             if !self.frontier.is_empty() {
                 save(&folder.join("state"), self)?;
-                let delay = reader
-                    .crawl_delay(&url)
-                    .await
-                    .unwrap_or_default()
-                    .max(Duration::from_secs(2));
-                tokio::time::sleep(delay).await;
+                // The shared reader applies longer host-specific intervals.
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
         self.progress.status = if self.progress.errors == 0 {

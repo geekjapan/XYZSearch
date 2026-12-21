@@ -975,7 +975,7 @@ async fn a_malformed_retry_after_never_waits() {
     .await;
     // The 429 surfaces as the page's answer instead of an open-ended wait.
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{json}");
-    assert_eq!(json["error_kind"], "upstream", "{json}");
+    assert_eq!(json["error_kind"], "rate_limited", "{json}");
     assert!(
         json["error"]
             .as_str()
@@ -1160,7 +1160,7 @@ async fn a_numeric_retry_after_hint_is_machine_readable() {
     assert_eq!(status, StatusCode::OK, "{json}");
     let page = &json["results"][0];
     assert_eq!(page["status"].as_str(), Some("error"), "{page}");
-    assert_eq!(page["error_kind"].as_str(), Some("upstream"), "{page}");
+    assert_eq!(page["error_kind"].as_str(), Some("rate_limited"), "{page}");
     assert_eq!(page["retry_after_secs"].as_u64(), Some(2), "{page}");
 }
 

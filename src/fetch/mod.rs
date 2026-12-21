@@ -4,22 +4,29 @@
 //! [`deepseek`] is an optional external backend selected by `[fetch]`, so
 //! provider-specific code stays out of the MCP and search layers.
 
+mod access;
 pub mod cache;
 pub mod deepseek;
 mod direct;
 mod language;
+mod pacing;
 pub mod pdf;
 mod render;
 
+pub use access::AccessIssue;
+pub(crate) use access::check_html;
 pub use cache::{PageCache, ServedPage, ServedPageBody};
 #[cfg(test)]
 pub(crate) use direct::test_public_client;
 pub use direct::{
     ConditionalHeaders, HttpMetadata, MAX_BODY_BYTES, PageContent, PageReader, ServedBody,
-    classify_fetch_error, is_fetchable, is_global, public_blocking_client,
+    classify_fetch_error, is_fetchable, is_global, public_blocking_client, robots_cache_ttl,
 };
-pub(crate) use direct::{FetchError, public_client, public_resolver, validated_resolver};
+pub(crate) use direct::{
+    FetchError, FetchScope, public_client, public_resolver, validated_resolver,
+};
 pub use language::AcceptLanguage;
+pub(crate) use pacing::MAX_RETRY_AFTER;
 
 use std::sync::Arc;
 
@@ -107,7 +114,7 @@ mod tests {
         );
         assert_eq!(
             classify_fetch_error("the page answered 403 Forbidden"),
-            "fetch_failed"
+            "access_denied"
         );
         assert_eq!(
             classify_fetch_error("the page took too long to load"),

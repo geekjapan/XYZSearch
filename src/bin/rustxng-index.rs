@@ -44,6 +44,7 @@ use rustxng::crawler::frontier::{
 };
 use rustxng::crawler::metadata::{ChangeOutcome, UrlMetaStore, bounded_validator};
 use rustxng::crawler::politeness::{HostPermit, HostPoliteness};
+use rustxng::fetch::AccessIssue;
 use rustxng::localindex::schedule::{self, CrawlPlan, PlannedSite, Schedule};
 use rustxng::localindex::vector::{
     MAX_VECTOR_BYTES, MAX_VECTORS, VECTOR_FILE_BASE_BYTES, VECTORS_FILE, VectorEncoder,
@@ -64,13 +65,14 @@ const SKIP_EXTENSIONS: &[&str] = &[
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Most redirects followed for one request.
 const MAX_REDIRECTS: usize = 5;
-const ROBOTS_MAX_BYTES: usize = 512 * 1024;
+const ROBOTS_MAX_BYTES: usize = rustxng::robots::MAX_BYTES;
 const SITEMAP_MAX_BYTES: usize = 10 * 1024 * 1024;
 const SITEMAP_MAX_LOCATIONS: usize = 50_000;
 /// Longest pause after a 429/503 without a usable `Retry-After`.
 const DEFAULT_BACKOFF: Duration = Duration::from_secs(30);
-/// Longest `Retry-After` we are willing to honour.
+/// Longer server delays defer this host to a future run.
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+const MAX_CRAWL_DELAY: Duration = Duration::from_secs(30);
 
 fn usage() {
     println!(
@@ -1172,6 +1174,7 @@ struct Fetched {
     title: String,
     body: String,
     lang: String,
+    directives: Directives,
     check: PageCheck,
     links: Vec<String>,
 }
@@ -1225,6 +1228,8 @@ enum Resource {
 
 #[derive(Debug)]
 enum FetchError {
+    Access(AccessIssue),
+    Deferred,
     RobotsBlocked,
     Backoff,
     Failed,
@@ -1357,6 +1362,8 @@ fn save_checkpoints(crawl: &Crawl, index_dir: &Path, retire: bool) -> Result<(),
     Ok(())
 }
 
+type RobotsEntry = Mutex<Option<(Instant, Arc<Robots>)>>;
+
 /// Shared crawl state. Workers pull URLs, the main thread writes documents.
 struct Crawl {
     /// Pending, delayed and in-flight URLs; checkpointed for `--resume`.
@@ -1375,9 +1382,10 @@ struct Crawl {
     budget: StorageBudget,
     /// `changefreq` hints of sitemap URLs, for the first check of a URL.
     sitemap_hints: Mutex<HashMap<String, ChangeFreq>>,
-    robots: Mutex<HashMap<String, Arc<OnceLock<Arc<Robots>>>>>,
+    robots: Mutex<HashMap<String, Arc<RobotsEntry>>>,
     /// Earliest time the next request to a host may start.
     next_slot: Mutex<HashMap<String, Instant>>,
+    deferred: Mutex<HashSet<String>>,
     wake: Condvar,
     stopped: AtomicBool,
     /// Pages claimed per host, against `max_per_host`.
@@ -1430,6 +1438,7 @@ impl Crawl {
             sitemap_hints: Mutex::new(HashMap::new()),
             robots: Mutex::new(HashMap::new()),
             next_slot: Mutex::new(HashMap::new()),
+            deferred: Mutex::default(),
             wake: Condvar::new(),
             stopped: AtomicBool::new(false),
             per_host: Mutex::new(HashMap::new()),
@@ -1695,7 +1704,7 @@ impl Crawl {
         }
     }
 
-    /// The robots.txt policy of a host, fetched once.
+    /// Serialize refreshes per origin and reuse only an unexpired policy.
     fn robots_for(
         &self,
         client: &reqwest::blocking::Client,
@@ -1710,36 +1719,53 @@ impl Crawl {
                     .or_default(),
             )
         };
-        Arc::clone(cell.get_or_init(|| {
-            let mut robots_url = url.clone();
-            robots_url.set_path("/robots.txt");
-            robots_url.set_query(None);
-            robots_url.set_fragment(None);
-            let policy = match self.request(client, robots_url, delay, Resource::Robots) {
-                Ok(response) => {
-                    let status = response.status().as_u16();
-                    if status >= 500 {
-                        self.counters.failed.fetch_add(1, Ordering::Relaxed);
-                    }
-                    match read_capped(response, ROBOTS_MAX_BYTES) {
-                        Some(body) => Robots::from_response(
+        let mut cached = cell.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((expires, policy)) = cached.as_ref()
+            && *expires > Instant::now()
+        {
+            return Arc::clone(policy);
+        }
+        let mut robots_url = url.clone();
+        robots_url.set_path("/robots.txt");
+        robots_url.set_query(None);
+        robots_url.set_fragment(None);
+        let mut expires = Instant::now();
+        let policy = match self.request(client, robots_url, delay, Resource::Robots) {
+            Ok(response)
+                if !response
+                    .headers()
+                    .contains_key(reqwest::header::CONTENT_RANGE) =>
+            {
+                let status = response.status().as_u16();
+                expires =
+                    Instant::now() + rustxng::fetch::robots_cache_ttl(status, response.headers());
+                if response.status().is_success() {
+                    read_capped(response, ROBOTS_MAX_BYTES).map_or_else(Robots::deny_all, |body| {
+                        Robots::from_response(
                             status,
                             &String::from_utf8_lossy(&body),
                             crawl::PRODUCT,
-                        ),
-                        None => {
-                            self.counters.failed.fetch_add(1, Ordering::Relaxed);
-                            Robots::deny_all()
-                        }
-                    }
+                        )
+                    })
+                } else {
+                    Robots::from_response(status, "", crawl::PRODUCT)
                 }
-                Err(_) => {
-                    self.counters.failed.fetch_add(1, Ordering::Relaxed);
-                    Robots::deny_all()
-                }
-            };
-            Arc::new(policy)
-        }))
+            }
+            _ => Robots::deny_all(),
+        };
+        let policy = Arc::new(policy);
+        if policy.is_unreachable() {
+            self.counters.failed.fetch_add(1, Ordering::Relaxed);
+            self.note_discovery_incomplete();
+            let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+            self.deferred
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(host.to_string());
+        } else if expires > Instant::now() {
+            *cached = Some((expires, Arc::clone(&policy)));
+        }
+        policy
     }
 
     fn request(
@@ -1773,6 +1799,14 @@ impl Crawl {
                 return Err(FetchError::Failed);
             }
             let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+            if self
+                .deferred
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(host)
+            {
+                return Err(FetchError::Deferred);
+            }
             let spacing = if resource == Resource::Robots {
                 delay
             } else {
@@ -1782,6 +1816,9 @@ impl Crawl {
                     return Err(FetchError::RobotsBlocked);
                 }
                 if let Some(own) = robots.crawl_delay() {
+                    if own > MAX_CRAWL_DELAY {
+                        return Err(FetchError::Deferred);
+                    }
                     own.max(delay)
                 } else {
                     delay
@@ -1806,8 +1843,24 @@ impl Crawl {
                 }
             }
             let response = request.send().map_err(|_| FetchError::Failed)?;
+            if resource == Resource::Page && AccessIssue::challenged(response.headers()) {
+                return Err(FetchError::Access(AccessIssue::Challenge));
+            }
             if matches!(response.status().as_u16(), 429 | 503) {
-                let pause = retry_after(&response);
+                if response.status().as_u16() == 429 {
+                    eprintln!("{host} {}", AccessIssue::RateLimited);
+                }
+                let pause =
+                    rustxng::robots::retry_after(response.headers()).unwrap_or(DEFAULT_BACKOFF);
+                if pause > MAX_BACKOFF {
+                    self.deferred
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(host.to_string());
+                    self.note_discovery_incomplete();
+                    self.counters.backoffs.fetch_add(1, Ordering::Relaxed);
+                    return Err(FetchError::Deferred);
+                }
                 self.back_off(host, pause);
                 if resource == Resource::Sitemap {
                     self.counters.failed.fetch_add(1, Ordering::Relaxed);
@@ -2659,28 +2712,32 @@ impl CrawlWriter {
                 let fingerprint = (page.lang.clone(), crawl::content_fingerprint(&page.body));
                 if self.fingerprints.insert(fingerprint.clone()) {
                     self.content_hashes.insert(page.url.clone(), fingerprint);
+                    let document = Page {
+                        url: &page.url,
+                        title: &page.title,
+                        body: &page.body,
+                        lang: &page.lang,
+                        snippet: "",
+                    };
                     // The reader cannot see pending deletions by URL or by canonical language.
                     let already_stored = !self.staged_urls.contains(&page.url)
                         && (page.url == page.canonical
                             || !self.staged_aliases.contains(&alias_key))
                         && crawl.matching_meta_hash(&page.url) == Some(page.check.hash)
                         && match index {
-                            Some(index) => {
-                                index.matches_crawled(&page.url, &page.lang, &page.canonical)?
-                            }
+                            Some(index) => index.matches_crawled_page(
+                                &document,
+                                &page.canonical,
+                                page.directives,
+                            )?,
                             None => false,
                         };
                     if !already_stored {
                         if let Some(index) = index.filter(|_| !crawl.dry_run) {
-                            index.add_crawled(
-                                &Page {
-                                    url: &page.url,
-                                    title: &page.title,
-                                    body: &page.body,
-                                    lang: &page.lang,
-                                    snippet: "",
-                                },
-                                &page.canonical,
+                            index.add_with_directives(
+                                &document,
+                                Some(&page.canonical),
+                                page.directives,
                             )?;
                             self.dirty = true;
                         }
@@ -3368,19 +3425,6 @@ fn queue_links(crawl: &Crawl, links: Vec<String>, depth: usize) {
     }
 }
 
-/// How long to stay away after a 429/503, from `Retry-After` when it is given
-/// in seconds.
-fn retry_after(response: &reqwest::blocking::Response) -> Duration {
-    response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_BACKOFF)
-        .min(MAX_BACKOFF)
-}
-
 /// The language of a page: its `lang` attribute, else a script heuristic.
 fn page_language(html: &Html, title: &str, body: &str) -> String {
     if let Ok(selector) = Selector::parse("html[lang]") {
@@ -3435,7 +3479,13 @@ fn fetch(
             (None, None, None)
         };
     let conditional = if_none_match.is_some() || if_modified_since.is_some();
-    let response = match crawl.request_validated(
+    let denied = |issue| {
+        eprintln!("{} {issue}", host_key(url));
+        counters.failed.fetch_add(1, Ordering::Relaxed);
+        crawl.note_discovery_incomplete();
+        Fetch::Skipped
+    };
+    let mut response = match crawl.request_validated(
         client,
         parsed,
         delay,
@@ -3444,15 +3494,59 @@ fn fetch(
         if_modified_since,
     ) {
         Ok(response) => response,
+        Err(FetchError::Deferred) => {
+            counters.failed.fetch_add(1, Ordering::Relaxed);
+            crawl.note_discovery_incomplete();
+            return Fetch::Skipped;
+        }
         Err(FetchError::RobotsBlocked) => {
             counters.robots_blocked.fetch_add(1, Ordering::Relaxed);
             crawl.note_discovery_incomplete();
             return Fetch::Skipped;
         }
+        Err(FetchError::Access(issue)) => return denied(issue),
         Err(FetchError::Backoff) => return Fetch::Backoff,
         Err(FetchError::Failed) => return Fetch::Transient,
         Err(FetchError::Interrupted) => return Fetch::Interrupted,
     };
+    let mut directives = crawl::response_directives(response.headers(), crawl::PRODUCT);
+    let mut refresh_excerpt = false;
+    if response.status().as_u16() == 304 {
+        if !conditional || validated_hash.is_none() || response.url().as_str() != url {
+            return Fetch::Transient;
+        }
+        let withdraw = || Fetch::Remove {
+            urls: vec![url.to_string()],
+            links: Vec::new(),
+        };
+        if directives.noindex {
+            counters.noindex.fetch_add(1, Ordering::Relaxed);
+            return withdraw();
+        }
+        // Tantivy indexes the body without storing it. Only a stricter excerpt
+        // needs a fresh body, and that GET must pass all the normal checks.
+        if let Some(limit) = directives.max_snippet
+            && crawl
+                .index_handle
+                .as_ref()
+                .and_then(|db| db.result_for_url(url).ok().flatten())
+                .is_none_or(|hit| hit.snippet.chars().count() > limit)
+        {
+            refresh_excerpt = true;
+            response = match crawl.request(client, response.url().clone(), delay, Resource::Page) {
+                Ok(fresh) if fresh.status().as_u16() == 200 => fresh,
+                _ => {
+                    counters.failed.fetch_add(1, Ordering::Relaxed);
+                    crawl.note_discovery_incomplete();
+                    return withdraw();
+                }
+            };
+            directives.merge(crawl::response_directives(
+                response.headers(),
+                crawl::PRODUCT,
+            ));
+        }
+    }
     let base = response.url().clone();
     let mut aliases = vec![url.to_string()];
     if base.as_str() != url {
@@ -3470,7 +3564,7 @@ fn fetch(
     let last_modified = bounded_validator(header(reqwest::header::LAST_MODIFIED));
     if response.status().as_u16() == 304 {
         return match validated_hash {
-            Some(hash) if conditional && aliases.len() == 1 => Fetch::Unchanged(PageCheck {
+            Some(hash) => Fetch::Unchanged(PageCheck {
                 hash,
                 etag,
                 last_modified,
@@ -3478,6 +3572,9 @@ fn fetch(
             }),
             _ => Fetch::Transient,
         };
+    }
+    if let Some(issue) = AccessIssue::for_status(response.status().as_u16()) {
+        return denied(issue);
     }
     if matches!(response.status().as_u16(), 404 | 410) {
         return Fetch::Remove {
@@ -3488,16 +3585,16 @@ fn fetch(
     if !response.status().is_success() {
         return Fetch::Transient;
     }
-    let mut directives = response
-        .headers()
-        .get_all("x-robots-tag")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .map(|value| crawl::header_directives(value, crawl::PRODUCT))
-        .fold(Directives::default(), |all, one| Directives {
-            noindex: all.noindex || one.noindex,
-            nofollow: all.nofollow || one.nofollow,
-        });
+    let unreadable = || {
+        if directives.noindex || refresh_excerpt {
+            Fetch::Remove {
+                urls: aliases.clone(),
+                links: Vec::new(),
+            }
+        } else {
+            Fetch::Skipped
+        }
+    };
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -3506,56 +3603,29 @@ fn fetch(
         .to_ascii_lowercase();
     let media_type = content_type.split(';').next().unwrap_or("").trim();
     if !matches!(media_type, "text/html" | "application/xhtml+xml") {
-        return if directives.noindex {
-            Fetch::Remove {
-                urls: aliases,
-                links: Vec::new(),
-            }
-        } else {
-            Fetch::Skipped
-        };
+        return unreadable();
     }
     if response
         .content_length()
         .is_some_and(|length| length > MAX_BODY_BYTES as u64)
     {
         counters.failed.fetch_add(1, Ordering::Relaxed);
-        return if directives.noindex {
-            Fetch::Remove {
-                urls: aliases,
-                links: Vec::new(),
-            }
-        } else {
-            Fetch::Skipped
-        };
+        return unreadable();
     }
     let Some(bytes) = read_capped(response, MAX_BODY_BYTES) else {
         counters.failed.fetch_add(1, Ordering::Relaxed);
-        return if directives.noindex {
-            Fetch::Remove {
-                urls: aliases,
-                links: Vec::new(),
-            }
-        } else {
-            Fetch::Skipped
-        };
+        return unreadable();
     };
     let body = String::from_utf8_lossy(&bytes).into_owned();
     let Ok(html) = rustxng::content::parse_html(&body) else {
         counters.failed.fetch_add(1, Ordering::Relaxed);
         crawl.note_discovery_incomplete();
-        return if directives.noindex {
-            Fetch::Remove {
-                urls: aliases,
-                links: Vec::new(),
-            }
-        } else {
-            Fetch::Skipped
-        };
+        return unreadable();
     };
-    let meta = crawl::meta_directives(&html, crawl::PRODUCT);
-    directives.noindex |= meta.noindex;
-    directives.nofollow |= meta.nofollow;
+    if let Some(issue) = AccessIssue::in_document(&base, &html) {
+        return denied(issue);
+    }
+    directives.merge(crawl::meta_directives(&html, crawl::PRODUCT));
 
     let follow = depth < max_depth && !directives.nofollow;
     // Links that may not be followed still matter to a deletion pass: pages
@@ -3594,7 +3664,14 @@ fn fetch(
     let title = page_title(&html);
     let text = rustxng::content::main_text_limited(&html, 20_000);
     if title.is_empty() && text.is_empty() {
-        return Fetch::Links(found);
+        return if refresh_excerpt {
+            Fetch::Remove {
+                urls: aliases,
+                links: found,
+            }
+        } else {
+            Fetch::Links(found)
+        };
     }
     let source = crawl::normalize_url(base.as_str()).unwrap_or_else(|| base.to_string());
     let canonical = crawl::canonical_url(&html, &base).unwrap_or_else(|| source.clone());
@@ -3608,6 +3685,7 @@ fn fetch(
         title,
         body: text,
         lang,
+        directives,
         check: PageCheck {
             hash,
             etag: etag.filter(|_| same_document),
@@ -3744,6 +3822,114 @@ mod tests {
             "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn excessive_retry_after_and_crawl_delay_defer_cli_requests() {
+        for wait in [0, 9999] {
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" => reply(200, "", &format!("User-agent: *\nCrawl-delay: {wait}\n")),
+                _ => reply(503, "Retry-After: 9999\r\n", ""),
+            });
+            let state = Crawl::new();
+            let outcome = fetch(
+                &server.client(),
+                server.url("/page").as_str(),
+                0,
+                1,
+                &state,
+                Duration::ZERO,
+            );
+            assert!(
+                matches!(outcome, Fetch::Skipped),
+                "must not enter the retry queue"
+            );
+            assert_eq!(server.paths().len(), if wait == 0 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn cli_rechecks_uncacheable_rules_and_refuses_partial_policies() {
+        for cache in ["no-store", "max-age=0", "private", "no-cache"] {
+            let observed = AtomicUsize::new(0);
+            let server = TestServer::new(move |_, path, _| {
+                if path != "/robots.txt" {
+                    return reply(200, "", "body");
+                }
+                let rules = if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                    "User-agent: *\nAllow: /"
+                } else {
+                    "User-agent: *\nDisallow: /"
+                };
+                reply(200, &format!("Cache-Control: {cache}\r\n"), rules)
+            });
+            let crawl = Crawl::new();
+            let request = || {
+                crawl.request(
+                    &server.client(),
+                    server.url("/page"),
+                    Duration::ZERO,
+                    Resource::Page,
+                )
+            };
+            assert!(request().is_ok());
+            assert!(
+                matches!(request(), Err(FetchError::RobotsBlocked)),
+                "{cache}"
+            );
+            assert_eq!(server.paths(), ["/robots.txt", "/page", "/robots.txt"]);
+        }
+        let server =
+            TestServer::new(|_, _, _| reply(200, "Content-Range: bytes 0-4/100\r\n", "rules"));
+        assert!(
+            Crawl::new()
+                .request(
+                    &server.client(),
+                    server.url("/page"),
+                    Duration::ZERO,
+                    Resource::Page
+                )
+                .is_err()
+        );
+        assert_eq!(server.paths(), ["/robots.txt"]);
+    }
+
+    #[test]
+    fn cli_requests_only_permitted_pages_and_redirect_targets() {
+        for (status, rules, allowed) in [
+            (200, "User-agent: *\nDisallow: /page\nAllow: /page$", true),
+            (200, "User-agent: *\nDisallow: /page", false),
+            (404, "", true),
+            (0, "", false),
+            (429, "", false),
+            (500, "", false),
+            (503, "", false),
+        ] {
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" if status == 0 => String::new(),
+                "/robots.txt" => reply(status, "", rules),
+                "/start" => reply(302, "Location: /page\r\n", ""),
+                _ => reply(200, "", "body"),
+            });
+            let state = Crawl::new();
+            let result = state.request(
+                &server.client(),
+                server.url("/start"),
+                Duration::ZERO,
+                Resource::Page,
+            );
+            let paths = server.paths();
+            assert_eq!(result.is_ok(), allowed, "status {status}: {paths:?}");
+            assert_eq!(
+                paths.iter().filter(|p| *p == "/page").count(),
+                usize::from(allowed)
+            );
+            assert_eq!(
+                state.counters.failed.load(Ordering::SeqCst) > 0,
+                matches!(status, 0 | 429 | 500 | 503)
+            );
+            eprintln!("CLI robots {status} allowed={allowed} requests={paths:?}");
+        }
     }
 
     #[test]
@@ -4022,6 +4208,36 @@ mod tests {
             std::thread::spawn(move || waiting.wait_for_host("example.test", Duration::ZERO));
         state.stop();
         assert!(!worker.join().unwrap());
+    }
+
+    #[test]
+    fn recrawl_obeys_snippet_changes_even_when_the_text_is_unchanged() {
+        let stage = Arc::new(AtomicUsize::new(0));
+        let current = stage.clone();
+        let server = TestServer::new(move |_, path, _| {
+            if path == "/robots.txt" {
+                return reply(404, "", "");
+            }
+            let tag = ["all", "nosnippet", "all", "noindex"][current.load(Ordering::SeqCst)];
+            reply(
+                200,
+                &format!("Content-Type: text/html\r\nX-Robots-Tag: {tag}\r\n"),
+                "<title>Guide</title><p>documentkeyword is searchable.</p>",
+            )
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let options = crawl_options(&directory, server.url("/").as_str());
+        for version in 0..4 {
+            stage.store(version, Ordering::SeqCst);
+            crawl_with_client(&options, server.client()).unwrap();
+            let index = LocalIndex::open(&options.index).unwrap();
+            let hits = index.search("documentkeyword", 5).unwrap();
+            match version {
+                1 => assert_eq!(hits[0].snippet, ""),
+                3 => assert!(hits.is_empty()),
+                _ => assert!(hits[0].snippet.contains("documentkeyword")),
+            }
+        }
     }
 
     #[test]
@@ -4367,6 +4583,54 @@ mod tests {
         );
         assert!(index.has_url(server.url("/").as_str()));
         assert!(index.has_url(server.url("/kept").as_str()));
+    }
+
+    #[test]
+    fn an_access_screen_does_not_replace_or_prune_existing_pages() {
+        for (status, headers, body) in [
+            (200, "", "<main>Verify you are human to continue.</main>"),
+            (200, "cf-mitigated: challenge\r\n", "<main>Blocked</main>"),
+            (
+                200,
+                "X-Robots-Tag: noindex\r\n",
+                "<form><input type=password></form>",
+            ),
+            (403, "", "Forbidden"),
+            (503, "cf-mitigated: challenge\r\nRetry-After: 0\r\n", "Wait"),
+        ] {
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" => reply(200, "", ""),
+                "/" => reply(
+                    status,
+                    &format!("Content-Type: text/html\r\n{headers}"),
+                    body,
+                ),
+                _ => panic!("unexpected request: {path}"),
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let mut options = crawl_options(&directory, server.url("/").as_str());
+            options.prune_missing = true;
+            let index = LocalIndex::open_for_write(&options.index).unwrap();
+            for path in ["/", "/unseen"] {
+                index
+                    .add(&Page {
+                        url: server.url(path).as_str(),
+                        title: "Previous article",
+                        body: "savedcontent",
+                        lang: "en",
+                        snippet: "",
+                    })
+                    .unwrap();
+            }
+            index.commit().unwrap();
+            drop(index);
+
+            let summary = crawl_with_client(&options, server.client()).unwrap();
+            assert_eq!((summary.failed, summary.indexed), (1, 0), "{status} {body}");
+            assert_eq!(server.paths(), ["/robots.txt", "/"]);
+            let db = LocalIndex::open(&options.index).unwrap();
+            assert_eq!(db.search("savedcontent", 5).unwrap().len(), 2);
+        }
     }
 
     #[test]
@@ -5269,6 +5533,38 @@ mod tests {
             ["/", "/a", "/b", "/c"].map(|path| server.url(path).to_string()),
         );
         assert!(!checkpoint_path.exists());
+    }
+
+    #[test]
+    fn cli_recrawl_obeys_new_restrictions_on_a_304() {
+        let version = Arc::new(AtomicUsize::new(0));
+        let current = version.clone();
+        let server = TestServer::with_headers(move |_, path, _, headers| {
+            if path == "/robots.txt" {
+                return reply(404, "", "");
+            }
+            if headers.contains_key("if-none-match") {
+                let tag =
+                    ["all", "nosnippet", "nosnippet", "noindex"][current.load(Ordering::SeqCst)];
+                return reply(304, &format!("X-Robots-Tag: {tag}\r\nETag: \"v1\"\r\n"), "");
+            }
+            html_with_etag("<title>Article</title><p>documentkeyword</p>")
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let mut options = crawl_options(&directory, server.url("/page").as_str());
+        options.max_depth = 0;
+        for stage in 0..4 {
+            version.store(stage, Ordering::SeqCst);
+            crawl_with_client(&options, server.client()).unwrap();
+            let index = LocalIndex::open(&options.index).unwrap();
+            let hits = index.search("documentkeyword", 1).unwrap();
+            match stage {
+                0 => assert!(hits[0].snippet.contains("documentkeyword")),
+                1 | 2 => assert_eq!(hits[0].snippet, ""),
+                _ => assert!(hits.is_empty()),
+            }
+        }
+        assert_eq!(server.paths().iter().filter(|p| *p == "/page").count(), 5);
     }
 
     #[test]
@@ -6470,8 +6766,10 @@ interval = "24h"
             } else {
                 let crawl = Crawl::new();
                 let robots = format!("Sitemap: {}/sitemap.xml\n", server.base);
-                let cell = OnceLock::new();
-                let _ = cell.set(Arc::new(Robots::parse(&robots, crawl::PRODUCT)));
+                let cell = Mutex::new(Some((
+                    Instant::now() + Duration::from_secs(60),
+                    Arc::new(Robots::parse(&robots, crawl::PRODUCT)),
+                )));
                 let seed = server.url("/");
                 let origin = seed.origin().ascii_serialization();
                 crawl.robots.lock().unwrap().insert(origin, Arc::new(cell));

@@ -14,6 +14,7 @@ test('capture sessions', async t => {
   t.after(() => fs.rmSync(directory, { recursive: true }));
   process.env.XYZ_RENDER_DIR = directory;
   const guarded = [];
+  const paced = [];
   let responseHeaders;
   const article = 'An article rendered by JavaScript. '.repeat(12);
   const fixture = `<main></main><aside hidden>${article}</aside>
@@ -36,7 +37,7 @@ test('capture sessions', async t => {
     pageSemaphore: { getAvailablePermits: () => 1, acquire() {}, release() {} },
     InsecureConnectionError: class extends Error {},
     assertSafeTargetUrl(url) {
-      if (!['fixture.invalid', 'ads.fixture.invalid'].includes(new URL(url).hostname)) {
+      if (!['fixture.invalid', 'ads.fixture.invalid', 'paced.fixture.invalid'].includes(new URL(url).hostname)) {
         throw new InsecureConnectionError();
       }
     },
@@ -50,7 +51,27 @@ test('capture sessions', async t => {
       await context.route('**/*', (route, request) => {
         guarded.push(request.url());
         if (request.url().startsWith('https://ads.fixture.invalid/')) return route.abort();
+        if (request.url().startsWith('https://paced.fixture.invalid/')) paced.push(performance.now());
+        if (request.url().endsWith('/paced')) {
+          return route.fulfill({ status: 200, contentType: 'text/html', body: '<main>OK</main><script src="/app.js"></script>' });
+        }
+        if (request.url().endsWith('/later')) {
+          return route.fulfill({ status: 503, headers: { 'retry-after': '3600' } });
+        }
+        if (request.url().endsWith('/restricted')) {
+          return route.fulfill({ status: 200, contentType: 'text/html', body: fixture,
+                                 headers: { 'X-Robots-Tag': 'nosnippet' } });
+        }
         if (request.url().endsWith('/redirect')) return route.fulfill({ status: 302, headers: { location: '/ready' } });
+        if (request.url().endsWith('/challenge')) {
+          return route.fulfill({ status: 200, headers: { 'cf-mitigated': 'challenge' }, contentType: 'text/html', body: fixture });
+        }
+        if (request.url().endsWith('/next')) {
+          return route.fulfill({ status: 200, contentType: 'text/html',
+                                 body: "<script>setTimeout(() => location.replace('/challenge'), 15)</script>" });
+        }
+        if (request.url().endsWith('/forbidden')) return route.fulfill({ status: 403, contentType: 'text/html', body: fixture });
+        if (request.url().endsWith('/limited')) return route.fulfill({ status: 429, contentType: 'text/html', body: fixture });
         if (request.url().endsWith('/error')) return route.fulfill({ status: 503, contentType: 'text/html', body: fixture });
         if (request.url().endsWith('/no-content')) return route.fulfill({ status: 204 });
         if (request.url().endsWith('/pending')) return;
@@ -68,6 +89,9 @@ test('capture sessions', async t => {
   async function scrape(path, options, expected = 200, operation = 'scrape') {
     const body = { url: 'https://fixture.invalid/' + path, owner: 'renderer', renderOnly: true,
                    actions: [{ type: 'wait', milliseconds: 500 }], ...options };
+    if (!Object.hasOwn(body, 'robotsPolicy')) {
+      body.robotsPolicy = { origin: new URL(body.url).origin, delayMs: 0, rules: [] };
+    }
     let reply, status = 200;
     await handler({ params: { operation }, body }, {
       status(code) { status = code; return this; },
@@ -87,6 +111,67 @@ test('capture sessions', async t => {
     const moved = await scrape('navigate', { renderOnly: false });
     assert.equal(moved.url, 'https://fixture.invalid/other');
     assert.equal(moved.http, undefined);
+  });
+
+  await t.test('blocked navigations report the document status without returning a snapshot', async () => {
+    for (const [path, statusCode, challenged] of [
+      ['challenge', 200, true], ['forbidden', 403, false], ['limited', 429, false], ['next', 200, true],
+    ]) {
+      guarded.length = 0;
+      const reply = await scrape(path, { renderOnly: path !== 'next' }, 502);
+      assert.deepEqual(reply, { error: 'Document unavailable', statusCode, challenged });
+      assert.equal(guarded.length, path === 'next' ? 2 : 1);
+      assert.equal(browser.contexts().length, 0);
+    }
+  });
+
+  await t.test('the navigation robots headers survive a rendering or an action', async () => {
+    for (const renderOnly of [true, false]) {
+      const page = await scrape('restricted', { renderOnly, actions: [] });
+      assert.deepEqual(page.xRobotsTag, ['nosnippet']);
+    }
+  });
+
+  await t.test('disallowed documents and resources stop before reaching the network guard', async () => {
+    const robotsPolicy = { origin: 'https://fixture.invalid', delayMs: 0, rules: [
+      { allow: false, pattern: '/other' },
+      { allow: false, pattern: '/blocked/*' },
+      { allow: true, pattern: '/blocked/article$' },
+      { allow: false, pattern: '/app.js' },
+    ] };
+    const args = { robotsPolicy, renderOnly: false, actions: [] };
+    for (const path of ['blocked/item', '%62locked/item', 'blocked/article?other=1']) {
+      guarded.length = 0;
+      await scrape(path, args, 502);
+      assert.deepEqual(guarded, []);
+    }
+    guarded.length = 0;
+    await scrape('blocked/article', args);
+    assert.deepEqual(guarded, ['https://fixture.invalid/blocked/article']);
+    guarded.length = 0;
+    await scrape('navigate', { ...args, actions: [{ type: 'wait', milliseconds: 150 }] }, 502);
+    assert.deepEqual(guarded, ['https://fixture.invalid/navigate']);
+    guarded.length = 0;
+    const name = 'abcdef0123456789'.repeat(2);
+    const doc = { url: 'https://fixture.invalid/ready', html: '<script src="/app.js"></script><p>Article</p>', headers: {} };
+    fs.writeFileSync(path.join(directory, name), JSON.stringify(doc));
+    const rendered = await scrape('ready', { robotsPolicy, autoSnapshot: true, initialDocument: name });
+    assert.match(rendered.html, /Article/);
+    assert.deepEqual(guarded, []);
+    await scrape('ready', { robotsPolicy: null }, 502);
+    assert.deepEqual(guarded, []);
+  });
+
+  await t.test('resource starts observe the host delay and a long Retry-After defers later requests', async () => {
+    const origin = 'https://paced.fixture.invalid';
+    const robotsPolicy = { origin, rules: [], delayMs: 120 };
+    const request = (path, status) => scrape(path, { robotsPolicy, url: origin + '/' + path, actions: [] }, status);
+    await request('paced', 200);
+    assert.equal(paced.length, 2);
+    assert.ok(paced[1] - paced[0] >= 100, JSON.stringify(paced));
+    await request('later', 502);
+    await request('ready', 502);
+    assert.equal(paced.length, 3);
   });
 
   const token = '0123456789abcdef'.repeat(2);
@@ -141,7 +226,7 @@ test('capture sessions', async t => {
       fs.writeFileSync(file, JSON.stringify({ ...document, url, html }));
       const result = await scrape(target, options, 502);
       assert.deepEqual(result, { error: 'Browser operation failed' });
-      assert.deepEqual(guarded, ['https://fixture.invalid/' + guardedTarget]);
+      assert.deepEqual(guarded, action === 'location.reload()' ? ['https://fixture.invalid/' + guardedTarget] : []);
     }
   });
 
