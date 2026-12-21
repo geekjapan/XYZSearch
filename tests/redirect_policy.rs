@@ -425,3 +425,117 @@ async fn revalidation_applies_new_robots_headers_to_the_cached_body() {
         assert_eq!(result["robots"], label, "{result}");
     }
 }
+
+#[tokio::test]
+async fn excessive_retry_after_defers_the_host_without_a_shortened_retry() {
+    for status in [
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let records = hits.clone();
+        let site = Router::new()
+            .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /" }))
+            .fallback(get(move || {
+                records.fetch_add(1, Ordering::SeqCst);
+                async move { (status, [(header::RETRY_AFTER, "3600")], "wait") }
+            }));
+        let address = serve(site).await;
+        let app = app(&[("example.com".into(), address)]);
+        for path in ["first", "next"] {
+            let url = format!("http://example.com:{}/{path}", address.port());
+            let (code, result) = get_response(app.clone(), "/scrape", &url).await;
+            assert_eq!(code, StatusCode::BAD_GATEWAY, "{result}");
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "{status} {path}: {result}");
+            assert!(result["error"].as_str().unwrap().contains("retry after"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn crawl_delay_applies_to_redirects_and_to_the_single_allowed_retry() {
+    use std::time::{Duration, Instant};
+    let hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let records = hits.clone();
+    let site = Router::new()
+        .route(
+            "/robots.txt",
+            get(|| async { "User-agent: *\nCrawl-delay: 0.15" }),
+        )
+        .fallback(get(move |uri: axum::http::Uri| {
+            let mut log = records.lock().unwrap();
+            log.push((uri.path().to_owned(), Instant::now()));
+            async move {
+                if uri.path() == "/start" {
+                    (StatusCode::FOUND, [(header::LOCATION, "/limited")], "")
+                } else {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "0")],
+                        "slow",
+                    )
+                }
+            }
+        }));
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let page = format!("http://example.com:{}/start", address.port());
+    let (status, _) = get_response(app, "/scrape", &page).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let log = hits.lock().unwrap();
+    let paths: Vec<_> = log.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["/start", "/limited", "/limited"]);
+    let gaps: Vec<_> = log.windows(2).map(|pair| pair[1].1 - pair[0].1).collect();
+    eprintln!("example.com: {paths:?} gaps {gaps:?}");
+    assert!(gaps.iter().all(|gap| *gap >= Duration::from_millis(140)));
+}
+
+#[tokio::test]
+async fn a_changed_robots_file_blocks_cached_pages_and_redirects() {
+    for path in ["/article", "/start"] {
+        let deny = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let switched = deny.clone();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let calls = hits.clone();
+        let site = Router::new()
+            .route(
+                "/robots.txt",
+                get(move || {
+                    let body = if switched.load(Ordering::SeqCst) {
+                        "User-agent: *\nDisallow: /article"
+                    } else {
+                        "User-agent: *\nAllow: /"
+                    };
+                    async move { ([(header::CACHE_CONTROL, "no-store")], body) }
+                }),
+            )
+            .route(
+                "/start",
+                get(|| async { axum::response::Redirect::temporary("/article") }),
+            )
+            .route(
+                "/article",
+                get(move || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    async { "article content" }
+                }),
+            );
+        let address = serve(site).await;
+        let url = format!("http://example.com:{}{path}", address.port());
+        let reader =
+            PageReader::new(&Default::default(), &[("example.com".into(), address)]).unwrap();
+        assert_eq!(
+            &*reader.read(&url, 100).await.unwrap().text,
+            "article content"
+        );
+        deny.store(true, Ordering::SeqCst);
+        assert!(
+            reader
+                .read(&url, 100)
+                .await
+                .unwrap_err()
+                .contains("robots.txt")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+}

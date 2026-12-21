@@ -3740,6 +3740,30 @@ mod tests {
     }
 
     #[test]
+    fn excessive_retry_after_and_crawl_delay_defer_cli_requests() {
+        for wait in [0, 9999] {
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" => reply(200, "", &format!("User-agent: *\nCrawl-delay: {wait}\n")),
+                _ => reply(503, "Retry-After: 9999\r\n", ""),
+            });
+            let state = Crawl::new();
+            let outcome = fetch(
+                &server.client(),
+                server.url("/page").as_str(),
+                0,
+                1,
+                &state,
+                Duration::ZERO,
+            );
+            assert!(
+                matches!(outcome, Fetch::Skipped),
+                "must not enter the retry queue"
+            );
+            assert_eq!(server.paths().len(), if wait == 0 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
     fn redirects_check_robots_before_reading_the_target() {
         let server = TestServer::new(|_, path, _| match path {
             "/robots.txt" => reply(200, "", "User-agent: *\nDisallow: /private/*$\n"),

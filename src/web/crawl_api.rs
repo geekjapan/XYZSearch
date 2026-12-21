@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn a_throttled_answer_names_a_bounded_pause() {
+    fn a_throttled_answer_preserves_the_requested_pause() {
         // No hint in the message — a polite one-second default.
         assert_eq!(
             throttle_delay("the page answered 429"),
@@ -1105,12 +1105,12 @@ mod tests {
             ),
             Some(Duration::from_secs(4))
         );
-        // 503 signals the same "slow down"; a huge hint is capped.
+        // A long pause must defer the next request.
         assert_eq!(
             throttle_delay(
                 "the page answered 503 Service Unavailable; the site asks to retry after 99"
             ),
-            Some(Duration::from_secs(6))
+            Some(Duration::from_secs(99))
         );
         // Junk hints and other statuses are not throttling signals.
         assert_eq!(

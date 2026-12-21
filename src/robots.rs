@@ -364,11 +364,11 @@ mod tests {
     }
 
     #[test]
-    fn crawl_delay_is_read_and_capped() {
+    fn crawl_delay_preserves_the_requested_wait() {
         let robots = Robots::parse("User-agent: *\nCrawl-delay: 2.5\n", PRODUCT);
         assert_eq!(robots.crawl_delay(), Some(Duration::from_millis(2500)));
         let slow = Robots::parse("User-agent: *\nCrawl-delay: 9999\n", PRODUCT);
-        assert_eq!(slow.crawl_delay(), Some(Duration::from_secs(30)));
+        assert_eq!(slow.crawl_delay(), Some(Duration::from_secs(9999)));
         assert_eq!(Robots::allow_all().crawl_delay(), None);
     }
 
