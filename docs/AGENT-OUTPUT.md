@@ -72,6 +72,14 @@ Only URLs actually delivered by `search` become readable in the same MCP session
 Page retrieval uses public-address DNS and redirect validation, robots policy, bounded bodies and concurrency.
 Explicit page-language preferences are documented with the fetch settings.
 
+## Recheckable excerpts
+
+[`search_and_read` with `format: "evidence"` and `get_evidence`](evidence.md)
+apply the character, byte and explicit token limits above to complete Markdown
+blocks. Use `next_offset` to request the next source. A returned
+`evidence_id` can be checked on the same connection for up to 15 minutes,
+subject to the current permissions, source revision and excerpt restrictions.
+
 ## Content trust contract
 
 `search`, `read_page`, `scrape_page`, and `research` all carry the untrusted-content notice

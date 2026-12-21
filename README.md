@@ -92,6 +92,7 @@ stdio 対応クライアントの設定例です。作業ディレクトリで�
 
 - `get_capabilities` で利用可能なツールを確認します。既定は essential です。full、search、crawler、research、custom を選べます。custom では XYZ_CUSTOM_TOOLS にカンマ区切りで指定します。
 - `search` から `read_page`、`scrape_page` と進むか、`search_and_read` で上位の本文を一度に取得します。検索結果以外のURLからの取得とジョブ実行には XYZ_ALLOW_FETCH=1 が必要です。
+- [引用と再確認](docs/evidence.md)には `search_and_read` の `format: "evidence"` を使い、同じ接続の `get_evidence` に引用 ID を渡します。
 - `search_and_extract` は JSON-LD、表、定義リストのフィールドを object スキーマの properties で絞ります。任意のJSON Schemaを検証する機能は未実装です。
 - `research` は `query` を受け取り、`depth=2` で追加検索と根拠の抽出を行います。`depth=3` で関連ページも巡回する場合は直接取得権限が必要です。ローカル限定の構成では関連ページの取得を省略します。
 - `deep_research` はLLM未設定時に根拠資料を返します。LLMを設定した場合、検索語や取得した本文が設定先に送られることがあります。レポートの引用番号を検証し、取得済みの URL から出典一覧を生成します。番号の欠落・範囲外などでレポートを採用できないときは根拠資料を返します。引用先が主張を裏付けるかどうかは確認してください。
