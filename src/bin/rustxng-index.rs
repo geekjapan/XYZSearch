@@ -3781,6 +3781,90 @@ mod tests {
     }
 
     #[test]
+    fn cli_rechecks_uncacheable_rules_and_refuses_partial_policies() {
+        for cache in ["no-store", "max-age=0", "private", "no-cache"] {
+            let observed = AtomicUsize::new(0);
+            let server = TestServer::new(move |_, path, _| {
+                if path != "/robots.txt" {
+                    return reply(200, "", "body");
+                }
+                let rules = if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                    "User-agent: *\nAllow: /"
+                } else {
+                    "User-agent: *\nDisallow: /"
+                };
+                reply(200, &format!("Cache-Control: {cache}\r\n"), rules)
+            });
+            let crawl = Crawl::new();
+            let request = || {
+                crawl.request(
+                    &server.client(),
+                    server.url("/page"),
+                    Duration::ZERO,
+                    Resource::Page,
+                )
+            };
+            assert!(request().is_ok());
+            assert!(
+                matches!(request(), Err(FetchError::RobotsBlocked)),
+                "{cache}"
+            );
+            assert_eq!(server.paths(), ["/robots.txt", "/page", "/robots.txt"]);
+        }
+        let server =
+            TestServer::new(|_, _, _| reply(200, "Content-Range: bytes 0-4/100\r\n", "rules"));
+        assert!(
+            Crawl::new()
+                .request(
+                    &server.client(),
+                    server.url("/page"),
+                    Duration::ZERO,
+                    Resource::Page
+                )
+                .is_err()
+        );
+        assert_eq!(server.paths(), ["/robots.txt"]);
+    }
+
+    #[test]
+    fn cli_requests_only_permitted_pages_and_redirect_targets() {
+        for (status, rules, allowed) in [
+            (200, "User-agent: *\nDisallow: /page\nAllow: /page$", true),
+            (200, "User-agent: *\nDisallow: /page", false),
+            (404, "", true),
+            (0, "", false),
+            (429, "", false),
+            (500, "", false),
+            (503, "", false),
+        ] {
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" if status == 0 => String::new(),
+                "/robots.txt" => reply(status, "", rules),
+                "/start" => reply(302, "Location: /page\r\n", ""),
+                _ => reply(200, "", "body"),
+            });
+            let state = Crawl::new();
+            let result = state.request(
+                &server.client(),
+                server.url("/start"),
+                Duration::ZERO,
+                Resource::Page,
+            );
+            let paths = server.paths();
+            assert_eq!(result.is_ok(), allowed, "status {status}: {paths:?}");
+            assert_eq!(
+                paths.iter().filter(|p| *p == "/page").count(),
+                usize::from(allowed)
+            );
+            assert_eq!(
+                state.counters.failed.load(Ordering::SeqCst) > 0,
+                matches!(status, 0 | 429 | 500 | 503)
+            );
+            eprintln!("CLI robots {status} allowed={allowed} requests={paths:?}");
+        }
+    }
+
+    #[test]
     fn redirects_check_robots_before_reading_the_target() {
         let server = TestServer::new(|_, path, _| match path {
             "/robots.txt" => reply(200, "", "User-agent: *\nDisallow: /private/*$\n"),
@@ -5333,6 +5417,38 @@ mod tests {
             ["/", "/a", "/b", "/c"].map(|path| server.url(path).to_string()),
         );
         assert!(!checkpoint_path.exists());
+    }
+
+    #[test]
+    fn cli_recrawl_obeys_new_restrictions_on_a_304() {
+        let version = Arc::new(AtomicUsize::new(0));
+        let current = version.clone();
+        let server = TestServer::with_headers(move |_, path, _, headers| {
+            if path == "/robots.txt" {
+                return reply(404, "", "");
+            }
+            if headers.contains_key("if-none-match") {
+                let tag =
+                    ["all", "nosnippet", "nosnippet", "noindex"][current.load(Ordering::SeqCst)];
+                return reply(304, &format!("X-Robots-Tag: {tag}\r\nETag: \"v1\"\r\n"), "");
+            }
+            html_with_etag("<title>Article</title><p>documentkeyword</p>")
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let mut options = crawl_options(&directory, server.url("/page").as_str());
+        options.max_depth = 0;
+        for stage in 0..4 {
+            version.store(stage, Ordering::SeqCst);
+            crawl_with_client(&options, server.client()).unwrap();
+            let index = LocalIndex::open(&options.index).unwrap();
+            let hits = index.search("documentkeyword", 1).unwrap();
+            match stage {
+                0 => assert!(hits[0].snippet.contains("documentkeyword")),
+                1 | 2 => assert_eq!(hits[0].snippet, ""),
+                _ => assert!(hits.is_empty()),
+            }
+        }
+        assert_eq!(server.paths().iter().filter(|p| *p == "/page").count(), 5);
     }
 
     #[test]
