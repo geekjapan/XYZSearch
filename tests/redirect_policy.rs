@@ -301,10 +301,11 @@ async fn robots_job_worker() {
         .to_string(),
     )
     .unwrap();
+    let running = indexed_app(&overrides, index);
     for stage in 0..5 {
         version.store(stage, Ordering::SeqCst);
         let status = run_job(
-            &indexed_app(&overrides, index),
+            &running,
             "crawl_site",
             json!({"url":page, "max_depth":1, "index":true}),
         )
@@ -319,6 +320,13 @@ async fn robots_job_worker() {
         )
         .await;
         let web = &result["data"]["web"];
+        let live = post(
+            &running,
+            "/v2/search",
+            json!({"query":"documentkeyword", "mode":"local"}),
+        )
+        .await;
+        assert_eq!(live["data"]["web"], *web, "live search at stage {stage}");
         if matches!(stage, 2 | 4) {
             assert_eq!(*web, json!([]));
         } else {

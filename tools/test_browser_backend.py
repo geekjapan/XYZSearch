@@ -1,4 +1,5 @@
 """Live HTTP checks for the isolated capture container using Playwright's TodoMVC demo."""
+import http.client
 import json
 import sys
 import time
@@ -10,7 +11,30 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:3100"
 DEMO = "https://demo.playwright.dev/todomvc/"
 
 
+def demo_policy():
+    """The direct worker smoke test only supports an unrestricted demo host."""
+    connection = http.client.HTTPSConnection("demo.playwright.dev", timeout=10)
+    try:
+        connection.request("GET", "/robots.txt", headers={"User-Agent": "rustxng"})
+        response = connection.getresponse()
+        if response.getheader("Content-Range") or response.status not in (200, 204, 404, 410):
+            raise RuntimeError("Could not verify the demo site's robots.txt")
+        if response.status == 200:
+            content = response.read(500 * 1024 + 1)
+            if len(content) > 500 * 1024:
+                raise RuntimeError("The demo site's robots.txt is too large")
+            for line in content.decode("utf-8-sig").splitlines():
+                name, _, value = line.partition("#")[0].partition(":")
+                if name.strip().lower() in ("disallow", "crawl-delay") and value.strip():
+                    raise RuntimeError("The demo host now requires the full Rust policy checker")
+    finally:
+        connection.close()
+    return {"origin": "https://demo.playwright.dev", "rules": [], "delayMs": 0}
+
+
 def call(operation, status=200, owner="alice", **params):
+    if params.get("url") == DEMO and status == 200:
+        params["robotsPolicy"] = demo_policy()
     request = urllib.request.Request(
         BASE + "/session/" + operation,
         data=json.dumps(dict(params, owner=owner)).encode(),

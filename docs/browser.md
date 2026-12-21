@@ -10,6 +10,15 @@ export XYZ_ALLOW_FETCH=1
 xyzsearch mcp --profile clean --tools full
 ```
 
+## 取得先の制限
+
+Rust 本体と capture は同じ版に更新する。セッション作成、操作付き取得、撮影、組み込み描画の開始時に Rust 側で [robots.txt の規則](crawl-policy.md)を確認し、対象のオリジンと選択済みの規則を内部の `robotsPolicy` で渡す。ワーカーは規則がない要求を受け付けない。MCP と公開 REST API の利用者がこの項目を指定する必要はない。
+
+- Chromium はセッション開始時の規則を各要求に適用する。別オリジンの文書やスクリプトは規則を確認できないため読み込まない。外部 CDN を使うページでは表示内容が不足する場合がある。
+- 自動描画と撮影では確認済みの URL に限定する。パスフィルター付き巡回で capture を使う場合は、Rust の正規表現をワーカーが評価できないため追加リソースを要求しない。単体版の Firefox レンダラーは各リソースを Rust に問い合わせ、描画中のメイン文書の差し替えを拒否する。
+- 自動操作ではページ全体の `nofollow` とリンク単位の `rel` を確認する。利用者が明示的に指定する操作は、許可されたサイトでのみ実行する。
+- この制御は同梱ワーカー向け。外部の Firecrawl や独自レンダラーが内部で行う通信は、そのサービス側でも制限する。
+
 ## セッションを継続する
 
 1. browser_create に `{"url":"https://demo.playwright.dev/todomvc/"}` を渡す。応答の session_id は秘密として扱う。controls に操作候補の CSS セレクタとラベル、markdown に取得した本文が入る。
