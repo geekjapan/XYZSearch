@@ -801,3 +801,89 @@ async fn robots_matrix_worker() {
         }
     }
 }
+
+#[tokio::test]
+async fn bundled_bridge_rechecks_a_changed_policy_before_capture() {
+    let policies = Arc::new(AtomicUsize::new(0));
+    let checks = policies.clone();
+    let captures = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = captures.clone();
+    let site = Router::new()
+        .route(
+            "/robots.txt",
+            get(move || {
+                let rules = if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                    "User-agent: *\nAllow: /"
+                } else {
+                    "User-agent: *\nDisallow: /changed"
+                };
+                async move { ([("cache-control", "no-store")], rules) }
+            }),
+        )
+        .route(
+            "/session/scrape",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let url = body["url"].clone();
+                recorded.lock().unwrap().push(body);
+                async move {
+                    axum::Json(json!({
+                        "url":url, "html":"<main>Captured</main>", "statusCode":200,
+                        "xRobotsTag":["other: none", "nosnippet"]
+                    }))
+                }
+            }),
+        )
+        .fallback(get(|| async {
+            axum::response::Html("<script></script><main>Loading</main>")
+        }));
+    let address = serve(site).await;
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .env("XYZ_RENDER", "auto")
+        .env("XYZ_RENDER_PREFIXES", "")
+        .env("XYZ_RENDER_URL", format!("http://{address}"))
+        .env("XYZ_TEST_BRIDGE", address.to_string())
+        .args(["--ignored", "--exact", "robots_bridge_worker"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(policies.load(Ordering::SeqCst), 4);
+    let seen = captures.lock().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(
+        seen[0]["url"],
+        format!("http://example.com:{}/safe", address.port())
+    );
+    assert_eq!(
+        seen[0]["robotsPolicy"]["rules"],
+        json!([{"allow":false, "pattern":"/changed"}])
+    );
+}
+
+#[tokio::test]
+#[ignore = "runs with a private capture URL in the parent test"]
+async fn robots_bridge_worker() {
+    let address: std::net::SocketAddr = std::env::var("XYZ_TEST_BRIDGE").unwrap().parse().unwrap();
+    assert!(address.ip().is_loopback());
+    let app = configured_app(
+        &[("example.com".into(), address)],
+        "",
+        vec![
+            "python3".into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/render.py").into(),
+        ],
+    );
+    let base = format!("http://example.com:{}", address.port());
+    let (status, error) = get_response(app.clone(), "/scrape", &format!("{base}/changed")).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{error}");
+    assert!(error["error"].as_str().unwrap().contains("robots.txt"));
+    let (status, page) = get_response(app, "/scrape", &format!("{base}/safe")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["markdown"], "Captured");
+    assert_eq!(page["robots"], "nosnippet");
+}
