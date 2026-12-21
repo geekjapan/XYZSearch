@@ -2,8 +2,8 @@
 package main
 
 import (
-	"log"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -133,56 +133,48 @@ func TestUnsupportedNativeOperationLog(t *testing.T) {
 }
 
 func TestLegacyOnlyOperationLog(t *testing.T) {
-	for _, tc := range []struct{ method, path, op string }{
-		{"GET", "/", "root"},
-		{"GET", "/is-production", "production_check"},
-		{"GET", "/v0/health/liveness", "liveness"},
-		{"GET", "/v0/health/readiness", "readiness"},
-		{"POST", "/v1/search", "search_v1"},
-		{"POST", "/v1/map", "map_v1"},
-		{"GET", "/v2/scrape/private-id", "scrape_status"},
-		{"POST", "/v2/crawl/params-preview", "crawl_preview"},
-		{"GET", "/v2/crawl/active", "crawl_active"},
-		{"GET", "/v2/crawl/ongoing", "crawl_ongoing"},
-		{"GET", "/v2/crawl/private-id/errors", "crawl_errors"},
-		{"GET", "/v2/batch/scrape/private-id/errors", "batch_errors"},
-		{"GET", "/v2/extract/private-id", "extract_status"},
-		{"GET", "/v2/agent/private-id", "agent_status"},
-		{"DELETE", "/v2/agent/private-id", "agent_cancel"},
-		{"GET", "/v2/browser", "browser_list"},
-		{"GET", "/v2/interact", "interact_list"},
-		{"GET", "/v2/browser/private-id/replay", "browser_replay"},
-		{"GET", "/v2/interact/private-id/replay", "interact_replay"},
-		{"GET", "/v2/browser/private-id/replay/p-1?skip=0", "browser_replay_page"},
-		{"GET", "/v2/interact/private-id/replay/2", "interact_replay_page"},
-		{"GET", "/v2/browser/private-id/replay/", "other"},
-		{"GET", "/v2/browser/private-id/replay/2/extra", "other"},
-		{"GET", "/v2/interact/private-id/replay/%2F", "other"},
-		{"GET", "/v2/crawl//errors", "other"},
-		{"GET", "/v2/extract/..", "other"},
-		{"GET", "/v2/agent/private-id/status", "other"},
-		{"POST", "/v2/browser/private-id/replay", "other"},
-		{"POST", "/is-production", "other"},
-		{"GET", "/v1/search", "other"},
-	} {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			f := setupWithLog(t, "firecrawl", tc.op, 200, "legacy_only")
-			f.send(tc.method, tc.path, "", "100.64.2.9", "Bearer fc-private", "firecrawl", 200)
+	// The Python journal reader checks these same HTTP cases.
+	data, err := os.ReadFile("testdata/legacy-operations.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(rows) != len(legacyOnlyOperations) {
+		t.Fatal("legacy operation list changed")
+	}
+	for _, row := range rows {
+		fields := strings.Fields(row)
+		if len(fields) != 3 {
+			t.Fatal("expected method, path and operation")
+		}
+		method, path, name := fields[0], fields[1], fields[2]
+		t.Run(name, func(t *testing.T) {
+			f := setupWithLog(t, "firecrawl", name, 200, "legacy_only")
+			f.send(method, path, "", "100.64.2.9", "Bearer fc-private", "firecrawl", 200)
+		})
+		t.Run("denied/"+name, func(t *testing.T) {
+			expectLog(t, "", name, 409, "legacy_only")
+			f := setupMode(t, true)
+			f.send(method, path, "", "100.64.2.9", "Bearer fc-private", "", 409)
 		})
 	}
 }
 
-func TestDisabledLegacyOperationLog(t *testing.T) {
-	var lines strings.Builder
-	out := log.Writer()
-	log.SetOutput(&lines)
-	t.Cleanup(func() {
-		log.SetOutput(out)
-		if !strings.Contains(lines.String(), "backend=none route=agent_status status=409 ") ||
-			!strings.HasSuffix(lines.String(), " reason=legacy_only\n") {
-			t.Errorf("got log %q", lines.String())
-		}
-	})
-	f := setupMode(t, true)
-	f.send("GET", "/v2/agent/private-id", "", "100.64.2.9", "Bearer fc-private", "", 409)
+func TestUnrecognizedLegacyOperationLog(t *testing.T) {
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/v2/browser/private-id/replay/"},
+		{"GET", "/v2/browser/private-id/replay/2/extra"},
+		{"GET", "/v2/interact/private-id/replay/%2F"},
+		{"GET", "/v2/crawl//errors"},
+		{"GET", "/v2/extract/.."},
+		{"GET", "/v2/agent/private-id/status"},
+		{"POST", "/v2/browser/private-id/replay"},
+		{"POST", "/is-production"},
+		{"GET", "/v1/search"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			f := setupWithLog(t, "firecrawl", "other", 200, "legacy_only")
+			f.send(tc.method, tc.path, "", "100.64.2.9", "Bearer fc-private", "firecrawl", 200)
+		})
+	}
 }

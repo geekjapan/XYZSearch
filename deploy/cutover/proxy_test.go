@@ -134,6 +134,12 @@ func (f *fixture) send(method, path, body, xff, auth, backend string, status int
 
 func setupWithLog(t *testing.T, backend, route string, status int, reason string) *fixture {
 	t.Helper()
+	expectLog(t, backend, route, status, reason)
+	return setup(t)
+}
+
+func expectLog(t *testing.T, backend, route string, status int, reason string) {
+	t.Helper()
 	var lines strings.Builder
 	output, flags := log.Writer(), log.Flags()
 	log.SetOutput(&lines)
@@ -149,7 +155,6 @@ func setupWithLog(t *testing.T, backend, route string, status int, reason string
 			t.Errorf("got log %q, want %s", lines.String(), want)
 		}
 	})
-	return setup(t)
 }
 
 func TestRoutingLog(t *testing.T) {

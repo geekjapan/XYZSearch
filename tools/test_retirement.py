@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-from retirement import dashboard, parse_operation, report, utc
+from retirement import LEGACY_ONLY_OPERATIONS, dashboard, parse_operation, report, utc
 
 DAY = 86400
 T = 1700000000
@@ -46,12 +46,9 @@ class RetirementTests(unittest.TestCase):
                 parse_operation(bad)
 
     def test_legacy_only_operations_remain_dependencies(self):
-        operations = """
-            root production_check liveness readiness search_v1 map_v1 scrape_status
-            crawl_preview crawl_active crawl_ongoing crawl_errors batch_errors
-            extract_status agent_status agent_cancel browser_list interact_list
-            browser_replay interact_replay browser_replay_page interact_replay_page
-        """.split()
+        fixture = Path(__file__).resolve().parents[1] / "deploy/cutover/testdata/legacy-operations.tsv"
+        operations = [line.split()[2] for line in fixture.read_text().splitlines()]
+        self.assertCountEqual(operations, LEGACY_ONLY_OPERATIONS)
         for op in operations:
             for backend, status in [('firecrawl', 200), ('none', 409)]:
                 with self.subTest(op=op, backend=backend):
