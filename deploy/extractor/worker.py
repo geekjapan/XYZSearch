@@ -15,6 +15,8 @@ from referencing import Registry
 from scrapling import Selector
 import soupsieve
 
+import row_selectors
+
 
 def schema_validator(schema):
     if not isinstance(schema, dict) or len(json.dumps(schema, ensure_ascii=False).encode()) > 16_384:
@@ -40,12 +42,15 @@ def validate(schema, data=...):
     return {"valid": data is ... or validator.is_valid(data)}
 
 
-def extract(html, syntax, selector, fields, schema):
+def extract(html, syntax, selector, fields, schema, generate=False, attributes=None):
     if not (1 <= len(fields) <= 20 and 1 <= len(selector) <= 512):
         raise ValueError
     if len(html.encode()) > 2_000_000:
         raise ValueError
     validator = schema_validator(schema)
+    if generate or attributes:
+        return row_selectors.extract(html, syntax, selector, fields, validator,
+                                     attributes=attributes or {}, generate=generate)
     document = Selector(html)
     if syntax == "css":
         elements = document.css(selector)
