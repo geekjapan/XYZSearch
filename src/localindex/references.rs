@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use tantivy::Term;
-use tantivy::query::{BooleanQuery, Query};
+use tantivy::query::{BooleanQuery, ConstScoreQuery, PhraseQuery, Query};
 
 use super::{
     Hit, LocalIndex, PHRASE_BOOST, RERANK_WINDOW, SNIPPET_CHARS, TITLE_BOOST, URL_BOOST, query,
@@ -22,6 +22,12 @@ impl LocalIndex {
         words: &[String],
         alternatives: &mut Vec<Box<dyn Query>>,
     ) -> Result<HashSet<String>, String> {
+        let broad = |name: &str| {
+            searcher
+                .doc_freq(&Term::from_field_text(self.fields.url_text, name))
+                .map(|n| n > RERANK_WINDOW as u64)
+                .map_err(|e| format!("search: {e}"))
+        };
         let mut identifiers = HashSet::new();
         let mut remaining = query::MAX_QUERY_TERMS;
         let mut seen = HashSet::new();
@@ -64,6 +70,16 @@ impl LocalIndex {
                 labels.push(term_in_fields(part, &[(self.fields.title, title)]));
                 labels.push(term_in_fields(part, &[(self.fields.url_text, url)]));
             }
+            if parts.len() > 1 && name.contains(['-', '_']) {
+                let sequence = parts
+                    .iter()
+                    .map(|s| Term::from_field_text(self.fields.title, s))
+                    .collect();
+                labels.push(Box::new(ConstScoreQuery::new(
+                    Box::new(PhraseQuery::new(sequence)),
+                    0.0,
+                )));
+            }
             if number {
                 let context: Vec<_> = words
                     .iter()
@@ -78,17 +94,49 @@ impl LocalIndex {
             alternatives.push(Box::new(BooleanQuery::intersection(labels)));
             // A broad category with more URLs than the reranked prefix can
             // cover gets no promotion over its individual reference pages.
-            if compound
-                || searcher
-                    .doc_freq(&Term::from_field_text(self.fields.url_text, &name))
-                    .map_err(|e| format!("search: {e}"))?
-                    <= RERANK_WINDOW as u64
-            {
+            if compound || !broad(&name)? {
                 identifiers.insert(label.to_owned());
             }
         }
+        // Parts of a compound name are not independent context.
+        if identifiers.iter().any(|id| id.contains(['-', '_'])) {
+            return Ok(identifiers);
+        }
+        // A mixed-script question may give only the name and one other
+        // word in the original language. A named type may also be followed
+        // by a member written as a separate word.
+        let mixed = super::has_cjk(text);
+        let terms = words.iter().filter(|word| context_word(word));
+        let is_identifier = |word: &str| identifiers.iter().any(|id| id.eq_ignore_ascii_case(word));
+        let Some(name) = terms.clone().find(|word| mixed || is_identifier(word)) else {
+            return Ok(identifiers);
+        };
+        let fields: &[_] = if is_identifier(name) {
+            &[
+                (self.fields.title, TITLE_BOOST),
+                (self.fields.url_text, URL_BOOST),
+                (self.fields.body, 1.0),
+            ]
+        } else {
+            &[(self.fields.url_text, URL_BOOST)]
+        };
+        let context: Vec<_> = terms
+            .filter(|word| *word != name)
+            .map(|word| term_in_fields(word, fields))
+            .collect();
+        if !context.is_empty() {
+            alternatives.push(Box::new(BooleanQuery::intersection(vec![
+                term_in_fields(name, &[(self.fields.title, 1.0)]),
+                term_in_fields(name, &[(self.fields.url_text, 1.0)]),
+                Box::new(BooleanQuery::union(context)),
+            ])));
+        }
         Ok(identifiers)
     }
+}
+
+pub(super) fn context_word(word: &str) -> bool {
+    word.len() >= 3 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 fn visible_match(text: &str, term: &str) -> bool {
@@ -104,7 +152,33 @@ fn visible_match(text: &str, term: &str) -> bool {
     })
 }
 
-pub(super) fn boost_visible_terms(hits: &mut [Hit], words: &[String]) {
+fn dotted_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .map(|word| word.trim_matches('.'))
+}
+
+pub(super) fn dotted_number(text: &str) -> Option<&str> {
+    let mut numbers = dotted_tokens(text).filter(|word| {
+        word.contains('.')
+            && word
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let number = numbers.next()?;
+    numbers.next().is_none().then_some(number)
+}
+
+fn heading_match(title: &str, term: &str) -> bool {
+    if !term.is_ascii() {
+        return title.contains(term);
+    }
+    let plural = term.len() >= 3 && term.bytes().all(|b| b.is_ascii_alphabetic());
+    title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == term || (plural && word.strip_suffix('s') == Some(term)))
+}
+
+pub(super) fn boost_visible_terms(hits: &mut [Hit], words: &[String], decimal: Option<&str>) {
     let mut terms = Vec::new();
     for word in words {
         if tokenizer::has_bigrams(word) {
@@ -122,15 +196,60 @@ pub(super) fn boost_visible_terms(hits: &mut [Hit], words: &[String]) {
     }
     terms.sort_unstable();
     terms.dedup();
-    for hit in hits {
+    let ascii_terms = terms.iter().filter(|term| term.is_ascii()).count();
+    let mut counts = vec![0usize; terms.len()];
+    let mut matches = Vec::with_capacity(hits.len());
+    for hit in hits.iter_mut() {
         let title = crate::content::utf8_prefix(&hit.title, SNIPPET_CHARS);
         let snippet = crate::content::utf8_prefix(&hit.snippet, SNIPPET_CHARS);
-        let visible = format!("{title} {snippet}").to_lowercase();
-        let matched = terms
-            .iter()
-            .filter(|term| visible_match(&visible, term))
-            .count();
-        hit.score *= 1.0 + matched as f32 / terms.len() as f32;
+        let title = title.to_lowercase();
+        let snippet = snippet.to_lowercase();
+        let mut title_matches = 0;
+        let mut visible = Vec::new();
+        for (i, term) in terms.iter().enumerate() {
+            if heading_match(&title, term) {
+                title_matches += 1;
+            } else if !visible_match(&snippet, term) {
+                continue;
+            }
+            counts[i] += 1;
+            visible.push(i);
+        }
+        let number_in_title = decimal.is_some_and(|n| dotted_tokens(&title).any(|t| t == n));
+        if let Some(number) = decimal
+            && visible.len() >= 2
+            && visible.iter().filter(|&&i| terms[i].is_ascii()).count()
+                >= super::required_matches(ascii_terms)
+            && (number_in_title || dotted_tokens(&snippet).any(|t| t == number))
+        {
+            hit.score *= TITLE_BOOST * PHRASE_BOOST;
+        }
+        if visible.len() == terms.len()
+            && words.iter().any(|w| tokenizer::has_bigrams(w))
+            && words.iter().all(|w| visible_match(&snippet, w))
+        {
+            hit.score *= PHRASE_BOOST;
+        }
+        let full_title = title_matches == terms.len() && (decimal.is_none() || number_in_title);
+        matches.push((full_title, visible));
+    }
+    let weights: Vec<_> = counts
+        .into_iter()
+        .map(|n| match (ascii_terms, n) {
+            (0 | 1, _) => 1.0,
+            (_, 0) => 0.0,
+            _ => 1.0 / (n as f32).sqrt(),
+        })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    if total == 0.0 {
+        return;
+    }
+    for (hit, (full_title, visible)) in hits.iter_mut().zip(matches) {
+        hit.score *= 1.0 + visible.iter().map(|&i| weights[i]).sum::<f32>() / total;
+        if full_title && terms.len() > 1 {
+            hit.score *= TITLE_BOOST;
+        }
     }
 }
 
@@ -162,6 +281,13 @@ fn matches_reference(
         return words
             .iter()
             .any(|w| w.bytes().any(|c| c.is_ascii_alphabetic()) && contains(&path, w));
+    }
+    if words.iter().any(|word| word.eq_ignore_ascii_case(stem))
+        && names.iter().any(|owner| {
+            !owner.eq_ignore_ascii_case(stem) && contains(title, owner) && contains(path, owner)
+        })
+    {
+        return true;
     }
     names
         .iter()
@@ -202,6 +328,14 @@ pub(super) fn rank_references(
         };
         if matches_reference(title, path, stem, identifiers, words) {
             hit.score *= TITLE_BOOST * PHRASE_BOOST;
+            if words.windows(2).any(|pair| {
+                pair[1].eq_ignore_ascii_case(stem)
+                    && identifiers
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&pair[0]))
+            }) {
+                hit.score *= PHRASE_BOOST;
+            }
         } else if let Some((code, _)) = title.strip_prefix('`').and_then(|s| s.split_once('`'))
             && stem.bytes().any(|c| c.is_ascii_alphabetic())
             && code
@@ -215,8 +349,7 @@ pub(super) fn rank_references(
         } else if heading.eq_ignore_ascii_case(identifier) && stem.eq_ignore_ascii_case(identifier)
         {
             let title = title.to_ascii_lowercase();
-            let tokens: HashSet<_> = title.split(|c: char| !c.is_ascii_alphanumeric()).collect();
-            if words.iter().all(|term| tokens.contains(term.as_str())) {
+            if words.iter().all(|term| visible_match(&title, term)) {
                 hit.score *= TITLE_BOOST;
             }
         }

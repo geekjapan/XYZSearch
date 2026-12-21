@@ -902,6 +902,19 @@ impl LocalIndex {
             }
         }
 
+        // Reward coverage across the body even when the heading only
+        // mentions part of the question.
+        if question && trimmed.is_ascii() {
+            let body: Vec<_> = words
+                .iter()
+                .filter(|word| references::context_word(word))
+                .map(|word| term_in_fields(word, &[(self.fields.body, PHRASE_BOOST)]))
+                .collect();
+            if body.len() >= 3 {
+                clauses.push((Occur::Should, Box::new(BooleanQuery::intersection(body))));
+            }
+        }
+
         // URL terms have no positions; phrases only use title and body.
         if words.len() >= 2 {
             let mut parser =
@@ -963,7 +976,15 @@ impl LocalIndex {
         }
         let query = BooleanQuery::new(clauses);
         // Always rerank the same prefix before slicing, including across page boundaries.
-        let graph = if use_local_signals && range.start < RERANK_WINDOW {
+        // A single name can match a whole family of short member pages before
+        // the longer headings of the standalone article and its translations.
+        let plain_name = strict && !question && words[0].is_ascii() && is_plain_query(trimmed);
+        let window_size = if plain_name && words.len() == 1 {
+            2 * RERANK_WINDOW
+        } else {
+            RERANK_WINDOW
+        };
+        let graph = if use_local_signals && range.start < window_size {
             self.graph.load()
         } else {
             None
@@ -971,14 +992,17 @@ impl LocalIndex {
         // Long questions can check a short lead in addition to the heading.
         // Keep the larger window for a named reference or graph reranking.
         let use_lead = question && identifiers.is_empty();
-        let candidates = if use_lead && graph.is_none() {
+        let decimal = if use_lead {
+            references::dotted_number(trimmed)
+        } else {
+            None
+        };
+        let candidates = if use_lead && graph.is_none() && decimal.is_none() {
             64
         } else {
-            RERANK_WINDOW
+            window_size
         };
-        let references = strict
-            && range.start < candidates
-            && (question || (trimmed.is_ascii() && is_plain_query(trimmed)));
+        let references = range.start < candidates && (question || plain_name);
         let (offset, count) = if graph.is_some() || references {
             (0, range.end.max(candidates))
         } else {
@@ -1002,7 +1026,7 @@ impl LocalIndex {
             let end = hits.len().min(candidates);
             if references {
                 if use_lead {
-                    boost_visible_terms(&mut hits[..end], &words);
+                    boost_visible_terms(&mut hits[..end], &words, decimal);
                 }
                 rank_references(&mut hits[..end], &words, &identifiers, trimmed);
             }
@@ -1670,6 +1694,134 @@ mod tests {
     }
 
     #[test]
+    fn a_short_topic_in_the_title_can_have_a_more_informative_lead() {
+        let reference = "https://example.test/rollover";
+        let pages = [
+            page(
+                "https://example.test/log",
+                "ログ管理 設定",
+                "記録の閲覧。既定の保存場所を設定できます。",
+            ),
+            page(
+                reference,
+                "記録の整理",
+                "ログ管理で保存場所の設定と使用量を確認します。",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("ログ管理 保存場所 使用量 設定", &pages).unwrap();
+        assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
+    fn a_version_is_stronger_than_its_digits_in_unrelated_places() {
+        let reference = "https://example.test/releases";
+        let pages = [
+            page(
+                "https://example.test/3/tracing",
+                "Bridge tracing",
+                "Change 3 fixed 8 bugs.",
+            ),
+            page(
+                reference,
+                "Bridge changes",
+                "The tracing option was added in 3.8.",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("Bridge 3.8 tracing", &pages).unwrap();
+        assert_eq!(hits[0].url, reference, "{hits:?}");
+    }
+
+    #[test]
+    fn an_unrelated_compound_cannot_stand_in_for_a_named_symbol() {
+        let pages = [
+            page(
+                "https://guide.example/cache_all_items",
+                "cache_all_items",
+                "Cache every item.",
+            ),
+            page(
+                "https://guide.example/cache_items",
+                "cache_items",
+                "Cache selected results.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("cache_items の timeout で結果の再利用を有効にする", &pages)
+                .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].url.ends_with("cache_items"));
+    }
+
+    #[test]
+    fn an_adjacent_member_name_beats_a_later_context_word() {
+        let pages = [
+            page(
+                "https://guide.example/TraceStore/status",
+                "TraceStore: status()",
+                "Inspect status.",
+            ),
+            page(
+                "https://guide.example/TraceStore/read",
+                "TraceStore: read()",
+                "Load trace data.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("TraceStore read when status changes", &pages).unwrap();
+        assert!(hits[0].url.ends_with("/read"), "{hits:?}");
+    }
+
+    #[test]
+    fn matching_all_bigrams_is_not_a_complete_word_in_the_snippet() {
+        let article = |url, snippet| Page {
+            snippet,
+            ..page(url, "通信", "通信 ネットワーク 設定")
+        };
+        let pages = [
+            article(
+                "https://docs.example/general",
+                "通信 ネット通販 アートワーク 設定",
+            ),
+            article("https://docs.example/network", "通信 ネットワーク 設定"),
+        ];
+        let hits = LocalIndex::rank_snapshot("通信 ネットワーク 設定", &pages).unwrap();
+        assert!(hits[0].url.ends_with("/network"));
+    }
+
+    #[test]
+    fn comparing_members_of_a_named_type_surfaces_both_members() {
+        let pages = [
+            page(
+                "https://guide.example/SampleGroup/choose",
+                "SampleGroup: choose()",
+                "Select a single item.",
+            ),
+            page(
+                "https://guide.example/SampleGroup/chooseAll",
+                "SampleGroup: chooseAll()",
+                "Select every item.",
+            ),
+            page(
+                "https://guide.example/SampleGroup",
+                "SampleGroup",
+                "A collection of items.",
+            ),
+            page(
+                "https://guide.example/other/choose",
+                "Other: choose()",
+                "SampleGroup can do this too.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("Compare SampleGroup choose with chooseAll", &pages).unwrap();
+        assert!(
+            hits[..2]
+                .iter()
+                .all(|hit| hit.url.contains("/SampleGroup/"))
+        );
+    }
+
+    #[test]
     fn a_named_method_outranks_mentions_in_a_mixed_question() {
         let reference = "https://guide.example/ja/Archive/writeEntry";
         let pages = [
@@ -1813,6 +1965,66 @@ mod tests {
     }
 
     #[test]
+    fn a_short_name_finds_both_editions_beyond_a_crowded_member_list() {
+        let (_dir, index) = temp_index();
+        for i in 0..160 {
+            index
+                .add(&page(
+                    &format!("https://api.example/parcel/entry{i}"),
+                    &format!("Parcel.entry{i}"),
+                    "Parcel",
+                ))
+                .unwrap();
+        }
+        for (lang, title) in [
+            ("en", "Parcel — Sending a package to another country"),
+            ("ja", "Parcel --- 海外に小包を発送する方法"),
+        ] {
+            index
+                .add(&page(
+                    &format!("https://guide.example/{lang}/parcel.html"),
+                    title,
+                    "Parcel",
+                ))
+                .unwrap();
+        }
+        index.commit().unwrap();
+
+        let hits = index.search("parcel", 2).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter().all(|hit| hit.url.ends_with("/parcel.html")),
+            "{hits:?}"
+        );
+        let all = index.search("parcel", 200).unwrap();
+        assert_eq!(
+            index
+                .search_range("parcel", 127..162, &[], &[], false)
+                .unwrap(),
+            all[127..]
+        );
+    }
+
+    #[test]
+    fn a_name_and_a_translated_topic_prefer_the_standalone_heading() {
+        let pages = [
+            page(
+                "https://manual.example/store.html",
+                "store --- 記憶域を構成する方法",
+                "データを管理します。",
+            ),
+            page(
+                "https://manual.example/store.entry.html",
+                "store.entry --- 記憶域",
+                "store.entry は store 記憶域の一部です。",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("store 記憶域", &pages).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, pages[0].url);
+    }
+
+    #[test]
     fn translated_headings_with_ascii_punctuation_keep_the_same_signal() {
         let words = vec!["buffer".to_owned()];
         let hit = |title: &str, url: &str| Hit {
@@ -1916,6 +2128,129 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].url, reference);
+    }
+
+    #[test]
+    fn a_heading_covering_the_question_beats_words_scattered_across_a_lead() {
+        let pages = [
+            page(
+                "https://manual.example/render",
+                "Processing multiple image formats",
+                "Which format should I choose?",
+            ),
+            page(
+                "https://api.example/image",
+                "image",
+                "An image format intended for multiple graphics applications.",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("image format multiple", &pages).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, pages[0].url);
+    }
+
+    #[test]
+    fn a_lead_that_distinguishes_one_result_beats_repeated_generic_terms() {
+        let mut pages = vec![page(
+            "https://travel.example/safari/trip",
+            "An evening safari trip",
+            "See desert elephants on this evening wildlife safari.",
+        )];
+        let urls: Vec<_> = (0..12)
+            .map(|i| format!("https://travel.example/safari/{i}"))
+            .collect();
+        for url in &urls {
+            pages.push(Page {
+                snippet: "Wildlife safari destinations in the desert.",
+                ..page(
+                    url,
+                    "Safari",
+                    "Wildlife safari destinations in the desert, including elephants.",
+                )
+            });
+        }
+        let hits = LocalIndex::rank_snapshot("wildlife safari desert elephants", &pages).unwrap();
+        assert_eq!(hits[0].url, pages[0].url);
+    }
+
+    #[test]
+    fn complete_body_evidence_can_beat_a_partial_title_match() {
+        let pages = [
+            page(
+                "https://guide.example/birds",
+                "Waterfowl guide",
+                "Cranes in winter migrate south to visit small islands.",
+            ),
+            page(
+                "https://guide.example/centre",
+                "Cranes",
+                "Cranes in winter. Visit the information centre.",
+            ),
+        ];
+        let hits = LocalIndex::rank_snapshot("cranes visit islands in winter", &pages).unwrap();
+        assert_eq!(hits[0].url, pages[0].url);
+    }
+
+    #[test]
+    fn a_decimal_in_the_lead_must_match_the_whole_number() {
+        let pages = [
+            page(
+                "https://guide.example/writer",
+                "Nova file formats",
+                "Nova 1.6 added the binary archive format.",
+            ),
+            page(
+                "https://guide.example/reader",
+                "Nova archive formats",
+                "Nova 1.60 includes six formats, including a binary archive.",
+            ),
+        ];
+        for query in [
+            "Nova 1.6 binary archive",
+            "Nova 1.6 binary archive compression",
+        ] {
+            let hits = LocalIndex::rank_snapshot(query, &pages).unwrap();
+            assert_eq!(hits[0].url, pages[0].url);
+        }
+    }
+
+    #[test]
+    fn a_version_must_match_all_components_in_the_heading_or_lead() {
+        let reference = page(
+            "https://guide.example/reference",
+            "Nova file formats",
+            "Added the binary archive format in Nova 1.6.",
+        );
+        for (title, body) in [
+            (
+                "Nova archive formats",
+                "Nova 2.1.6 added the binary archive format.",
+            ),
+            ("Nova binary archive 1.6.3", "A general guide."),
+        ] {
+            let pages = [page("https://guide.example/other", title, body), reference];
+            let hits = LocalIndex::rank_snapshot("Nova 1.6 binary archive", &pages).unwrap();
+            assert_eq!(hits[0].url, reference.url, "{hits:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_number_without_the_requested_name_cannot_outweigh_the_topic() {
+        let pages = [
+            page(
+                "https://guide.example/atlas",
+                "Atlas の図版",
+                "Nova の図版と記号について調べる。版は 1.5 以降に対応する。",
+            ),
+            page(
+                "https://guide.example/glossary",
+                "Nova の図版",
+                "Nova 1.6 の図版と記号を調べる。",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("Nova 1.6 の Atlas で図版の記号を調べる", &pages).unwrap();
+        assert_eq!(hits[0].url, pages[0].url);
     }
 
     #[test]
@@ -2132,6 +2467,85 @@ mod tests {
             );
         }
         assert!(index.search("findNode missing", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_mixed_question_about_a_plain_symbol_needs_context_in_either_edition() {
+        let pages = [
+            page(
+                "https://manual.example/en/network/device/scan",
+                "Device: scan()",
+                "Scan searches for a nearby connection.",
+            ),
+            page(
+                "https://manual.example/ja/network/device/scan",
+                "Device: scan()",
+                "scan は近くの接続を探して機器を検出します。",
+            ),
+            page(
+                "https://manual.example/en/device/scan",
+                "Device: scan()",
+                "Inspect an image.",
+            ),
+            page(
+                "https://manual.example/en/network/other",
+                "Device: scan()",
+                "Inspect an image.",
+            ),
+        ];
+        let hits =
+            LocalIndex::rank_snapshot("scan の network で使える機器を検出する方法を調べる", &pages)
+                .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter()
+                .all(|hit| hit.url.ends_with("network/device/scan"))
+        );
+    }
+
+    #[test]
+    fn two_general_words_cannot_replace_the_topic_of_a_mixed_question() {
+        let pages = [page(
+            "https://manual.example/cargo/overview",
+            "Cargo build",
+            "A guide to dependency downloads.",
+        )];
+        for query in [
+            "cargo build 木星 地質 探査",
+            "cargo build JupiterOrbit 木星 地質 探査",
+        ] {
+            let hits = LocalIndex::rank_snapshot(query, &pages).unwrap();
+            assert!(hits.is_empty(), "{query}: {hits:?}");
+        }
+        let hits = LocalIndex::rank_snapshot("cargo build", &pages).unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn a_broad_category_needs_visible_context_to_admit_a_translation() {
+        let mut pages = vec![
+            page(
+                "https://guide.example/nova/atlas",
+                "Nova: Atlas",
+                "星座を調べるための資料。",
+            ),
+            page(
+                "https://guide.example/nova/about",
+                "Nova",
+                "A list of topics, including Atlas.",
+            ),
+        ];
+        let urls: Vec<_> = (0..150)
+            .map(|i| format!("https://guide.example/nova/{i}"))
+            .collect();
+        for url in &urls {
+            pages.push(page(url, "Nova", "Documentation."));
+        }
+        let hits =
+            LocalIndex::rank_snapshot("Nova の Atlas で星の名前を調べる方法を知りたい", &pages)
+                .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, pages[0].url);
     }
 
     #[test]
