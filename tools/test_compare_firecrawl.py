@@ -154,6 +154,9 @@ class Comparison(unittest.TestCase):
             self.assertNotIn('/leak', dict(server.calls))
 
     def test_matching_status_links_and_content_pass(self):
+        timing = dict(createdAt='2026-12-21T00:00:00.850Z', completedAt='2026-12-21T00:00:01.100Z',
+                      duration=0.25)
+
         def service(server):
             def reply(path, request, auth):
                 if server is self.new and not auth:
@@ -162,13 +165,31 @@ class Comparison(unittest.TestCase):
                     return 200, dict(success=True, id='job', url=server.base + path + '/job')
                 if path.endswith('/job'):
                     return 200, dict(success=True, status='completed', completed=1, total=1,
-                                     data=[dict(markdown='documentation examples')])
+                                     data=[dict(markdown='documentation examples')], **timing)
                 return answer(path, request, auth)
             return reply
 
         self.old.answer = service(self.old)
         self.new.answer = service(self.new)
         self.assertTrue(self.compare('--jobs')['passed'])
+        for duration in (250, True, None):
+            timing['duration'] = duration
+            report = self.compare('--jobs', code=1)
+            for job in ('crawl', 'batch'):
+                self.assertTrue(report['candidate'][job]['completed'])
+                self.assertFalse(report['candidate'][job]['timing_fields'])
+                self.assertFalse(report['candidate'][job]['passed'])
+
+    def test_job_times_need_real_timezone_aware_timestamps(self):
+        from compare_firecrawl import valid_job_timing
+
+        job = dict(createdAt='2026-12-21T00:00:00.000Z', completedAt='2026-12-21T09:00:00.250+09:00',
+                   duration=0.25)
+        self.assertTrue(valid_job_timing(job))
+        for change in (dict(createdAt=None), dict(createdAt='2026-12-21T00:00:00'),
+                       dict(completedAt='missing'), dict(completedAt='2026-12-20T23:59:59Z'),
+                       dict(duration=-1)):
+            self.assertFalse(valid_job_timing({**job, **change}))
 
     def test_static_script_is_not_rendered_text_and_empty_map_is_regression(self):
         def incomplete(path, request, auth):

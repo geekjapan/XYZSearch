@@ -62,7 +62,7 @@ def check(server, stage):
             raise ValueError(f'Example text missing on {path}')
     if stage == 'live':
         result = probe(server, '/v2/search',
-                       dict(query, limit=1, scrapeOptions=dict(formats=['markdown'])), new)
+                       dict(query, limit=1, timeout=15000, scrapeOptions=dict(formats=['markdown'])), new)
         if result.get('fallbackUsed') is not False or 'Python' not in result['data']['web'][0]['markdown']:
             raise ValueError('Expected local search with Markdown')
         probe(server, '/v2/scrape', dict(SAMPLE, skipTlsVerification=True), None, 422)

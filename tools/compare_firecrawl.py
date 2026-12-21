@@ -4,6 +4,7 @@ Use XYZ_MCP_TOKEN for XYZSearch and optionally FIRECRAWL_API_KEY for Firecrawl.
 The baseline search may contact external engines. Timings are single samples.
 """
 import argparse
+from datetime import datetime
 from html.parser import HTMLParser
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 import json
@@ -89,6 +90,21 @@ class RenderedAuthor(HTMLParser):
             self.found = True
 
 
+def valid_job_timing(page):
+    duration = page.get('duration')
+    if type(duration) not in (float, int) or duration < 0:
+        return False
+    try:
+        start, end = (datetime.fromisoformat(page[key].replace('Z', '+00:00'))
+                      for key in ('createdAt', 'completedAt'))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    if start.tzinfo is None or end.tzinfo is None or start > end:
+        return False
+    seconds = (end - start).total_seconds()
+    return seconds - .001 <= duration <= seconds + .001
+
+
 def poll(server, token, path, reply, result, deadline):
     job = reply['id']
     if not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', job):
@@ -107,9 +123,9 @@ def poll(server, token, path, reply, result, deadline):
             documents = page.get('data', [])
             found = len(documents) == 1 and marker(documents[0])
             complete = page['status'] == 'completed' and page.get('completed') == page.get('total') == 1
-            result.update(count=len(documents), marker=found, completed=complete,
-                          timing_fields=all(k in page for k in ('createdAt', 'completedAt', 'duration')),
-                          passed=found and complete and result['url_matches'])
+            timing = valid_job_timing(page)
+            result.update(count=len(documents), marker=found, completed=complete, timing_fields=timing,
+                          passed=found and complete and timing and result['url_matches'])
             return
         time.sleep(.5)
 
@@ -180,7 +196,7 @@ def main():
     parser.add_argument('--baseline', type=origin, required=True)
     parser.add_argument('--candidate', type=origin, required=True)
     parser.add_argument('--jobs', action='store_true',
-                        help='submit one crawl and one batch to each server and poll for completion')
+                        help='submit one crawl and one batch per server, check their output and elapsed seconds')
     args = parser.parse_args()
     token = os.environ.get('XYZ_MCP_TOKEN')
     if not token:
