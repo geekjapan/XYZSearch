@@ -52,6 +52,7 @@ python3 tools/test_browser_policy.py
 python3 tools/test_access.py "$binary"
 python3 tools/test_v2.py "$binary"
 python3 tools/test_compare_firecrawl.py
+python3 -m unittest discover -s tools -p test_measure_latency.py
 python3 tools/test_retirement.py
 python3 tools/test_evaluate_search.py
 python3 tools/test_quality_gate.py
@@ -68,7 +69,7 @@ else
   echo "Skipped optional cutover proxy checks (requires Go 1.23+)" >&2
 fi
 if [[ "${CAPTURE_TEST:-0}" == 1 ]]; then
-  NODE_PATH="${NODE_PATH:-tools/page-renderer/node_modules}" node --test deploy/capture/sessions.test.cjs
+  NODE_PATH="${NODE_PATH:-tools/page-renderer/node_modules}" node --test deploy/capture/sessions.test.cjs deploy/capture/accessibility.test.cjs
 fi
 python3 tools/test_monitor.py "$binary"
 python3 tools/test_documents.py "$binary"
