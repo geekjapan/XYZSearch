@@ -2248,47 +2248,56 @@ async fn local_search_100k() {
     drop(index);
     let mut settings = Settings::defaults();
     settings.search.local_index_path = dir.path().to_string_lossy().into_owned();
-    let app = app(settings);
-    let mut times = vec![];
-    for i in 0..20 {
-        let group = (0..5).map(|j| {
-            let app = app.clone();
-            tokio::spawn(async move {
-                let topic = i * 5 + j;
-                let term = if topic % 2 == 0 {
-                    "%E6%A4%9C%E7%B4%A2"
-                } else {
-                    "retrieval"
-                };
-                let start = std::time::Instant::now();
-                let (code, body, _) = get_uri(
-                    &app,
-                    &format!("/api/v1/search?mode=local&q={term}+topic{topic}"),
-                )
-                .await;
-                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-                assert_eq!(code, StatusCode::OK);
-                let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-                assert!(v["results"][0]["url"].is_string(), "{v}");
-                elapsed
-            })
-        });
-        for t in futures::future::join_all(group).await {
-            times.push(t.unwrap())
+    // The same 100 distinct questions, with a fresh searcher per run.
+    for concurrency in [1usize, 5] {
+        let app = app(settings.clone());
+        let mut times = Vec::with_capacity(100);
+        for start in (0..100).step_by(concurrency) {
+            let group = (start..start + concurrency).map(|topic| {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    let term = if topic % 2 == 0 {
+                        "%E6%A4%9C%E7%B4%A2"
+                    } else {
+                        "retrieval"
+                    };
+                    let start = std::time::Instant::now();
+                    let (code, body, _) = get_uri(
+                        &app,
+                        &format!("/api/v1/search?mode=local&q={term}+topic{topic}"),
+                    )
+                    .await;
+                    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                    assert_eq!(code, StatusCode::OK);
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(v["fallback_used"], false, "{v}");
+                    assert_eq!(v["search_mode"], "local_only", "{v}");
+                    let first = &v["results"][0];
+                    let url = first["url"].as_str().expect("top search result");
+                    let id: usize = url.rsplit_once('/').unwrap().1.parse().unwrap();
+                    assert!(id < 100_000);
+                    assert_eq!(url, format!("https://d{}.test/article/{id}", id / 1000));
+                    assert_eq!(id % 500, topic, "wrong topic in {first}");
+                    elapsed
+                })
+            });
+            for t in futures::future::join_all(group).await {
+                times.push(t.unwrap())
+            }
         }
+        times.sort_by(f64::total_cmp);
+        assert_eq!(times.len(), 100);
+        println!(
+            "100k documents, 100 queries, {concurrency} concurrent, p50 {:.2}ms p95 {:.2}ms",
+            times[49], times[94]
+        );
+        assert!(times[94] < 500.0);
     }
-    times.sort_by(f64::total_cmp);
-    println!(
-        "100k documents, 100 queries, 5 concurrent, p50 {:.2}ms p95 {:.2}ms",
-        times[49], times[94]
-    );
     if let Some(parent) = std::env::var_os("XYZ_BENCH_PARENT") {
-        drop(app);
         let target = tempfile::tempdir_in(parent).unwrap().keep();
         std::fs::rename(dir.path(), target.join("index-docs")).unwrap();
         eprintln!("Retained benchmark under {}", target.display());
     }
-    assert!(times[94] < 500.0);
 }
 
 #[tokio::test]
