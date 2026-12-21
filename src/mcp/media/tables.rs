@@ -109,7 +109,12 @@ fn text(el: ElementRef<'_>, nested: bool) -> String {
                     "script" | "style" | "noscript" | "template" | "textarea" | "select" | "input"
                 )
             {
-                if !nested && name == "br" {
+                if !nested
+                    && matches!(
+                        name,
+                        "br" | "p" | "div" | "li" | "sup" | "sub" | "hr" | "dt" | "dd"
+                    )
+                {
                     raw.push(' ');
                 }
                 stack.extend(visibility::children(child).rev());

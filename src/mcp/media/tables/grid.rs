@@ -43,6 +43,7 @@ impl Grid {
         caption: Option<&str>,
         row: ElementRef<'_>,
         remaining: usize,
+        emit: bool,
     ) -> Result<Option<Value>, String> {
         let row_index = self.next;
         self.next += 1;
@@ -67,6 +68,7 @@ impl Grid {
             self.in_data = !header_row;
         }
         let mut output = Vec::new();
+        let mut present = false;
         let mut column = 0;
         for cell in cells() {
             let colspan = span(cell, "colspan", COLUMNS)?;
@@ -91,28 +93,40 @@ impl Grid {
             }
             if visible && !visibility::hidden(cell) {
                 let header = cell.value().name() == "th" || header_row;
+                present = true;
+                if !emit && !header {
+                    column += colspan;
+                    continue;
+                }
                 let raw = bounded(
                     text(cell, false),
                     if header { LABEL_BYTES } else { FIELD_BYTES },
                 )?;
                 let column_header = matches!(cell.attr("scope"), Some("col" | "colgroup"))
                     || header_row && !matches!(cell.attr("scope"), Some("row" | "rowgroup"));
-                // A data cell spanning different columns has no single inferred
-                // header. Explicit HTML references must also never be guessed.
-                let headers = if cell.attr("headers").is_none()
-                    && occupied.iter().all(|c| c.headers == occupied[0].headers)
-                {
-                    occupied[0].headers.as_slice()
-                } else {
-                    &[]
-                };
-                let (kind, value, unit) = numbers::typed(
-                    &raw,
-                    headers,
-                    header || cell.attr("headers").is_some() || colspan > 1,
-                );
-                output.push(json!({"column":column,"rowspan":rowspan,"colspan":colspan,
+                if emit {
+                    // A data cell spanning different columns has no single inferred
+                    // header. Explicit HTML references must also never be guessed.
+                    let headers = if cell.attr("headers").is_none()
+                        && occupied.iter().all(|c| c.headers == occupied[0].headers)
+                    {
+                        occupied[0].headers.as_slice()
+                    } else {
+                        &[]
+                    };
+                    let (kind, value, unit) = numbers::typed(
+                        &raw,
+                        headers,
+                        header
+                            || cell.attr("headers").is_some()
+                            || colspan > 1
+                            || cell.descendent_elements().any(|el| {
+                                matches!(el.value().name(), "sup" | "sub" | "del" | "s" | "strike")
+                            }),
+                    );
+                    output.push(json!({"column":column,"rowspan":rowspan,"colspan":colspan,
                     "header":header,"headers":headers,"raw":raw,"kind":kind,"value":value,"unit":unit}));
+                }
                 if column_header && !raw.is_empty() {
                     for col in occupied {
                         if col.headers.len() >= LEVELS {
@@ -126,8 +140,11 @@ impl Grid {
             }
             column += colspan;
         }
-        if !visible || output.is_empty() {
+        if !present {
             return Ok(None);
+        }
+        if !emit {
+            return Ok(Some(Value::Null));
         }
         let row_headers: Vec<_> = self
             .columns
@@ -159,6 +176,9 @@ pub(super) fn extract(
     if tables.len() > SOURCES {
         return Err("more than 32 tables, select an index".into());
     }
+    // Skipped rows still determine alignment and carried headers, but do
+    // not require serialisation or a copy of each value.
+    let skipped = &std::cell::Cell::new(args.offset);
     let rows = tables.into_iter().flat_map(|(i, table)| {
         let mut grid = Grid::default();
         let caption = table
@@ -192,7 +212,16 @@ pub(super) fn extract(
                 }
                 match &caption {
                     Err(err) => Some(Err(err.clone())),
-                    Ok(caption) => grid.row(i, caption.as_deref(), row, remaining).transpose(),
+                    Ok(caption) => {
+                        let left = skipped.get();
+                        match grid.row(i, caption.as_deref(), row, remaining, left == 0) {
+                            Ok(Some(_)) if left > 0 => {
+                                skipped.set(left - 1);
+                                None
+                            }
+                            result => result.transpose(),
+                        }
+                    }
                 }
             })
     });

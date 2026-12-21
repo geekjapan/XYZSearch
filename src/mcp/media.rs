@@ -135,7 +135,7 @@ impl Rows {
         source: String,
         rows: impl Iterator<Item = Value>,
     ) -> Result<Json<Items>, String> {
-        self.try_page(source, rows.map(Ok))
+        self.try_page(source, rows.skip(self.offset).map(Ok))
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -160,11 +160,8 @@ impl Rows {
         };
         let mut remaining =
             DEFAULT_PAYLOAD_BYTES.saturating_sub(serde_json::to_vec(&output).unwrap().len() + 32);
-        for (position, row) in rows.enumerate() {
+        for row in rows {
             let row = row?;
-            if position < self.offset {
-                continue;
-            }
             let index = self.offset + output.data.len();
             let size = serde_json::to_vec(&row).unwrap().len() + 1;
             if output.data.len() == self.limit || index == ROW_CAP || size > remaining {
