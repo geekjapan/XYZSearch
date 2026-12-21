@@ -87,10 +87,13 @@ export interface SourceLink {
 
 export type ScrapeStatus = "ok" | "error" | "not_modified";
 
+export type BodySource = "html" | "browser" | "markdown" | "json_ld" | "next_js" | "nuxt" | "svelte_kit";
+
 /** Answer of `GET /scrape` (also one entry of a batch scrape). */
 export interface ScrapeResult {
   url: string;
   visibility?: "html_only" | "computed_styles";
+  body_source?: BodySource;
   status: ScrapeStatus;
   elapsed_ms?: number;
   truncated?: boolean;
@@ -139,6 +142,7 @@ export interface ScrapeBatchReport {
 export interface CrawledPage {
   url: string;
   visibility?: "html_only" | "computed_styles";
+  body_source?: BodySource;
   depth: number;
   status: "ok" | "error";
   truncated?: boolean;
@@ -218,6 +222,7 @@ export interface ExtractReport {
 
 /** One source gathered during a `/research` run. */
 export interface ResearchSource {
+  body_source?: BodySource;
   url: string;
   title: string;
   content: string;

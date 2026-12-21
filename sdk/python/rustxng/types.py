@@ -189,6 +189,7 @@ class ScrapeResult:
     truncated_by_budget: bool = False
     alternatives: list[SourceLink] = field(default_factory=list)
     visibility: str | None = None
+    body_source: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -251,6 +252,7 @@ class CrawledPage:
     extra: dict[str, Any] = field(default_factory=dict)
     alternatives: list[SourceLink] = field(default_factory=list)
     visibility: str | None = None
+    body_source: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -340,6 +342,7 @@ class ResearchSource:
     content: str = ""
     query: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+    body_source: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:

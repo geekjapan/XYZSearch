@@ -277,6 +277,7 @@ impl ResearchBudget {
                     published: source.published.as_deref().map(|date| shorten(date, 80)),
                     modified: source.modified.as_deref().map(|date| shorten(date, 80)),
                     fetched_at: source.fetched_at.clone(),
+                    body_source: source.body_source,
                 })
                 .collect(),
             mapped_urls: full
@@ -690,6 +691,7 @@ mod tests {
                 published: None,
                 modified: None,
                 fetched_at: None,
+                body_source: None,
             }],
             content_trust: Some(crate::research::CONTENT_TRUST_UNTRUSTED.into()),
             note: Some(crate::research::UNTRUSTED_CONTENT_NOTE.into()),

@@ -124,6 +124,7 @@ enum ReadState {
 /// One page found during the run.
 #[derive(Default)]
 struct Candidate {
+    body_source: Option<crate::content::BodySource>,
     url: String,
     title: String,
     content: String,
@@ -149,6 +150,7 @@ struct Candidate {
 /// What reading one page produced.
 #[derive(Default)]
 struct PageRead {
+    body_source: Option<crate::content::BodySource>,
     /// Address the page was served from, when the reader reports it.
     url: Option<String>,
     title: Option<String>,
@@ -472,6 +474,7 @@ impl<'a> Run<'a> {
         }
         if !page.text.trim().is_empty() {
             candidate.content = page.text;
+            candidate.body_source = page.body_source;
         }
         candidate.canonical = page.canonical;
         candidate.published = page.published.or(candidate.published.take());
@@ -694,6 +697,7 @@ impl<'a> Run<'a> {
                 url: candidate.url,
                 title: candidate.title,
                 content: candidate.content,
+                body_source: candidate.body_source,
                 query: candidate.query,
                 source_id,
                 stage: candidate.stage,
@@ -891,6 +895,7 @@ async fn read_page(
         let page = reader.read(url, max_chars).await?;
         return Ok(PageRead {
             text: page.text.to_string(),
+            body_source: page.provenance.and_then(|p| p.body_source),
             // A cached page keeps the moment the reader actually fetched or
             // revalidated it, not the moment research happened to read it.
             fetched_at: page.fetched_at,
@@ -998,6 +1003,7 @@ fn dissect(
     let page = PageRead {
         title: crate::content::page_title(document),
         text: selected.markdown(base.as_ref(), max_chars).0,
+        body_source: selection.source,
         canonical: crate::content::canonical_url(document, base.as_ref()),
         published: crate::content::page_published(document),
         modified: crate::content::page_modified(document).or(last_modified),

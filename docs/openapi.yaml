@@ -303,11 +303,16 @@ components:
         kind:
           type: string
           enum: [local, page, markdown, rss, atom, json_feed, distribution]
+    BodySource:
+      type: string
+      enum: [html, browser, markdown, json_ld, next_js, nuxt, svelte_kit]
+      description: Representation used for the readable body. Omitted for snippets and unsupported formats.
     ScrapeResult:
       type: object
       required: [url, status, elapsed_ms, truncated]
       properties:
         url: { type: string, description: Final delivered URL (after redirects) }
+        body_source: { $ref: '#/components/schemas/BodySource' }
         visibility:
           type: string
           enum: [html_only, computed_styles]
@@ -412,6 +417,7 @@ components:
       required: [url, depth, status, truncated]
       properties:
         url: { type: string, description: Final delivered URL (after redirects) }
+        body_source: { $ref: '#/components/schemas/BodySource' }
         visibility:
           type: string
           enum: [html_only, computed_styles]
@@ -662,6 +668,7 @@ components:
       properties:
         url: { type: string }
         title: { type: string }
+        body_source: { $ref: '#/components/schemas/BodySource' }
         content: { type: string, description: Page text. Search snippet when fetched_at is absent }
         query: { type: string, description: The search term that found this source }
         source_id: { type: string, description: 'The id evidence uses. `s1` is the source of `[1]`' }
