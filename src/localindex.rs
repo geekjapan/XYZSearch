@@ -589,6 +589,20 @@ impl LocalIndex {
         )];
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
+        if self.fields.v4.is_some() && words.len() > 1 && cjk_query && is_plain_query(trimmed) {
+            for (term, variant) in [
+                ("入門", "チュートリアル"),
+                ("インタプリタ", "インタープリタ"),
+            ] {
+                if words.iter().any(|word| word == term)
+                    && !words.iter().any(|word| word == variant)
+                {
+                    let bonus = self.literal_word_query(variant, true);
+                    clauses.push((Occur::Should, Box::new(BoostQuery::new(bonus, 0.5))));
+                }
+            }
+        }
+
         // URL terms have no positions; phrases only use title and body.
         if words.len() >= 2 {
             let mut parser =
@@ -843,6 +857,15 @@ fn recency_boost(
             score * (1.0 + RECENCY_BOOST * RECENCY_HALF_DAYS / (RECENCY_HALF_DAYS + days))
         })
     }
+}
+
+fn is_plain_query(query: &str) -> bool {
+    query.split_whitespace().all(|word| {
+        word.chars().all(char::is_alphanumeric)
+            && !["AND", "OR", "NOT", "without", "except"]
+                .iter()
+                .any(|operator| word.eq_ignore_ascii_case(operator))
+    })
 }
 
 /// Split on grammatical particles, keeping adjacent nouns together. Requiring
