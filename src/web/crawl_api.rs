@@ -1352,7 +1352,7 @@ mod discovery {
                 robots,
                 None,
                 ContentOptions {
-                    layout: None,
+                    selection: Default::default(),
                     max_chars: 100,
                     include_records: false,
                     chunking: None,
