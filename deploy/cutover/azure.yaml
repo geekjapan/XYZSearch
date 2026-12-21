@@ -7,6 +7,10 @@ services:
     entrypoint: ["xyzsearch", "serve", "--config", "/run/xyzsearch.toml"]
     command: ["--bind", "0.0.0.0", "--port", "8080"]
     volumes:
+      - type: volume
+        source: render-documents
+        target: /run/xyz-render
+        volume: {nocopy: true}
       - type: bind
         source: ${XYZ_LIVE_SETTINGS:?set XYZ_LIVE_SETTINGS}
         target: /run/xyzsearch.toml
@@ -44,6 +48,20 @@ services:
   capture:
     image: xyzlive-capture:${XYZ_RELEASE:?set XYZ_RELEASE}
     restart: unless-stopped
+    volumes:
+      - type: volume
+        source: render-documents
+        target: /run/xyz-render
+        read_only: true
+        volume: {nocopy: true}
   extractor:
     image: xyzlive-extractor:${XYZ_RELEASE:?set XYZ_RELEASE}
     restart: unless-stopped
+
+volumes:
+  render-documents:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=16m,nodev,nosuid,noexec,uid=10001,gid=1000,mode=0710"

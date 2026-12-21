@@ -1,10 +1,15 @@
 """Render an HTML page checked by the native reader via capture or Firecrawl v2."""
 import base64
+from contextlib import suppress
 import json
 import os
+from pathlib import Path
 import re
+import secrets
 import sys
 import urllib.request
+
+DOCUMENTS = Path("/run/xyz-render")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -20,6 +25,28 @@ def post(endpoint, params, max_bytes, key=None):
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     with client.open(request, timeout=13) as response:
         return json.loads(response.read(max_bytes * 3))
+
+
+def post_capture(endpoint, params, page):
+    headers = page.get("initial_response")
+    created = None
+    try:
+        if (params.get("autoSnapshot") and endpoint == "http://capture:3000/session/scrape"
+                and isinstance(headers, dict)):
+            with suppress(OSError):
+                path = DOCUMENTS / secrets.token_hex(16)
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                created = path
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    json.dump({"url": page["url"], "html": page["html"], "headers": headers},
+                              stream, ensure_ascii=False)
+                path.chmod(0o644)
+                params["initialDocument"] = path.name
+        return post(endpoint, params, page["max_bytes"])
+    finally:
+        if created is not None:
+            with suppress(OSError):
+                created.unlink()
 
 
 def render(page, env):
@@ -40,7 +67,7 @@ def render(page, env):
                   "actions": [{"type": "wait", "milliseconds": 500}]}
         if auto_snapshot:
             params["autoSnapshot"] = True
-        reply = post(endpoint, params, page["max_bytes"])
+        reply = post_capture(endpoint, params, page)
         if reply["url"] != page["url"] or not 200 <= reply["statusCode"] < 300:
             raise ValueError("Capture did not serve the checked URL")
         rendered = reply["html"]

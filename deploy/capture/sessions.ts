@@ -1,5 +1,6 @@
 
 import { randomBytes } from 'node:crypto';
+import { constants as fileFlags, open as openFile } from 'node:fs/promises';
 import type { LookupFunction } from 'node:net';
 
 if (ALLOW_LOCAL_WEBHOOKS || PROXY_SERVER) {
@@ -42,7 +43,41 @@ async function dispose(id: string) {
   pageSemaphore.release();
 }
 
-async function createSession(owner: string, url: string, renderOnly: boolean) {
+function validInitialHeaders(value: unknown): value is Record<string, string> {
+  return !!value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.entries(value).every(([name, header]) => name === 'strict-transport-security' &&
+      typeof header === 'string' && /^[\x20-\x7e]{1,256}$/.test(header));
+}
+
+async function readInitialDocument(url: string, token: unknown) {
+  if (typeof token !== 'string' || !/^[a-f0-9]{32}$/.test(token)) return;
+  const target = new URL(url);
+  if (target.href !== url || target.protocol !== 'https:' || /[?#]/.test(url) ||
+      AD_SERVING_DOMAINS.some(domain => target.hostname.includes(domain))) return;
+
+  const directory = process.env.XYZ_RENDER_DIR || '/run/xyz-render';
+  const limit = 512 * 1024;
+  try {
+    const file = await openFile(`${directory}/${token}`, fileFlags.O_RDONLY | fileFlags.O_NOFOLLOW | fileFlags.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      const age = Date.now() - Math.floor(stat.mtimeMs);
+      // Each UTF-8 byte can expand to six bytes in JSON, plus the URL and headers.
+      if (!stat.isFile() || stat.size > 6 * limit + 32768 || age < 0 || age > 15000) return;
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.readFile());
+      const document: Record<string, unknown> = JSON.parse(text);
+      if (document.url !== url || typeof document.html !== 'string' || !document.html ||
+          Buffer.byteLength(document.html) > limit || !validInitialHeaders(document.headers)) return;
+      return { body: document.html, headers: document.headers };
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return;
+  }
+}
+
+async function createSession(owner: string, url: string, renderOnly: boolean, token: unknown) {
   await assertSafeTargetUrl(url);
   if (new URL(url).username || new URL(url).password) throw new InsecureConnectionError(url, 'credentials');
   if (pageSemaphore.getAvailablePermits() === 0) return;
@@ -55,6 +90,20 @@ async function createSession(owner: string, url: string, renderOnly: boolean) {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     context.on('page', popup => void popup.close().catch(() => {}));
+    const initial = await readInitialDocument(url, token);
+    if (initial) {
+      await page.route(target => target.href === url, (route, request) => {
+        if (request.url() !== url || !request.isNavigationRequest() || request.frame() !== page.mainFrame() ||
+            request.method() !== 'GET' || request.redirectedFrom()) return route.fallback();
+        // History updates also emit framenavigated. Only a new document request replaces the checked page.
+        page.on('request', next => {
+          if (next !== request && next.isNavigationRequest() && next.frame() === page.mainFrame()) {
+            securityState.blockedNavigationRequestUrl = next.url();
+          }
+        });
+        return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', ...initial });
+      }, { times: 1 });
+    }
     const response = await page.goto(url, { waitUntil: 'load', timeout: renderOnly ? 11000 : 15000 });
     if (!response?.ok() || securityState.blockedNavigationRequestUrl) throw new Error('Navigation failed');
     if (renderOnly && (response.request().redirectedFrom() || response.url() !== url)) {
@@ -167,7 +216,7 @@ async function execute(session: Session, actions: BrowserAction[], autoSnapshot:
       case 'scroll': await page.mouse.wheel(0, action.direction === 'up' ? -700 : 700); break;
       case 'wait':
         if ('selector' in action) await target(action.selector).waitFor();
-        else if (autoSnapshot && actions.length === 1 && action.milliseconds === 500) {
+        else if (autoSnapshot) {
           await waitForAutoSnapshot(page, action.milliseconds);
         } else await page.waitForTimeout(action.milliseconds);
         break;
@@ -191,7 +240,11 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
   }
   let id: string | undefined;
   try {
-    id = opening ? await createSession(owner, url, renderOnly) : req.body.id;
+    const wait = actions[0];
+    const autoSnapshot = renderOnly && owner === 'renderer' && req.body.autoSnapshot === true &&
+      actions.length === 1 && wait.type === 'wait' && 'milliseconds' in wait && wait.milliseconds === 500;
+    const token = autoSnapshot ? req.body.initialDocument : undefined;
+    id = opening ? await createSession(owner, url, renderOnly, token) : req.body.id;
     if (opening && !id) {
       res.status(503).json({ error: 'Browser busy' });
       return;
@@ -214,7 +267,6 @@ app.post('/session/:operation', async (req: Request, res: Response) => {
     const current = id;
     const timer = setTimeout(() => void dispose(current), 20000);
     try {
-      const autoSnapshot = renderOnly && owner === 'renderer' && req.body?.autoSnapshot === true;
       const result = await execute(session, actions, autoSnapshot);
       const original = session.initialDocument;
       if (operation === 'scrape' || res.destroyed) await dispose(id);
