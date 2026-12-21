@@ -71,12 +71,13 @@ class DeveloperArchivesTests(unittest.TestCase):
             'archive': '<meta name=robots content=noarchive>',
             'redirect': '<meta http-equiv=Refresh>',
         }
-        self.inventory({f'reference/{name}': name for name in metadata})
+        self.inventory({f'reference/{name}': name for name in [*metadata, 'wrapper']})
         text = 'Add corresponding elements of two arrays. Broadcasting matches compatible dimensions automatically.'
         with ZipFile(self.root / 'numpy.zip', 'w') as archive:
             for name, meta in metadata.items():
                 label = 'public' if name == 'compound' else name
                 archive.writestr(f'reference/{name}.html', f'{meta}<article><p>{label} {text}</p></article>')
+            archive.writestr('reference/wrapper.html', f'<div DATA-NOSNIPPET><article>Private {text}</article></div>')
         self.convert()
         titles = [json.loads(line)['title'] for line in (self.target / 'pages.jsonl').read_text().splitlines()]
         self.assertEqual(titles, ['public'])

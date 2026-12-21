@@ -106,6 +106,13 @@ secret()
             (root / 'rust-lang.org.robots').write_bytes(b'')
             self.assertEqual(len(list(manuals.website(files, 'en', root))), 2)
 
+            for meta in ('<meta name=robots content="none,follow">', '<meta name=XYZSearch content=nosnippet>',
+                         '<meta name=robots content="MAX-SNIPPET:15">'):
+                with self.subTest(meta=meta):
+                    (root / 'rust-en.html').write_text(f'<title>Rust</title>{meta}')
+                    with self.assertRaises(ValueError):
+                        list(manuals.website(files, 'en', root))
+
     def test_alternate_paths_retain_translation_origin_and_license(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
