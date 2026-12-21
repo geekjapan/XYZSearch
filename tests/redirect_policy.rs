@@ -45,7 +45,8 @@ fn indexed_app(overrides: &[(String, std::net::SocketAddr)], index: &str) -> Rou
 
 async fn get_response(app: Router, route: &str, url: &str) -> (StatusCode, serde_json::Value) {
     let encoded: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
-    let uri = format!("{route}?url={encoded}");
+    let separator = if route.contains('?') { '&' } else { '?' };
+    let uri = format!("{route}{separator}url={encoded}");
     let response = app
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
         .await
@@ -315,5 +316,112 @@ async fn robots_job_worker() {
             assert_eq!(found["results"][0]["snippet"], web[0]["description"]);
         }
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn exclusions_apply_before_every_redirect_request() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let blocked = hits.clone();
+    let site = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Html("<a href='/public'>start</a>") }),
+        )
+        .route(
+            "/public",
+            get(|| async { axum::response::Redirect::temporary("/secret") }),
+        )
+        .route(
+            "/secret",
+            get(move || {
+                blocked.fetch_add(1, Ordering::SeqCst);
+                async { axum::response::Redirect::temporary("/allowed") }
+            }),
+        )
+        .route("/allowed", get(|| async { "article" }));
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let seed = format!("http://example.com:{}/", address.port());
+    let (status, result) = get_response(app, "/crawl?depth=1&exclude_paths=secret", &seed).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "{result}");
+    assert_eq!(result["pages"][1]["status"], "error");
+}
+
+#[tokio::test]
+async fn nofollow_blocks_refresh_and_map_discovery_without_hiding_the_page() {
+    let page =
+        "<meta http-equiv=refresh content='0;url=/hidden'><p>Door</p><a href='/hidden'>hidden</a>";
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hidden = hits.clone();
+    let site = Router::new()
+        .route(
+            "/door",
+            get(
+                move || async move { ([("x-robots-tag", "nofollow")], axum::response::Html(page)) },
+            ),
+        )
+        .route(
+            "/anchor",
+            get(|| async {
+                axum::response::Html(
+                    "<a href='/visible'>yes</a><a href='/hidden' rel='nofollow'>no</a>",
+                )
+            }),
+        )
+        .route(
+            "/hidden",
+            get(move || {
+                hidden.fetch_add(1, Ordering::SeqCst);
+                async { "hidden page" }
+            }),
+        );
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let base = format!("http://example.com:{}", address.port());
+    let door = format!("{base}/door");
+    let (_, scrape) = get_response(app.clone(), "/scrape", &door).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert_eq!(scrape["url"], door);
+    assert_eq!(scrape["robots"], "nofollow");
+    let (_, map) = get_response(app.clone(), "/map", &door).await;
+    assert_eq!(map["urls"], json!([]));
+    let (_, map) = get_response(app, "/map", &format!("{base}/anchor")).await;
+    assert_eq!(map["urls"].as_array().unwrap().len(), 1);
+    assert_eq!(map["urls"][0]["url"], format!("{base}/visible"));
+}
+
+#[tokio::test]
+async fn revalidation_applies_new_robots_headers_to_the_cached_body() {
+    let site = Router::new().route(
+        "/doc",
+        get(|headers: axum::http::HeaderMap| async move {
+            if headers.contains_key(header::IF_NONE_MATCH) {
+                (
+                    StatusCode::NOT_MODIFIED,
+                    [("x-robots-tag", "none"), ("cache-control", "max-age=60")],
+                    "",
+                )
+            } else {
+                (
+                    StatusCode::OK,
+                    [("etag", "\"1\""), ("cache-control", "max-age=0")],
+                    "article",
+                )
+            }
+        }),
+    );
+    let address = serve(site).await;
+    let app = app(&[("example.com".into(), address)]);
+    let url = format!("http://example.com:{}/doc", address.port());
+    for label in [
+        Value::Null,
+        json!("noindex,nofollow"),
+        json!("noindex,nofollow"),
+    ] {
+        let (status, result) = get_response(app.clone(), "/scrape", &url).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["robots"], label, "{result}");
     }
 }
