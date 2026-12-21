@@ -18,7 +18,7 @@ use rmcp::schemars::{self, JsonSchema};
 use scraper::{ElementRef, Html, Selector};
 use tokio::time::Instant;
 
-use crate::content::{parse_html, run_parser};
+use crate::content::{SourceLink, parse_html, run_parser};
 use crate::crawl::{crawlable_links_limited, sitemap_locations};
 use crate::fetch::PageReader;
 use crate::research::CancelToken;
@@ -48,36 +48,6 @@ const MAX_JSON_DEPTH: usize = 32;
 /// Nodes and text bytes one page may make the record builders visit. Nested
 /// tables and lists are read once per level, so size alone is no bound.
 const MAX_EXTRACTION_WORK: usize = 32 * 1024 * 1024;
-
-/// A candidate is an untrusted reference, never evidence that a read is allowed.
-#[derive(Clone, Debug, serde::Serialize, JsonSchema)]
-pub struct SourceLink {
-    pub url: String,
-    pub kind: SourceKind,
-}
-
-#[derive(Clone, Copy, Debug, serde::Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceKind {
-    Local,
-    Page,
-    Markdown,
-    Distribution,
-}
-
-/// Reject unusable references before displaying them. DNS, robots and every
-/// redirect are checked by the reader only when the caller selects the URL.
-pub(crate) fn source_url(input: &str) -> Option<reqwest::Url> {
-    if input.len() > 4096 || !input.contains("://") || input.chars().any(char::is_control) {
-        return None;
-    }
-    let mut url = reqwest::Url::parse(input).ok()?;
-    if !crate::fetch::is_fetchable(&url) || crate::network::url_has_credentials(&url) {
-        return None;
-    }
-    url.set_fragment(None);
-    (url.as_str().len() <= 4096).then_some(url)
-}
 
 /// Where one URL in a `/map` answer came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -118,6 +88,12 @@ pub struct MapReport {
     pub truncated: bool,
     /// URLs in discovery order, deduplicated and normalised.
     pub urls: Vec<MappedUrl>,
+    /// References advertised by the seed, separate from the site's crawl frontier.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<SourceLink>,
+    /// Final address of the advertising page after redirects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
     /// Sitemaps that could not be read, with a short reason.
     pub errors: Vec<String>,
     /// Wall time for the whole mapping — parity with `CrawlReport`.
@@ -435,16 +411,21 @@ async fn discover(
     } else {
         None
     };
+    let mut alternatives = Vec::new();
+    let mut source_url = None;
     if let Some((text, final_url, tags)) = seed_body {
+        source_url = Some(final_url.clone());
         let base = reqwest::Url::parse(&final_url).unwrap_or_else(|_| seed_url.clone());
         let parse = run_parser(move || seed_links(&text, &base, tags.as_deref()));
-        let links = match map_fetch(deadline, cancel, parse).await {
+        let (links, advertised) = match map_fetch(deadline, cancel, parse).await {
             Some(parsed) => parsed.and_then(|links| links).unwrap_or_else(|error| {
                 errors.push(format!("{seed}: {error}"));
-                Vec::new()
+                Default::default()
             }),
-            None => Vec::new(),
+            None => Default::default(),
         };
+        alternatives = advertised;
+        alternatives.truncate(limit);
         for link in links
             .into_iter()
             .filter(|link| options.accepts(&seed_url, link))
@@ -480,25 +461,34 @@ async fn discover(
         fallback_used: false,
         truncated,
         urls,
+        alternatives,
+        source_url,
         errors,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
 
 /// The pages a seed page leads to, normalised like the sitemap entries.
-fn seed_links(body: &str, base: &reqwest::Url, tags: Option<&str>) -> Result<Vec<String>, String> {
+fn seed_links(
+    body: &str,
+    base: &reqwest::Url,
+    tags: Option<&str>,
+) -> Result<(Vec<String>, Vec<SourceLink>), String> {
     let document = parse_html(body)?;
-    if crate::crawl::page_directives(&document, tags).nofollow {
-        return Ok(Vec::new());
+    let rules = crate::crawl::page_directives(&document, tags);
+    if rules.nofollow {
+        return Ok(Default::default());
     }
+    let advertised = crate::content::source_links(&document, base.as_str(), rules);
     // A `<meta http-equiv=refresh>` is a page-declared navigation like any
     // anchor — a redirect stub's target should appear in the map.
-    Ok(crate::content::meta_refresh_target(&document, Some(base))
+    let links = crate::content::meta_refresh_target(&document, Some(base))
         .into_iter()
         .chain(crawlable_links_limited(&document, base, MAX_SEED_LINKS))
         .take(MAX_SEED_LINKS)
         .filter_map(|link| crate::crawl::normalize_url(&link))
-        .collect())
+        .collect();
+    Ok((links, advertised))
 }
 
 async fn map_fetch<T>(

@@ -575,6 +575,8 @@ pub struct ScrapeResult {
     /// RSS/Atom/JSON-Feed type), resolved against the served URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feeds: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<crate::content::SourceLink>,
     /// Indexing restrictions the page asks for, merged from
     /// `<meta name=robots>` and `X-Robots-Tag` (e.g. `"noindex,nofollow"`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -843,6 +845,7 @@ pub(crate) async fn scrape_markup(
         // mislabel canonicals or relative hrefs.
         let base = crate::content::document_base(&document, &owned_url);
         let directives = crate::crawl::page_directives(&document, x_robots_tag.as_deref());
+        let alternatives = crate::content::source_links(&document, &owned_url, directives);
         let refresh = if directives.nofollow {
             None
         } else {
@@ -863,10 +866,8 @@ pub(crate) async fn scrape_markup(
             author: crate::content::page_author(&document),
             published: crate::content::page_published(&document),
             modified: crate::content::page_modified(&document),
-            feeds: {
-                let feeds = crate::content::feed_links(&document, base.as_ref());
-                (!feeds.is_empty()).then_some(feeds)
-            },
+            feeds: crate::content::feed_links(&alternatives),
+            alternatives,
             robots: directives.label(),
             alternates: {
                 let alternates = crate::content::language_alternates(&document, base.as_ref());

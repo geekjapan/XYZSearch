@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
+use crate::content::{SourceKind, source_url};
 use crate::fetch::{AcceptLanguage, ConditionalHeaders, ServedBody};
 use scraper::{Html, Selector};
 use serde_json::{Value, json};
@@ -117,11 +118,11 @@ struct Similar {
 }
 
 #[derive(Serialize, JsonSchema)]
-struct Items {
+pub(super) struct Items {
     source: String,
-    data: Vec<Value>,
+    pub(super) data: Vec<Value>,
     next_offset: Option<usize>,
-    truncated: bool,
+    pub(super) truncated: bool,
     note: String,
 }
 
@@ -194,6 +195,85 @@ struct Link {
     rel: String,
 }
 
+#[derive(Serialize, JsonSchema)]
+struct FeedPage {
+    #[serde(flatten)]
+    rows: Items,
+    scope: &'static str,
+    discovery_url: String,
+    source_url: String,
+    source_kind: SourceKind,
+    retrieved_at: String,
+    restrictions: Option<String>,
+}
+
+/// A feed is often served as generic XML. Determine its kind from the
+/// document, ignoring the declared type of the page that linked it.
+pub(super) fn feed_kind(body: &str, mime: &str) -> Option<SourceKind> {
+    use quick_xml::events::Event;
+    if mime == "application/feed+json" {
+        return Some(SourceKind::JsonFeed);
+    }
+    if !body
+        .trim_start_matches(['\u{feff}', ' ', '\r', '\t', '\n'])
+        .starts_with('<')
+    {
+        return None;
+    }
+    let mut reader = quick_xml::Reader::from_str(body);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(tag) | Event::Empty(tag) => {
+                return match tag.local_name().as_ref() {
+                    "rss" => Some(SourceKind::Rss),
+                    "feed" => Some(SourceKind::Atom),
+                    _ => None,
+                };
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn feed_rows(
+    kind: SourceKind,
+    body: &str,
+    base: &Url,
+    offset: usize,
+    limit: usize,
+) -> Result<Items, String> {
+    let data = if matches!(kind, SourceKind::JsonFeed) {
+        let feed: Value = serde_json::from_str(body).map_err(|_| "invalid JSON Feed")?;
+        let items = feed
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or("invalid JSON Feed")?;
+        items
+            .iter()
+            .take(ROW_CAP + 1)
+            .map(|item| {
+                let url = item.get("url").and_then(Value::as_str).and_then(source_url);
+                json!({
+                    "title": item["title"].as_str().unwrap_or_default(),
+                    "url": url.as_ref().map(Url::as_str),
+                    "published": item["date_published"].as_str().unwrap_or_default(),
+                    "updated": item["date_modified"].as_str().unwrap_or_default(),
+                })
+            })
+            .collect()
+    } else {
+        feed_entries(body, base)?
+    };
+    let args = Rows {
+        url: base.to_string(),
+        offset,
+        limit,
+    };
+    args.page(base.to_string(), data.into_iter())
+        .map(|rows| rows.0)
+}
+
 fn feed_entries(xml: &str, base: &Url) -> Result<Vec<Value>, String> {
     let feed: Feed = quick_xml::de::from_str(xml).map_err(|_| "invalid RSS or Atom XML")?;
     let entries = feed.channel.map(|c| c.items).unwrap_or(feed.entries);
@@ -208,7 +288,7 @@ fn feed_entries(xml: &str, base: &Url) -> Result<Vec<Value>, String> {
                     matches!(link.rel.as_str(), "" | "alternate") && !link.href.trim().is_empty()
                 })
                 .and_then(|link| base.join(link.href.trim()).ok())
-                .filter(crate::fetch::is_fetchable);
+                .and_then(|url| source_url(url.as_str()));
             json!({
                 "title":entry.title,
                 "url":url.as_ref().map(Url::as_str),
@@ -249,12 +329,52 @@ impl McpServer {
 #[tool_router(router=media_router,vis="pub(super)")]
 impl McpServer {
     #[tool(
-        description = "Return ordered RSS or Atom entries from a feed URL.",
+        description = "Return RSS, Atom or JSON Feed metadata with the actual feed URL and retrieval time. Linked articles are not read.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
-    async fn get_feed(&self, Parameters(a): Parameters<Rows>) -> Result<Json<Items>, String> {
-        let (xml, base) = self.media_body(&a.url).await?;
-        a.page(base.to_string(), feed_entries(&xml, &base)?.into_iter())
+    async fn get_feed(&self, Parameters(a): Parameters<Rows>) -> Result<Json<FeedPage>, String> {
+        self.media_permission(&a.url)?;
+        let (served, resolved, _, retrieved_at) = self
+            .pages
+            .explicit_read(None)
+            .served_resolved_with_origin(
+                &a.url,
+                None,
+                &AcceptLanguage::default(),
+                &ConditionalHeaders::NONE,
+            )
+            .await?;
+        let ServedBody::Markup {
+            body,
+            http,
+            x_robots_tag,
+            ..
+        } = served
+        else {
+            return Err("Expected a public feed".into());
+        };
+        let base = source_url(&resolved).ok_or("invalid final feed URL")?;
+        let mime = http.and_then(|h| h.content_type).unwrap_or_default();
+        let (source_kind, rows) = off_thread(move || {
+            let mime = mime
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let kind = feed_kind(&body, &mime).ok_or("Expected an RSS, Atom or JSON Feed")?;
+            Ok((kind, feed_rows(kind, &body, &base, a.offset, a.limit)?))
+        })
+        .await?;
+        Ok(Json(FeedPage {
+            rows,
+            scope: "metadata",
+            discovery_url: a.url,
+            source_url: resolved,
+            source_kind,
+            retrieved_at,
+            restrictions: x_robots_tag,
+        }))
     }
 
     #[tool(

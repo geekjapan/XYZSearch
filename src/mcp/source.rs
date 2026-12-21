@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Resolve exactly one selected public source, or list local URL candidates.
 use super::*;
-use crate::crawl::{Directives, WEB_AGENT, header_directives, page_directives};
-use crate::extract::{SourceKind, SourceLink, source_url};
+use crate::content::{SourceKind, SourceLink, source_url};
+use crate::crawl::page_directives;
 use crate::fetch::{AcceptLanguage, ConditionalHeaders, FetchError, ServedBody};
 use std::time::Instant;
 use url::Url;
@@ -29,6 +29,7 @@ enum Scope {
     #[default]
     Unavailable,
     UrlOnly,
+    Metadata,
     Body,
     Alternative,
 }
@@ -46,6 +47,8 @@ struct Resolution {
     error_kind: Option<&'static str>,
     retry_after_seconds: Option<u64>,
     alternatives: Vec<SourceLink>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    entries: Vec<serde_json::Value>,
     suggestions: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
@@ -90,19 +93,16 @@ impl Resolution {
         self.scope = Scope::Body;
     }
 
-    async fn read(&mut self, body: ServedBody, limit: usize) -> Result<(), String> {
-        let tags = match &body {
-            ServedBody::Markup { x_robots_tag, .. } | ServedBody::Pdf { x_robots_tag, .. } => {
-                x_robots_tag
-            }
-            ServedBody::NotModified { .. } => return Err("unexpected 304".into()),
-        };
-        let mut directives = tags
-            .as_deref()
-            .map(|v| header_directives(v, WEB_AGENT))
-            .unwrap_or_default();
+    async fn read(&mut self, body: ServedBody, args: &Resolve) -> Result<(), String> {
+        let limit = args.max_chars;
+        let count = args.limit;
         match body {
-            ServedBody::Pdf { bytes, .. } => {
+            ServedBody::Pdf {
+                bytes,
+                x_robots_tag,
+                ..
+            } => {
+                self.restrictions = x_robots_tag;
                 self.source_kind = Some(SourceKind::Distribution);
                 self.body(
                     crate::fetch::pdf::extract(bytes, limit + 1).await?,
@@ -116,6 +116,12 @@ impl Resolution {
                 x_robots_tag,
                 ..
             } => {
+                self.restrictions = x_robots_tag.clone();
+                let base = self
+                    .source_url
+                    .as_deref()
+                    .and_then(source_url)
+                    .ok_or("invalid final source URL")?;
                 let media_type = http.and_then(|h| h.content_type).unwrap_or_default();
                 let mime = media_type
                     .split(';')
@@ -123,32 +129,51 @@ impl Resolution {
                     .unwrap_or_default()
                     .trim()
                     .to_ascii_lowercase();
-                self.source_kind = Some(match mime.as_str() {
-                    "text/markdown" => SourceKind::Markdown,
-                    "text/html" | "application/xhtml+xml" | "" => SourceKind::Page,
-                    _ => SourceKind::Distribution,
-                });
-                let (text, truncated, restrictions) = off_thread(move || {
-                    if matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "") {
+                if let Some(kind) = media::feed_kind(&body, &mime) {
+                    let rows =
+                        off_thread(move || media::feed_rows(kind, &body, &base, 0, count)).await?;
+                    self.scope = Scope::Metadata;
+                    self.reason = Some("Feed metadata only. Linked originals were not read.");
+                    self.source_kind = Some(kind);
+                    self.entries = rows.data;
+                    self.truncated = rows.truncated;
+                } else if matches!(
+                    mime.as_str(),
+                    "application/rss+xml" | "application/atom+xml"
+                ) {
+                    return Err("invalid feed".into());
+                } else if matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "") {
+                    self.source_kind = Some(SourceKind::Page);
+                    let (text, rules, mut links) = off_thread(move || {
                         let html = crate::content::parse_html(&body)?;
                         let rules = page_directives(&html, x_robots_tag.as_deref());
+                        let links = crate::content::source_links(&html, base.as_str(), rules);
                         Ok((
                             crate::content::main_text_limited(&html, limit),
-                            false,
                             rules,
+                            links,
                         ))
-                    } else {
-                        let document = crate::content::render_document(&mime, &body, limit);
-                        Ok((document.markdown, document.truncated, Directives::default()))
-                    }
-                })
-                .await?;
-                directives.merge(restrictions);
-                self.body(text, limit, truncated);
+                    })
+                    .await?;
+                    self.restrictions = rules.label();
+                    self.truncated = links.len() > count;
+                    links.truncate(count);
+                    self.alternatives = links;
+                    self.body(text, limit, self.truncated);
+                } else {
+                    self.source_kind = Some(match mime.as_str() {
+                        "text/markdown" | "text/x-markdown" => SourceKind::Markdown,
+                        _ => SourceKind::Distribution,
+                    });
+                    let document = off_thread(move || {
+                        Ok(crate::content::render_document(&mime, &body, limit))
+                    })
+                    .await?;
+                    self.body(document.markdown, limit, document.truncated);
+                }
             }
-            ServedBody::NotModified { .. } => unreachable!(),
+            ServedBody::NotModified { .. } => return Err("unexpected 304".into()),
         }
-        self.restrictions = directives.label();
         Ok(())
     }
 }
@@ -258,7 +283,7 @@ impl McpServer {
             Ok((served, resolved, _, fetched_at)) => {
                 result.source_url = Some(resolved);
                 result.retrieved_at = Some(fetched_at);
-                if result.read(served, args.max_chars).await.is_err() {
+                if result.read(served, args).await.is_err() {
                     result.unavailable("body", "The source could not be read.");
                 } else if args.alternative_url.is_some() && matches!(result.scope, Scope::Body) {
                     result.scope = Scope::Alternative;

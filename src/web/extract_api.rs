@@ -266,6 +266,8 @@ mod tests {
             used_sitemap: true,
             fallback_used: false,
             truncated: false,
+            source_url: None,
+            alternatives: vec![],
             urls: vec![crate::extract::MappedUrl {
                 url: "https://example.com/a".into(),
                 depth: 1,
