@@ -13,6 +13,12 @@
 
 `tools/retirement.py` は専用サービスの JSON ジャーナルを標準入力から読む。集計は UTC 日、固定の操作名・転送先・理由、成功（2xx）と失敗の件数、所要時間の合計と最大（ミリ秒）だけを残す。平均は合計を成功と失敗の合計件数で割る。自由記述の理由、検索語、本文、ジョブ ID、利用者、認証情報は出力しない。未対応、準備未完了、移行段階・権限確認を分け、理由のない旧ログは不明に分類する。古いログの `other` を具体的な操作へ推測変換しない。
 
+同じ JSON オブジェクトに重複するキーがある場合や、数値に `NaN`、`Infinity`、`-Infinity` がある場合は、ジャーナルの該当行を未分類として集計対象から外す。`--checks` のファイルに同じ問題があれば、項目名や値を表示せず終了コード 2 を返す。
+
+転送先と理由が矛盾する記録も未分類とし、停止可とは判定せず、再評価の最短時刻を算出しない。旧系への転送が明確で理由だけが不正な場合は、転送件数と時刻を残す。理由は `buckets` で `invalid`、`old_by_cause` で `unknown` とし、旧形式の理由欠落件数には含めない。ダッシュボードではこの転送を日別件数に含め、集計対象から外した行と区別する。
+
+理由を記録した行では、予備系への転送は `search` に限り、互換要求の変換（`translated`）は `search`、`map`、`scrape`、`scrape_v1` に限る。これらの条件に反する行や、`blocked` で成功（2xx）を記録した行も未分類とする。
+
 ```sh
 sudo journalctl -u xyzsearch-edge --no-pager -o json --output-fields=MESSAGE,_COMM \
   --since "$WINDOW_START" --until "$WINDOW_END" | python3 tools/retirement.py

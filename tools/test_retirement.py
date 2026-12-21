@@ -1,8 +1,13 @@
 """Offline checks of the retirement report. All operations use synthetic data."""
 import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
 
-from retirement import report, utc
+from retirement import dashboard, report, utc
 
 DAY = 86400
 T = 1700000000
@@ -29,7 +34,6 @@ def series(days=7):
 
 class RetirementTests(unittest.TestCase):
     def test_dashboard_retains_seven_utc_days_of_counts_only(self):
-        from retirement import dashboard
         rows = series() + [
             event('backend=firecrawl route=search status=503 ms=1', END),
             event('backend=standby route=search status=200 ms=2 reason=primary_unreachable', END),
@@ -90,6 +94,96 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(refused['missing_reason'], 1)
         self.assertEqual(data['unclassified'], 0)
         self.assertFalse(data['eligible'])
+
+    def test_reasons_must_match_the_destination(self):
+        valid = series() + [
+            event(OK.replace('native', 'translated')),
+            event('backend=standby route=search status=200 ms=4 reason=primary_unreachable'),
+            event('backend=none route=search status=422 ms=0 reason=blocked')]
+        self.assertTrue(report(valid, CLEAR, now=END)['eligible'])
+        for backend, reason in [('xyzsearch', 'cycle'), ('xyzsearch', 'not_ready'),
+                                ('xyzsearch', 'legacy_only'), ('xyzsearch', 'unverified_identity'),
+                                ('xyzsearch', 'primary_unreachable'), ('standby', 'native'),
+                                ('standby', 'blocked'), ('none', 'translated')]:
+            with self.subTest(backend=backend, reason=reason):
+                bad = event(OK.replace('xyzsearch', backend).replace('native', reason))
+                data = report(valid + [bad], CLEAR, now=END)
+                self.assertFalse(data['eligible'])
+                self.assertEqual(data['unclassified'], 1)
+                self.assertEqual(data['blocked_handoffs'], 0)
+                self.assertIsNone(data['observation']['not_before_utc'])
+        cycle = event('backend=none route=search status=508 ms=0 reason=cycle')
+        data = report(valid + [cycle], CLEAR, now=END)
+        self.assertFalse(data['eligible'])
+        self.assertEqual(data['blocked_handoffs'], 1)
+        self.assertEqual(data['unclassified'], 0)
+
+    def test_operation_and_status_must_match_the_reason(self):
+        valid = series() + [event(OK.replace('route=search', 'route=batch'))]
+        for op in ('search', 'map', 'scrape', 'scrape_v1'):
+            valid.append(event(f'backend=xyzsearch route={op} status=200 ms=1 reason=translated'))
+        self.assertTrue(report(valid, CLEAR, now=END)['eligible'])
+        for message in ('backend=standby route=crawl status=200 ms=1 reason=primary_unreachable',
+                        'backend=xyzsearch route=batch status=200 ms=1 reason=translated',
+                        'backend=none route=search status=200 ms=1 reason=blocked',
+                        'backend=none route=search status=299 ms=1 reason=blocked'):
+            with self.subTest(message=message):
+                data = report(valid + [event(message)], CLEAR, now=END)
+                self.assertFalse(data['eligible'])
+                self.assertEqual(data['unclassified'], 1)
+                self.assertIsNone(data['observation']['not_before_utc'])
+                historical = report([event(message.split(' reason=')[0])], now=END)
+                self.assertEqual(historical['missing_reason'], 1)
+                self.assertEqual(historical['unclassified'], 0)
+
+    def test_contradictory_reason_keeps_the_legacy_dispatch_without_attributing_it(self):
+        bad = event(OK.replace('xyzsearch', 'firecrawl'), END)
+        data = report(series() + [bad], CLEAR, now=END)
+        self.assertEqual(data['old_dispatches'], 1)
+        self.assertEqual(data['old_by_cause'], {'unknown': 1})
+        self.assertEqual(data['observation']['last_legacy_utc'], utc(END))
+        self.assertIsNone(data['observation']['not_before_utc'])
+        self.assertEqual(data['missing_reason'], 0)
+        self.assertEqual(data['unclassified'], 1)
+        self.assertFalse(data['eligible'])
+        export = dashboard([bad, '{}'], now=END)
+        self.assertEqual(export['unclassified'], 1)
+        self.assertEqual(export['days'], [dict(day=END // DAY * DAY, requests=1,
+                         firecrawl=1, standby=0, blocked=0, missing_reason=0)])
+
+    def test_ambiguous_journal_records_cannot_hide_a_handoff(self):
+        legacy = 'backend=firecrawl route=search status=200 ms=4 reason=legacy_only'
+        for field in [r'"\u004dESSAGE":' + json.dumps(legacy), '"__REALTIME_TIMESTAMP":"0"',
+                      '"extra":{"private-fixture":1,"private-fixture":2}', '"extra":NaN']:
+            row = '{' + field + ',' + event(OK)[1:]
+            data = report(series() + [row], CLEAR, now=END)
+            self.assertFalse(data['eligible'])
+            self.assertEqual(data['requests'], len(series()))
+            self.assertEqual(data['unclassified'], 1)
+            self.assertIsNone(data['observation']['not_before_utc'])
+            self.assertNotIn('private-fixture', json.dumps(data))
+
+    def test_cli_rejects_ambiguous_attestations_without_echoing_input(self):
+        end = int(time.time()) - 1
+        start = end - 7*DAY
+        rows = '\n'.join(event(OK, start+i*DAY) for i in range(8))
+        checks = json.dumps(dict(CLEAR, first_utc=utc(start), last_utc=utc(end)))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'checks.json'
+            cmd = [sys.executable, Path(__file__).with_name('retirement.py'),
+                   '--checks', path, '--require-eligible']
+            path.write_text(checks)
+            result = subprocess.run(cmd, input=rows, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertTrue(json.loads(result.stdout)['eligible'])
+            for field in [r'"\u0070ending_jobs":1', '"clients_verified":false',
+                          '"private-fixture":0,"private-fixture":1', '"private-fixture":Infinity']:
+                path.write_text('{' + field + ',' + checks[1:])
+                result = subprocess.run(cmd, input=rows, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('cannot read attestation', result.stderr)
+                self.assertNotIn('private-fixture', result.stderr)
 
     def test_last_handoff_restarts_the_lower_bound_even_in_an_unordered_journal(self):
         legacy = 'backend=firecrawl route=search status=200 ms=3 reason=unknown_field'
