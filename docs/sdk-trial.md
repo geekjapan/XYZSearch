@@ -48,9 +48,13 @@
 ```sh
 export FIRECRAWL_SDK_PYTHON="$VIRTUAL_ENV/bin/python"
 "$FIRECRAWL_SDK_PYTHON" tools/test_sdk_trial.py
+cargo build --locked --bin xyzsearch --bin rustxng-wikidump
+"$FIRECRAWL_SDK_PYTHON" tools/test_v2.py "${CARGO_TARGET_DIR:-target}/debug/xyzsearch" --firecrawl-sdk
 cargo test --locked --test sdk_lifecycle python_sdk_lifecycle -- --ignored --nocapture
 (cd deploy/cutover && go test -race ./... && go vet ./...)
 ```
+
+[`--firecrawl-sdk` の検索試験](../tools/test_v2.py) は、一時的な自前索引に対して検索のみを許可した認証で `sources=["web"]` を SDK に渡し、先頭の URL を確認する。[`tools/verify-local.sh`](../tools/verify-local.sh) でも `FIRECRAWL_SDK_PYTHON` を指定すると実行する。詳細は [検索元と権限の比較結果](retirement.md#sdk-の検索元指定と権限の再試験) を参照。
 
 [SDK 試験](../tools/test_sdk_lifecycle.py)は実行ごとに別の保存領域とテスト用の公開名を割り当て、接続をループバックの模擬サイトに固定する。重複 URL、部分失敗、キャンセル、再起動後の回収、期限切れ、別所有者の拒否、投稿後のタイムアウトを含める。[完了通知の試験](../tools/test_sdk_completion.py)はモデル、スキーマ検証、ブラウザー、受信先を模擬し、4種類のイベントと繰り返し照会時の件数を確認する。実際の有料モデルや第三者への送信は行わない。
 
