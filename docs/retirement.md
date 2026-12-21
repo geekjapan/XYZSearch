@@ -19,7 +19,17 @@
 
 旧系への転送が明確で理由だけが不正な場合は、未分類でも転送件数と時刻を残す。未知の値や、値が空の `reason=` も含む。理由は `buckets` で `invalid`、`old_by_cause` で `unknown` とし、旧形式の理由欠落件数には含めない。ダッシュボードではこの転送を日別件数に含める。
 
-理由を記録した行では、予備系への転送は `search` に限り、互換要求の変換（`translated`）は `search`、`map`、`scrape`、`scrape_v1` に限る。`blocked` はゲートウェイの [経路判定](../deploy/cutover/proxy.go) と [リクエスト検査](../deploy/cutover/request.go) が返す HTTP 400、403、413、415、422 に限る。これらの条件に反する行は未分類とする。ゲートウェイは [旧系への転送を遮断した場合](../deploy/cutover/retirement.go) に元の転送理由を保持し、循環は `cycle` と記録する。
+理由を記録した行では、予備系への転送は `search` に限り、互換要求の変換（`translated`）は `search`、`map`、`scrape`、`scrape_v1` に限る。`blocked` はゲートウェイの [経路判定](../deploy/cutover/proxy.go) と [リクエスト検査](../deploy/cutover/request.go) が返す HTTP 400、403、413、415、422 に限る。[旧系への転送を遮断した場合](../deploy/cutover/retirement.go) は `backend=none` のまま元の転送理由を保持する。理由と HTTP ステータスの対応を次の表で示す。
+
+| 理由 | HTTP ステータス |
+| --- | ---: |
+| `unverified_identity` | 403 |
+| `legacy_only` | 409 |
+| `rollout_stage`、`not_ready` | 503 |
+| `noncanonical`、`content`、`unknown_field`、`unsupported_value`、`unsupported_locale`、`source_combination` | 422 |
+| `cycle`（同じ入口に戻った連携要求） | 508 |
+
+条件に反する行は未分類とし、成功数や再評価日の計算に使わない。実際に転送した `backend=firecrawl` にはこの表を適用しない。例えば準備が整わず旧系へ送った要求には、旧系が返した200をそのまま記録できる。
 
 ```sh
 sudo journalctl -u xyzsearch-edge --no-pager -o json --output-fields=MESSAGE,_COMM \
