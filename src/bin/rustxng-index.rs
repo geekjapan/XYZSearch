@@ -737,6 +737,7 @@ fn cmd_embed(
     allow_private: bool,
     batch_size: usize,
 ) -> Result<(), String> {
+    LocalIndex::ensure_unpublished(index_dir)?;
     let Some(embedding_url) = embedding_url else {
         return Err("--embed needs --embedding-url <URL>; nothing was embedded".to_string());
     };

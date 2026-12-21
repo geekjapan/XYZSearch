@@ -69,6 +69,7 @@ pub fn try_lock_schedule(index_dir: &Path) -> Result<ScheduleLock, String> {
 }
 
 fn open_lock(index_dir: &Path) -> Result<(PathBuf, File), String> {
+    super::LocalIndex::ensure_unpublished(index_dir)?;
     let path = schedule_lock_path(index_dir)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| format!("create {parent:?}: {error}"))?;

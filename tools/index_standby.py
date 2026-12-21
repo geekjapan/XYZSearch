@@ -50,11 +50,7 @@ def copy_generation(args, base, dest, stamp):
         file = target / name
         file.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
         shutil.copyfile(folder / name, file)
-        with file.open('rb') as src:
-            os.fsync(src.fileno())
-    for directory in sorted((p for p in target.rglob('*') if p.is_dir()), reverse=True):
-        releases.sync_dir(directory)
-    releases.sync_dir(target)
+    releases.sync_generation(target)
     releases.checked(argparse.Namespace(store=dest, indexer=args.indexer), stamp)
     return target
 
@@ -121,6 +117,8 @@ def sync(args):
         if grants.exists() and json.loads(grants.read_bytes())['verified_at'] > state['verified_at']:
             raise ValueError('older authorization snapshot')
         active, previous = releases.references(args.store)
+        if active:
+            releases.checked(args, active)
         staged = copy_generation(args, args.bundle, Path(tmp), stamp)
         if not (parent / stamp).exists():
             staged.rename(parent / stamp)

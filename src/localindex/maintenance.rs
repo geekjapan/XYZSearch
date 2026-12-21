@@ -1251,6 +1251,7 @@ fn write_hashed(
 }
 
 pub(super) fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    LocalIndex::ensure_unpublished(parent_dir(path))?;
     let write = || -> std::io::Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(parent_dir(path))?;
         file.write_all(content)?;
@@ -1314,6 +1315,7 @@ fn reject_overlap(source: &Path, destination: &Path) -> Result<(), String> {
 }
 
 pub(super) fn lock_operation(path: &Path) -> Result<File, String> {
+    LocalIndex::ensure_unpublished(path)?;
     let parent = parent_dir(path);
     std::fs::create_dir_all(parent).map_err(|error| format!("create {parent:?}: {error}"))?;
     let lock = sibling(path, "rxng-op.lock")?;

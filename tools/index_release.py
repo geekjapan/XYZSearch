@@ -49,6 +49,17 @@ def sync_dir(directory):
         os.close(fd)
 
 
+def sync_generation(folder):
+    """Flush children before the directory is published by rename."""
+    for path in folder.rglob('*'):
+        if path.is_file():
+            with path.open('rb') as handle:
+                os.fsync(handle.fileno())
+    for directory in sorted((p for p in folder.rglob('*') if p.is_dir()), reverse=True):
+        sync_dir(directory)
+    sync_dir(folder)
+
+
 def references(store):
     path = store / 'xyz-active'
     if path.is_symlink():
@@ -183,14 +194,7 @@ def prepare(args, previous):
         manifest.write_text(json.dumps(dict(format_version=1, documents=args.expected_docs,
                                             files=files(tmp)), sort_keys=True))
         stamp = sha(manifest)
-        # Persist all contents before making the directory or either pointer visible.
-        for path in tmp.rglob('*'):
-            if path.is_file():
-                with path.open('rb') as f:
-                    os.fsync(f.fileno())
-        for directory in sorted((p for p in tmp.rglob('*') if p.is_dir()), reverse=True):
-            sync_dir(directory)
-        sync_dir(tmp)
+        sync_generation(tmp)
         if not (parent / stamp).exists():
             tmp.rename(parent / stamp)
             sync_dir(parent)
@@ -251,6 +255,8 @@ def execute(argv=None):
         if args.action == 'status':
             if active:
                 checked(args, active)
+            if previous:
+                checked(args, previous)
             return dict(active=active, previous=previous)
         if args.bootstrap != (active is None) or (args.bootstrap and previous):
             raise ValueError('bootstrap must be used only on the initial publication')
@@ -262,6 +268,16 @@ def execute(argv=None):
             if not previous:
                 raise ValueError('no previous release')
             checked(args, previous)
+            try:
+                checked(args, active)
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                if args.pid:
+                    raise ValueError('repair a damaged release with an offline rollback') from None
+                # No other generation has been verified. Preserve the recovery
+                # reference even across interruption between these two renames.
+                set_pointer(args.store, 'xyz-previous', previous)
+                set_pointer(args.store, 'xyz-active', previous)
+                return dict(active=previous, previous=None)
             target = previous
         else:
             quality = checked(args, active) if active else None

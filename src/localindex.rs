@@ -191,6 +191,16 @@ impl LocalIndex {
         self.generation.as_deref()
     }
 
+    /// Fail before starting maintenance or transmitting documents for embedding.
+    /// This checks the release boundary, not operating-system permissions.
+    pub fn ensure_unpublished(path: &Path) -> Result<(), String> {
+        let path = maintenance::resolve(path)?;
+        if release::sealed(&path) || release::managed(&path)? {
+            return Err("published index generations are read-only".into());
+        }
+        Ok(())
+    }
+
     /// Open the index for writing. Only one process may hold this at a time.
     pub fn open_for_write(path: &Path) -> Result<Self, String> {
         Self::open_inner(path, true, true)
@@ -204,9 +214,6 @@ impl LocalIndex {
         let path = maintenance::resolve(path)?;
         let path = path.as_path();
         let immutable = release::sealed(path);
-        if writable && (immutable || release::managed(path)?) {
-            return Err("published index generations are read-only".into());
-        }
         let operation_lock = writable
             .then(|| maintenance::lock_operation(path))
             .transpose()?;
