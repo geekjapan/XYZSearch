@@ -6,7 +6,10 @@ import unittest
 from zipfile import ZipFile, ZipInfo
 import zlib
 
-from developer_archives import build
+if __package__:
+    from .developer_archives import build
+else:
+    from developer_archives import build
 
 
 class DeveloperArchivesTests(unittest.TestCase):

@@ -15,8 +15,12 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 import zlib
 
-from archive_policy import Robots
-from manual_archives import digest, line, prose
+if __package__:
+    from .archive_policy import Robots
+    from .manual_archives import digest, line, prose
+else:
+    from archive_policy import Robots
+    from manual_archives import digest, line, prose
 
 
 PINS = Path(__file__).resolve().parents[1] / 'docs/developer-sources.json'
