@@ -8,6 +8,7 @@ from collections import Counter
 import gzip
 import hashlib
 import html
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -24,6 +25,42 @@ PINS = Path(__file__).resolve().parents[1] / 'docs/manual-sources.json'
 BOOK = {'en': 'https://doc.rust-lang.org/book/', 'ja': 'https://doc.rust-jp.rs/book-ja/'}
 MDN = {'en': 'https://developer.mozilla.org/en-US/docs/', 'ja': 'https://developer.mozilla.org/ja/docs/'}
 LANGS = {'en': 'en-US', 'ja': 'ja'}
+PRODUCT = 'XYZSearch'
+INDEX_RESTRICTION = re.compile(r'\b(?:noindex|none|nosnippet|max-snippet|noarchive|no-store)\b', re.I)
+
+
+def robots_content(attrs):
+    name = (attrs.get('name') or '').strip().lower()
+    return (attrs.get('content') or '') if name in ('robots', PRODUCT.lower()) else ''
+
+
+def restricted_meta(attrs):
+    return ((attrs.get('http-equiv') or '').strip().lower() == 'refresh'
+            or INDEX_RESTRICTION.search(robots_content(attrs)) is not None)
+
+
+class PagePolicy(HTMLParser):
+    def __init__(self, page):
+        super().__init__()
+        self.restricted = False
+        self.nofollow = False
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if 'data-nosnippet' in fields:
+            self.restricted = True
+        if tag == 'meta':
+            if restricted_meta(fields):
+                self.restricted = True
+            if re.search(r'\b(nofollow|none)\b', robots_content(fields), re.I):
+                self.nofollow = True
+
+
+def hidden(page, *, follow_links=False):
+    policy = PagePolicy(page)
+    return policy.restricted or (follow_links and policy.nofollow)
 
 
 def digest(path):
@@ -71,6 +108,8 @@ def prose(text):
         elif not re.match(r'\[[^]]+\]:', line):
             lines.append(line.lstrip('#> '))
     text = ' '.join(lines)
+    if re.search(r'(?i)<meta\b|data-nosnippet', text) and hidden(re.sub(r'`[^`]*`', '', text)):
+        return ''
     text = re.sub(r'\{\{[^{}]*\}\}|</?[A-Za-z][^>]*>', ' ', text)
     text = re.sub(r'!?\[([^][]+)\](?:\([^)]*\)|\[[^]]*\])', r'\1', text)
     text = re.sub(r'\x60+|\*{1,2}', '', text)
@@ -152,7 +191,7 @@ def website(files, lang, root):
     base = '/' if lang == 'en' else '/ja/'
     source = (root / f'rust-{lang}.html').read_text()
     title = re.search(r'(?is)<title>\s*([^<]+)</title>', source)
-    if not title or re.search('(?i)noindex', source):
+    if not title or hidden(source, follow_links=True):
         raise ValueError('unconfirmed Rust homepage')
     directory = f'locales/{LANGS[lang]}/'
     common = files[directory + 'common.ftl']
@@ -227,6 +266,8 @@ def pages(root, target, key, pin, published, counts):
         toc = (root / f'toc-{lang}.html').read_text()
         host = BOOK[lang].split('/')[2]
         rules = publication_rules(root / f'{host}.robots')
+        if PagePolicy(toc).nofollow:
+            raise ValueError('book contents page forbids following links')
         if not rules.allowed(BOOK[lang]):
             raise ValueError('book root disallowed or robots.txt unverified')
         entries = {entry for entry in re.findall(r'href="([a-z0-9-]+\.html)"', toc)
