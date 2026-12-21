@@ -74,7 +74,7 @@ async function harness(t, html = pageHtml) {
 
 test('scoped role references bind to the observed control, owner and document', { skip: !!measure }, async t => {
   process.env.XYZ_BROWSER_TTL_MS = '3500';
-  const { request, clicks, pages } = await harness(t);
+  const { request, clicks, pages, requests } = await harness(t);
   const initial = await request('create');
   assert.equal(initial.accessibility, undefined);
   const { id } = initial;
@@ -202,6 +202,23 @@ test('scoped role references bind to the observed control, owner and document', 
     await request('close', { id });
   });
 
+  await t.test('reading a page does not instantiate its custom elements or send another request', async () => {
+    const { id } = await request('create');
+    const page = pages.at(-1);
+    await page.evaluate(() => {
+      window.instances = 0;
+      customElements.define('fixture-component', class extends HTMLElement {
+        constructor() { super(); window.instances++; }
+      });
+      document.body.append(document.createElement('fixture-component'));
+    });
+    const before = requests.length;
+    await request('interact', { id, accessibility: display });
+    assert.equal(await page.evaluate(() => window.instances), 1);
+    assert.equal(requests.length, before);
+    await request('close', { id });
+  });
+
   const gate = await request('create', { accessibility: display });
   await pages.at(-1).locator('#first').evaluate(el => {
     el.onclick = () => {
@@ -215,6 +232,18 @@ test('scoped role references bind to the observed control, owner and document', 
   assert.equal(blocked.challenged, true);
   assert.deepEqual(clicks, ['toggle', 'toggle', 'second', 'first', 'first']);
   await request('interact', { id: gate.id }, 404);
+
+  const localized = await request('create', { accessibility: display });
+  await pages.at(-1).locator('#first').evaluate(el => {
+    el.onclick = () => {
+      document.body.innerHTML = '<h1>本人確認</h1><p>人間であることを確認してください。</p><button id="continue">次へ</button>';
+    };
+  });
+  const challenge = await request('interact', { id: localized.id, actions: [
+    { type: 'click', selector: '#first' }, { type: 'click', selector: '#continue' },
+  ] }, 502);
+  assert.equal(challenge.challenged, true);
+  assert.equal(clicks.at(-1), 'first');
 
   const expires = await request('create', { accessibility: display });
   await new Promise(resolve => setTimeout(resolve, 3650));
