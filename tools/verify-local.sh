@@ -14,7 +14,6 @@ fi
 if [[ "${FIREFOX_TEST:-0}" == 1 ]]; then
   (cd tools/page-renderer && npm test)
   cargo test --locked --test source_resolution rendered_noindex_is_not_cached -- --ignored
-  cargo test --locked --test access_pages visibility_uses_computed_styles -- --ignored
   cargo test --locked --test rendered_pages --test scrape_api -- --ignored --test-threads=1
   cargo test --locked --test access_pages -- --ignored --exact visibility_uses_computed_styles_without_rewriting_a_rendered_snapshot
 fi
@@ -48,6 +47,7 @@ python3 tools/test_browser_policy.py
 python3 tools/test_access.py "$binary"
 python3 tools/test_v2.py "$binary"
 python3 tools/test_compare_firecrawl.py
+python3 tools/test_retirement.py
 python3 tools/test_evaluate_search.py
 python3 tools/test_quality_gate.py
 python3 tools/test_python_docs.py
