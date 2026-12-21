@@ -31,12 +31,34 @@
 
 条件に反する行は未分類とし、成功数や再評価日の計算に使わない。実際に転送した `backend=firecrawl` にはこの表を適用しない。例えば準備が整わず旧系へ送った要求には、旧系が返した200をそのまま記録できる。
 
-```sh
-sudo journalctl -u xyzsearch-edge --no-pager -o json --output-fields=MESSAGE,_COMM \
-  --since "$WINDOW_START" --until "$WINDOW_END" | python3 tools/retirement.py
+観測期間を UTC で固定し、収集元の正常終了とログ保持期間を確認する。次の例は Bash で実行する。作業先には集計と確認表だけを残す。パイプの途中で読み取りが失敗した場合は、たとえ末尾に判定が表示されても利用しない。
+
+```bash
+set -euo pipefail
+umask 077
+report_dir=$(mktemp -d)
+read_gateway_window() {
+  sudo journalctl -u xyzsearch-edge --no-pager -o json --output-fields=MESSAGE,_COMM \
+    --since "${WINDOW_START:?UTC start}" --until "${WINDOW_END:?UTC end}"
+}
+read_gateway_window | python3 tools/retirement.py > "$report_dir/window.json"
+python3 - "$report_dir" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, "tools")
+from retirement import CONFIRM, ZERO
+folder = Path(sys.argv[1])
+window = json.loads((folder / "window.json").read_bytes())
+checks = {key: window[key] for key in ("first_utc", "last_utc")}
+for key in ("longest_cycle_seconds", *CONFIRM, *ZERO, "rollback_seconds"):
+    checks[key] = None
+with (folder / "checks.json").open("x") as out:
+    print(json.dumps(checks, indent=2), file=out)
+PY
+printf '%s\n' "$report_dir"
 ```
 
-対象期間は固定し、収集元の正常終了とログ保持期間を確認する。監査時は同じ期間で `--checks checks.json --require-eligible` を追加する。JSON に個人情報、接続名、ジョブ ID、資格情報を入れない。確認できた項目だけ次の形式で記録する。未知の項目は省略するか null を指定する。
+`checks.json` の時刻は集計された要求の最初と最後に合わせた。確認できた項目だけ記入する。個人情報、接続名、ジョブ ID、資格情報を入れない。未確認なら `null` を残す。日次であれば最長周期の値を86400にする。定期処理を実際に観察したかどうかは別に確認する。
 
 | 項目 | 確認内容 |
 | --- | --- |
@@ -48,7 +70,14 @@ sudo journalctl -u xyzsearch-edge --no-pager -o json --output-fields=MESSAGE,_CO
 | `legacy_attempts_under_isolation`, `duplicate_submissions`, `credential_leaks` | 隔離中の接続試行数、二重投稿数、誤送信数 |
 | `rollback_seconds` | 直前の正常経路で新規検索が完了するまでの秒数 |
 
-日をまたぐ観測は最初と最後の記録間が7日以上かつ最長周期以上であることを要求する。空白の UTC 日、24時間超前に終了した記録、期間違い、未分類・旧系転送・遮断された転送、未確認項目、残件、300秒を超える復旧はそれぞれ `blockers` に出る。出力の `eligible` は確認材料に限る。サービスや設定を変える機能はない。
+同じシェルで、対象期間を変えずに再判定する。
+
+```bash
+read_gateway_window | python3 tools/retirement.py \
+  --checks "$report_dir/checks.json" --require-eligible
+```
+
+集計コマンドに `--require-eligible` を付けると停止条件がそろった場合だけ終了コード0になる。未達なら1、確認表の読み取りに失敗すると2を返す。日をまたぐ観測は最初と最後の記録間が7日以上かつ最長周期以上であることを要求する。空白の UTC 日、24時間超前に終了した記録、期間違い、未分類・旧系転送・遮断された転送、未確認項目、残件、300秒を超える復旧はそれぞれ `blockers` に出る。出力の `eligible` は確認材料に限る。サービスや設定を変える機能はない。
 
 ### 再評価できる最短時刻
 
