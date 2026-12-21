@@ -8,7 +8,7 @@
 //!   rustxng-index search --index ./index-data "tokio runtime"
 //!   rustxng-index stats --index ./index-data
 //!   rustxng-index schedule --index ./index-data
-//!   rustxng-index verify|compact|backup DEST|restore FROM|migrate --index ./index-data
+//!   rustxng-index inventory|verify|compact|backup DEST|restore FROM|migrate --index ./index-data
 //!   rustxng-index upsert-url URL --title T --body B --index ./index-data
 //!   rustxng-index import-jsonl FILE --index ./index-data
 //!   rustxng-index delete-url URL --index ./index-data
@@ -118,6 +118,7 @@ stats (also --stats)
 schedule (also --schedule, --report-schedule)
   --index DIR             index directory (default index-data)
 
+inventory --index DIR    list committed v4 URLs, languages and content hashes as JSON
 verify (also --verify)   check the index, print a JSON report, exit non-zero
   --index DIR             when the report is not ok
 compact (also --compact) merge all segments into one, print a JSON report
@@ -172,8 +173,8 @@ fn main() {
                 _ => report_schedule(&options),
             })
         }
-        "verify" | "compact" | "backup" | "restore" | "migrate" | "upsert-url" | "delete-url"
-        | "import-jsonl" | "embed" => run_maintenance(name, &args[1..]),
+        "inventory" | "verify" | "compact" | "backup" | "restore" | "migrate" | "upsert-url"
+        | "delete-url" | "import-jsonl" | "embed" => run_maintenance(name, &args[1..]),
         other => {
             eprintln!("unknown command: {other}");
             std::process::exit(2);
@@ -451,6 +452,7 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
         return Err(format!("{command} accepts only one positional argument"));
     }
     match command {
+        "inventory" => print_json(&LocalIndex::open(&index)?.inventory()?)?,
         "verify" => {
             let report = LocalIndex::verify_dir(&index)?;
             print_json(&report)?;

@@ -11,7 +11,7 @@ pub mod schema;
 pub mod tokenizer;
 pub mod vector;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,13 @@ pub use vector::VectorStore;
 use schema::{
     Fields, FieldsV4, INDEXED_AT, build_schema, canonical_domain_key, domain_suffixes, url_words,
 };
+
+/// Minimal document identity used to compare an offline distribution with v4.
+#[derive(serde::Serialize)]
+pub struct DocumentFingerprint {
+    pub lang: String,
+    pub hash: u64,
+}
 
 /// One page ready to be indexed.
 #[derive(Debug, Clone, Copy)]
@@ -273,25 +280,65 @@ impl LocalIndex {
 
     /// Every indexed URL, sorted. Used by a crawl's deletion pass.
     pub fn urls(&self) -> Result<Vec<String>, String> {
+        let mut urls = Vec::new();
+        self.visit_documents(|url, _| {
+            if !url.is_empty() {
+                urls.push(url.to_owned());
+            }
+            Ok(())
+        })?;
+        urls.sort();
+        Ok(urls)
+    }
+
+    /// Return live URLs and their language and content hash from a single commit.
+    pub fn inventory(&self) -> Result<BTreeMap<String, DocumentFingerprint>, String> {
+        let v4 = self.fields.v4.ok_or("inventory requires RustXNG v4")?;
+        let mut entries = BTreeMap::new();
+        self.visit_documents(|url, doc| {
+            let lang = doc
+                .get_first(self.fields.lang)
+                .and_then(|v| v.as_str())
+                .ok_or("missing language")?
+                .to_owned();
+            let hash = doc
+                .get_first(v4.content_hash)
+                .and_then(|v| v.as_u64())
+                .ok_or("missing v4 content hash")?;
+            if url.is_empty()
+                || entries
+                    .insert(url.to_owned(), DocumentFingerprint { lang, hash })
+                    .is_some()
+            {
+                return Err("empty or duplicate committed URL".into());
+            }
+            Ok(())
+        })?;
+        Ok(entries)
+    }
+
+    fn visit_documents(
+        &self,
+        mut visit: impl FnMut(&str, &TantivyDocument) -> Result<(), String>,
+    ) -> Result<(), String> {
         let searcher = self.reader.searcher();
         let addresses = searcher
             .search(&AllQuery, &DocSetCollector)
             .map_err(|error| format!("list documents: {error}"))?;
-        let mut urls = Vec::with_capacity(addresses.len());
+        // Read adjacent stored documents together to avoid repeatedly decompressing a block.
+        let mut addresses: Vec<_> = addresses.into_iter().collect();
+        addresses.sort_unstable();
         for address in addresses {
             let document: TantivyDocument = searcher
                 .doc(address)
                 .map_err(|error| format!("doc: {error}"))?;
             let url = document
                 .get_first(self.fields.url)
-                .and_then(|value| value.as_str().map(str::to_string))
+                .and_then(|value| value.as_str())
                 .unwrap_or_default();
-            if !url.is_empty() {
-                urls.push(url);
-            }
+            visit(url, &document)?;
         }
-        urls.sort();
-        Ok(urls)
+        Ok(())
     }
 
     /// The stored document of one URL, if the index holds it.
