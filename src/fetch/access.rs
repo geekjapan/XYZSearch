@@ -5,6 +5,9 @@ use std::sync::LazyLock;
 use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
+const SHORT_PAGE: usize = 512;
+const SHORT_LEAD: usize = 100;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessIssue {
     Challenge,
@@ -79,21 +82,52 @@ impl AccessIssue {
 
     /// The CLI already has a parsed document. Use the same check as the reader.
     pub fn in_document(url: &Url, html: &Html) -> Option<Self> {
-        let text = crate::content::main_text_limited(html, 513);
-        if text.chars().count() > 512 {
-            return None;
-        }
+        let text = crate::content::main_text_limited(html, SHORT_PAGE + 1);
+        static ARTICLE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("article").unwrap());
         static CONTROLS: LazyLock<Selector> = LazyLock::new(|| {
             Selector::parse("input[type=password i], .g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form, iframe[src*='recaptcha'], iframe[src*='hcaptcha']").unwrap()
         });
+        let article = || !text.is_empty() && html.select(&ARTICLE).any(in_body);
+        let mut controls = html.select(&CONTROLS).filter(|element| in_body(*element));
+        if text.chars().count() > SHORT_PAGE {
+            // Terms can dwarf a sign-in form. A long article can also have
+            // an optional form after its content. Check the lead separately.
+            if article() {
+                return None;
+            }
+            let lead = normalized(text.lines().next().unwrap_or_default());
+            let prompt = Self::in_text(&lead);
+            if prompt.is_some() && lead.chars().count() <= SHORT_LEAD {
+                return prompt;
+            }
+            let control = controls.next()?;
+            let title = normalized(&crate::content::page_title(html).unwrap_or_default());
+            if control.value().name() == "input" {
+                return (prompt == Some(Self::LoginRequired)
+                    || login_url(url)
+                    || login_heading(&title)
+                    || login_heading(&lead)
+                    || leading_control(html, control))
+                .then_some(Self::LoginRequired);
+            }
+            return (prompt == Some(Self::Challenge)
+                || challenge_prompt(&title)
+                || check_heading(&lead)
+                || check_heading(&title))
+            .then_some(Self::Challenge);
+        }
         let mut widget = false;
-        for element in html.select(&CONTROLS).filter(|element| in_body(*element)) {
+        for element in controls {
             if element.value().name() == "input" {
                 return Some(Self::LoginRequired);
             }
             widget = true;
         }
         if let Some(issue) = Self::in_text(&text) {
+            // A quoted heading with a separate article body is not a gate.
+            if !widget && text.contains('\n') && article() {
+                return None;
+            }
             return Some(issue);
         }
         if widget && text.is_empty() {
@@ -101,8 +135,7 @@ impl AccessIssue {
         }
         // A title may quote the exact prompt in a tutorial. Do not let
         // titles or optional widgets override a separate article body.
-        static ARTICLE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("article").unwrap());
-        if !text.is_empty() && html.select(&ARTICLE).any(in_body) {
+        if article() {
             return None;
         }
         let title = crate::content::page_title(html).unwrap_or_default();
@@ -110,19 +143,10 @@ impl AccessIssue {
             return Some(issue);
         }
         let title = normalized(&title);
-        if login_url(url)
-            && (text.is_empty()
-                || matches!(title.as_str(), "sign in" | "login" | "log in" | "ログイン"))
-        {
+        if login_url(url) && (text.is_empty() || login_heading(&title)) {
             return Some(Self::LoginRequired);
         }
-        if (widget
-            || matches!(
-                title.as_str(),
-                "just a moment" | "security check" | "認証が必要です"
-            ))
-            && text.chars().count() <= 100
-        {
+        if (widget || check_heading(&title)) && text.chars().count() <= SHORT_LEAD {
             return Some(Self::Indeterminate);
         }
         None
@@ -130,7 +154,7 @@ impl AccessIssue {
 
     /// Inspect complete, short text, before any caller-selected truncation.
     pub(super) fn in_text(text: &str) -> Option<Self> {
-        if text.chars().take(513).count() > 512 {
+        if text.chars().take(SHORT_PAGE + 1).count() > SHORT_PAGE {
             return None;
         }
         // Only a separate, known access heading can precede the prompt.
@@ -201,15 +225,43 @@ fn in_body(element: ElementRef<'_>) -> bool {
                 || ["class", "id"].iter().any(|key| {
                     node.attr(key).is_some_and(|s| {
                         s.split_whitespace()
+                            .flat_map(|name| name.split(['-', '_']))
                             .any(|name| name.eq_ignore_ascii_case("sidebar"))
                     })
                 })
         })
 }
 
+/// Optional login forms usually follow the article. Walk only up to the
+/// first control or 100 non-whitespace characters of preceding content.
+fn leading_control(html: &Html, control: ElementRef<'_>) -> bool {
+    html.root_element()
+        .descendants()
+        .take_while(|node| node.id() != control.id())
+        .filter_map(|node| {
+            let text = node.value().as_text()?;
+            let parent = node.parent().and_then(ElementRef::wrap)?;
+            (!matches!(parent.value().name(), "script" | "style" | "title") && in_body(parent))
+                .then_some(text)
+        })
+        .flat_map(|text| text.chars())
+        .filter(|c| !c.is_whitespace())
+        .take(SHORT_LEAD)
+        .count()
+        < SHORT_LEAD
+}
+
+fn login_heading(text: &str) -> bool {
+    matches!(text, "sign in" | "login" | "log in" | "ログイン")
+}
+
+fn check_heading(text: &str) -> bool {
+    matches!(text, "just a moment" | "security check" | "認証が必要です")
+}
+
 fn login_url(url: &Url) -> bool {
     url.path_segments()
-        .and_then(|segments| segments.filter(|s| !s.is_empty()).next_back())
+        .and_then(|mut segments| segments.rfind(|s| !s.is_empty()))
         .is_some_and(|segment| {
             matches!(
                 segment.to_ascii_lowercase().as_str(),
@@ -419,12 +471,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lengthy_terms_do_not_hide_the_main_access_form() {
+        let url = Url::parse("https://example.org/members").unwrap();
+        let terms = "By continuing you agree to our terms of use and data policy. ".repeat(16);
+        for (gate, issue) in [
+            (
+                "<form><input type=password></form>",
+                AccessIssue::LoginRequired,
+            ),
+            (
+                "<form><input type=password><button>Log in</button></form>",
+                AccessIssue::LoginRequired,
+            ),
+            (
+                "<h1>ログインが必要です</h1><form><input type=password></form>",
+                AccessIssue::LoginRequired,
+            ),
+            (
+                "<h1>Verify you are human</h1><div class=cf-turnstile></div>",
+                AccessIssue::Challenge,
+            ),
+            (
+                "<h1>Security check</h1><form id=challenge-form></form>",
+                AccessIssue::Challenge,
+            ),
+            ("<h1>Verify you are human</h1>", AccessIssue::Challenge),
+            (
+                "<h1>Please verify you are human to continue.</h1>",
+                AccessIssue::Challenge,
+            ),
+        ] {
+            let body = format!("<main>{gate}<p>{terms}</p></main>");
+            let result = check_html(&url, body).await;
+            assert!(
+                matches!(result, Err(super::super::FetchError::Access(got)) if got == issue),
+                "{gate}: {result:?}"
+            );
+        }
+        let guide = "This article explains how CAPTCHA works. ".repeat(16);
+        for body in [
+            format!(
+                "<article><h1>Verify you are human</h1><p>{guide}</p></article><form><input type=password></form>"
+            ),
+            format!("<main><p>{guide}</p><form><input type=password></form></main>"),
+            format!("<article><p>{guide}</p><div class=cf-turnstile></div></article>"),
+            format!("<main>{guide}</main><aside><input type=password></aside>"),
+        ] {
+            let result = check_html(&url, body).await;
+            assert!(result.is_ok(), "{result:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn an_article_can_discuss_captcha_or_show_an_optional_sign_in_form() {
         let url = Url::parse("https://example.org/guide").unwrap();
         for body in [
             "<title>Verify you are human explained</title><article>How web challenges work</article>",
             "<title>Verify you are human</title><article>When CAPTCHA appears</article>",
             "<article><h1>Verify you are human</h1><p>This CAPTCHA message appears in several browsers.</p></article>",
+            "<article><h1>Verify you are human.</h1><p>This CAPTCHA prompt appears on many sites.</p></article>",
+            "<article>Public article</article><div id='left-sidebar'><input type=password></div>",
             "<article>ログインが必要ですという通知の意味を説明します。</article>",
             "<article>CAPTCHA and passwords</article><aside><form><input type=password></form></aside>",
             "<div role=complementary><input type=password></div><p>Short report</p>",
