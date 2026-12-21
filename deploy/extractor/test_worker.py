@@ -137,6 +137,18 @@ class Extraction(unittest.TestCase):
                 self.assertEqual(row["valid"], expected is not None)
                 self.assertNotIn("model", answer)
 
+    def test_recovery_never_crosses_an_embedded_product_identity(self):
+        args = dict(syntax="css", selector="li", fields={"price": "b.sale"}, schema={})
+        for before, changed in [
+            ("<b class=sale data-sku=A itemprop=price>¥10</b>", "<b data-sku=B itemprop=price>¥20</b>"),
+            ("<b class=sale itemprop=price>¥10</b>", "<aside data-sku=B><b itemprop=price>¥20</b></aside>"),
+            ("<b class=sale>¥10</b>", "<b class=shipping>¥20</b>"),
+        ]:
+            model = self.extract(**args, html=f"<li><h2>Tea</h2>{before}</li>", capture=True)["model"]
+            result = self.extract(**args, html=f"<li><h2>Tea</h2>{changed}</li>", model=model)
+            self.assertIsNone(result["rows"][0]["values"]["price"])
+            self.assertEqual(result["rows"][0]["decisions"]["price"], "missing")
+
     def test_only_a_missing_row_selector_can_relocate_a_row(self):
         args = dict(syntax="css", selector="article.card", fields={"price": ".cost"}, schema={})
         def card(sku, cls, amount):
