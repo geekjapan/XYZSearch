@@ -62,6 +62,7 @@ fn settings_for(base_url: &str) -> Settings {
 async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
     let fetches = Arc::new(AtomicUsize::new(0));
     let counter = fetches.clone();
+    let cacheable = fetches.clone();
     let app = Router::new()
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route(
@@ -69,6 +70,18 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
             get(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
                 async move { ([(header::CONTENT_TYPE, "text/html")], PAGE) }
+            }),
+        )
+        .route(
+            "/cacheable",
+            get(move || {
+                cacheable.fetch_add(1, Ordering::SeqCst);
+                async {
+                    (
+                        [(header::CONTENT_TYPE, "text/html")],
+                        "<article>Public</article>",
+                    )
+                }
             }),
         )
         .route(
@@ -1195,14 +1208,17 @@ async fn map_can_filter_seed_links_and_disable_sources() {
 
 #[tokio::test]
 async fn a_cached_scrape_keeps_the_original_http_metadata() {
-    let (address, fetches) = start_fixture().await;
-    let app = scrape_app(address);
-    let uri = format!("/scrape?url={}", encoded(&page_url(address, "/page")));
-    for _ in 0..2 {
-        let (status, page) = get_uri(&app, &uri).await;
-        assert_eq!(status, StatusCode::OK, "{page}");
-        assert_eq!(page["http"]["status_code"], 200);
-        assert_eq!(page["http"]["content_type"], "text/html");
+    for (path, reads) in [("/cacheable", 1), ("/page", 2)] {
+        let (address, fetches) = start_fixture().await;
+        let app = scrape_app(address);
+        let uri = format!("/scrape?url={}", encoded(&page_url(address, path)));
+        for _ in 0..2 {
+            let (status, page) = get_uri(&app, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert_eq!(page["http"]["status_code"], 200);
+            assert_eq!(page["http"]["content_type"], "text/html");
+            assert_eq!(page["robots"] == "noindex", path == "/page");
+        }
+        assert_eq!(fetches.load(Ordering::Relaxed), reads, "{path}");
     }
-    assert_eq!(fetches.load(Ordering::Relaxed), 1);
 }
