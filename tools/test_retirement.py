@@ -55,6 +55,15 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(sum(r['ms_sum'] for r in failures), 302)
         self.assertFalse(report(series()+[rows[-2]], CLEAR)['eligible'])
 
+    def test_historical_dispatches_are_counted_but_their_cause_is_unknown(self):
+        old = 'backend=firecrawl route=search status=200 ms=12'
+        data = report(series() + [event(old)], CLEAR)
+        self.assertEqual(data['old_dispatches'], 1)
+        self.assertEqual(data['old_by_cause'], {'unknown':1})
+        self.assertEqual(data['missing_reason'], 1)
+        self.assertEqual(data['unclassified'], 0)
+        self.assertFalse(data['eligible'])
+
     def test_no_free_text_and_never_treat_unknown_as_zero(self):
         cases = [event(OK+' private-fixture'),event(OK.replace('search','private-fixture')),
                  event(OK.replace('native','private-fixture')),event(OK.replace('xyzsearch','private')),
