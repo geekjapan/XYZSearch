@@ -3,6 +3,7 @@
 use super::*;
 pub mod themes;
 use crate::localindex::{LocalIndex, Page};
+use chrono::Utc;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -64,6 +65,10 @@ enum Phase {
 struct Progress {
     job_id: String,
     status: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completed_at_ms: Option<i64>,
     processed: usize,
     errors: usize,
     #[serde(default)]
@@ -216,6 +221,8 @@ impl Checkpoint {
         let progress = Progress {
             job_id,
             status: Phase::Queued,
+            created_at_ms: Some(Utc::now().timestamp_millis()),
+            completed_at_ms: None,
             processed: 0,
             errors: 0,
             unique_bodies: 0,
@@ -246,6 +253,7 @@ impl Checkpoint {
         let folder = dir(&self.progress.job_id)?;
         let _ = fs::remove_file(folder.join("cancel"));
         self.progress.status = Phase::Queued;
+        self.progress.completed_at_ms = None;
         self.progress.message.clear();
         save(&folder.join("state"), &self)?;
         let progress = self.progress.clone();
@@ -257,6 +265,10 @@ impl Checkpoint {
                 self.progress.status = Phase::Failed;
                 self.progress.message = error;
             }
+            self.progress.completed_at_ms = self
+                .progress
+                .created_at_ms
+                .map(|created| Utc::now().timestamp_millis().max(created));
             if let Err(error) = save(&folder.join("state"), &self) {
                 tracing::error!(%error,"checkpoint failed")
             }

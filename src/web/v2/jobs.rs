@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
 use axum::extract::{OriginalUri, Path, Query, rejection::QueryRejection};
+use chrono::{DateTime, SecondsFormat, Utc};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -67,6 +68,23 @@ pub(super) struct Pagination {
     limit: Option<usize>,
 }
 
+fn add_timing(body: &mut Value, job: &Value, status: &str) {
+    let timestamp = |key: &str| job[key].as_i64().and_then(DateTime::from_timestamp_millis);
+    let Some(created) = timestamp("created_at_ms") else {
+        return;
+    };
+    body["createdAt"] = json!(created.to_rfc3339_opts(SecondsFormat::Millis, true));
+    let end = if status == "scraping" {
+        Utc::now()
+    } else if let Some(completed) = timestamp("completed_at_ms") {
+        body["completedAt"] = json!(completed.to_rfc3339_opts(SecondsFormat::Millis, true));
+        completed
+    } else {
+        return;
+    };
+    body["duration"] = json!((end - created).num_milliseconds().max(0) as f64 / 1000.0);
+}
+
 pub(super) async fn status(
     session: Session,
     Path(id): Path<String>,
@@ -100,6 +118,7 @@ pub(super) async fn status(
     // A local checkpoint remains available until its operator removes it.
     let mut body = json!({"success":status!="failed","status":status,"total":total,
         "completed":total.saturating_sub(errors),"creditsUsed":0,"expiresAt":"9999-12-31T23:59:59Z","data":docs});
+    add_timing(&mut body, &job, status);
     if end < total {
         body["next"] = json!(format!(
             "{}{}?skip={end}&limit={limit}",
