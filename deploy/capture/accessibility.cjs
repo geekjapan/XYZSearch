@@ -128,8 +128,40 @@ function changes(old, items, truncated) {
   return { mode: 'diff', added, removed: [...prior.keys()], changed, truncated };
 }
 
+// Retain only values touched by write actions, in worker memory. A new
+// document may be on another origin. Never pass prior values into its JS.
+exports.SessionInputs = class SessionInputs {
+  #values = new Set();
+  #bytes = 0;
+
+  async beforeWrite(editor, text) {
+    const previous = await editor.evaluate(el =>
+      typeof el.value === 'string' ? el.value : el.isContentEditable ? el.textContent : '');
+    for (const value of [previous, text]) {
+      if (!value || this.#values.has(value)) continue;
+      this.#bytes += Buffer.byteLength(value);
+      // Fail before editing rather than forget an older value.
+      if (this.#values.size >= 128 || this.#bytes > 65536) throw new Error('Input limit reached');
+      this.#values.add(value);
+    }
+  }
+
+  echoes(text) {
+    for (const value of this.#values) if (text.includes(value)) return true;
+    return false;
+  }
+
+  get empty() { return !this.#values.size; }
+
+  clear() {
+    this.#values.clear();
+    this.#bytes = 0;
+  }
+};
+
 exports.AccessibleControls = class AccessibleControls {
-  constructor(page, cdp) {
+  constructor(page, cdp, inputs) {
+    this.inputs = inputs;
     this.page = page;
     this.cdp = cdp;
     this.generation = 0;
@@ -162,7 +194,7 @@ exports.AccessibleControls = class AccessibleControls {
       const entries = new Map();
       let budget = max_chars;
       for (const [i, row] of rows.entries()) {
-        if (!safe[i]) continue;
+        if (!safe[i] || this.inputs.echoes(descriptions[i].name)) continue;
         const description = descriptions[i];
         const length = [...description.name].length;
         if (length > 160 || length > budget) { truncated = true; continue; }
@@ -217,7 +249,7 @@ exports.AccessibleControls = class AccessibleControls {
 
 // Only persistent sessions need the text and controls projection. Keep
 // renderer and explicit raw scrape responses byte-for-byte unchanged.
-exports.sessionHTML = page => page.evaluate(fields => {
+function project({ fields, compare }) {
   const entered = new Set(Array.from(document.querySelectorAll(fields), field => field.value).filter(Boolean));
   // Import into an inert document. Cloning in the live page can run custom
   // element constructors and change the very page being read.
@@ -228,19 +260,50 @@ exports.sessionHTML = page => page.evaluate(fields => {
     for (const value of entered) if (text.includes(value)) return true;
     return false;
   }
-  const walker = document.createTreeWalker(copy, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  const walker = document.createTreeWalker(copy, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
   do {
     const node = walker.currentNode;
-    if (node.nodeType === Node.TEXT_NODE) {
+    if (node.nodeType === Node.COMMENT_NODE) {
+      node.data = '';
+    } else if (node.nodeType === Node.TEXT_NODE) {
       if (node.parentElement.closest(editors) || echoed(node.data)) node.data = '';
-    } else if (entered.size) {
+      else if (compare) nodes.push(node);
+    } else if (entered.size || compare) {
       for (const attr of Array.from(node.attributes)) {
         if (echoed(attr.value)) node.removeAttributeNode(attr);
+        else if (compare) nodes.push(attr);
       }
     }
+    if (nodes.length > 100000) throw new Error('Too many fields');
   } while (walker.nextNode());
-  return { html: copy.outerHTML, title: echoed(document.title) ? '' : document.title };
-}, fields);
+  const title = echoed(document.title) ? '' : document.title;
+  if (!compare) return { html: copy.outerHTML, title };
+  return { copy, nodes, title };
+}
+
+exports.sessionHTML = async (page, inputs) => {
+  if (inputs.empty) return page.evaluate(project, { fields, compare: false });
+  const holder = await page.evaluateHandle(project, { fields, compare: true });
+  try {
+    // Only the indices to suppress cross back into the browser.
+    const strings = await holder.evaluate(s => s.nodes.map(n => n.nodeValue));
+    const omit = [];
+    for (const [index, text] of strings.entries()) if (inputs.echoes(text)) omit.push(index);
+    const result = await holder.evaluate(({ copy, nodes, title }, omit) => {
+      for (const index of omit) {
+        const node = nodes[index];
+        if (node.nodeType === Node.ATTRIBUTE_NODE) node.ownerElement.removeAttributeNode(node);
+        else node.data = '';
+      }
+      return { html: copy.outerHTML, title };
+    }, omit);
+    if (inputs.echoes(result.title)) result.title = '';
+    return result;
+  } finally {
+    await holder.dispose().catch(() => {});
+  }
+};
 
 // Stop between actions even if a site updates the DOM without navigating.
 exports.accessPrompt = function accessPrompt() {
