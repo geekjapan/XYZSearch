@@ -1,0 +1,183 @@
+{
+  "search": {
+    "1": {
+      "reference": {
+        "attempts": 100,
+        "successes": 100,
+        "median_ms": 1.95,
+        "p95_ms": 2.591,
+        "failures": []
+      },
+      "candidate": {
+        "attempts": 100,
+        "successes": 100,
+        "median_ms": 1.87,
+        "p95_ms": 2.352,
+        "failures": []
+      },
+      "passed": true
+    },
+    "5": {
+      "reference": {
+        "attempts": 100,
+        "successes": 100,
+        "median_ms": 5.206,
+        "p95_ms": 7.59,
+        "failures": []
+      },
+      "candidate": {
+        "attempts": 100,
+        "successes": 100,
+        "median_ms": 3.84,
+        "p95_ms": 5.17,
+        "failures": []
+      },
+      "passed": true
+    }
+  },
+  "public": {
+    "search": {
+      "reference": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 1.977,
+        "p95_ms": 1.977,
+        "failures": []
+      },
+      "candidate": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 2.096,
+        "p95_ms": 2.096,
+        "failures": []
+      }
+    },
+    "scrape": {
+      "candidate": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 599.467,
+        "p95_ms": 599.467,
+        "failures": []
+      },
+      "reference": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 102.549,
+        "p95_ms": 102.549,
+        "failures": []
+      }
+    },
+    "v1": {
+      "reference": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 120.434,
+        "p95_ms": 120.434,
+        "failures": []
+      },
+      "candidate": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 374.904,
+        "p95_ms": 374.904,
+        "failures": []
+      }
+    },
+    "map": {
+      "candidate": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 2164.16,
+        "p95_ms": 2164.16,
+        "failures": []
+      },
+      "reference": {
+        "attempts": 1,
+        "successes": 0,
+        "median_ms": null,
+        "p95_ms": null,
+        "failures": [
+          "unexpected_result"
+        ]
+      }
+    },
+    "render": {
+      "reference": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 1771.234,
+        "p95_ms": 1771.234,
+        "failures": []
+      },
+      "candidate": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 3488.209,
+        "p95_ms": 3488.209,
+        "failures": []
+      }
+    },
+    "crawl": {
+      "candidate": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 408.362,
+        "p95_ms": 408.362,
+        "failures": [],
+        "job_url_matches_entry": true,
+        "cursor_pages": 0
+      },
+      "reference": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 8536.13,
+        "p95_ms": 8536.13,
+        "failures": [],
+        "job_url_matches_entry": true,
+        "cursor_pages": 0
+      }
+    },
+    "batch": {
+      "reference": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 14985.499,
+        "p95_ms": 14985.499,
+        "failures": [],
+        "job_url_matches_entry": true,
+        "cursor_pages": 0
+      },
+      "candidate": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 407.21,
+        "p95_ms": 407.21,
+        "failures": [],
+        "job_url_matches_entry": true,
+        "cursor_pages": 0
+      }
+    },
+    "crawl12": {
+      "candidate": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 27990.991,
+        "p95_ms": 27990.991,
+        "failures": [],
+        "job_url_matches_entry": true,
+        "cursor_pages": 1
+      },
+      "reference": {
+        "attempts": 1,
+        "successes": 1,
+        "median_ms": 31825.724,
+        "p95_ms": 31825.724,
+        "failures": [],
+        "job_url_matches_entry": true,
+        "cursor_pages": 0
+      }
+    }
+  },
+  "candidate_peak_rss_kib": 46896
+}

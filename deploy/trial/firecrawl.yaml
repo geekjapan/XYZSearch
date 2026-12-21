@@ -1,0 +1,93 @@
+# Disposable reference for the SDK contract tests. Always use a unique project.
+# The images match the existing self-hosted upstream v2.11.162 release.
+x-ephemeral: &ephemeral
+  pull_policy: never
+  restart: "no"
+  logging:
+    driver: none
+  security_opt: [no-new-privileges:true]
+  cpus: 1
+  mem_limit: 1G
+x-database: &database
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: ${TRIAL_DB_SECRET:?use a new random secret}
+  POSTGRES_DB: postgres
+services:
+  redis:
+    <<: *ephemeral
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    tmpfs: [/data]
+  rabbitmq:
+    <<: *ephemeral
+    image: rabbitmq:3-management
+    tmpfs: [/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 3s
+      timeout: 6s
+      retries: 30
+  nuq-postgres:
+    <<: *ephemeral
+    image: firecrawl-postgres-local:v2.11.162
+    environment: *database
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "postgres"]
+      interval: 3s
+      retries: 30
+  playwright-service:
+    <<: *ephemeral
+    image: firecrawl-playwright-local:v2.11.162
+    cap_drop: [ALL]
+    mem_limit: 2G
+    environment:
+      PORT: "3000"
+      MAX_CONCURRENT_PAGES: "2"
+  # Use deterministic public examples for load. No query is sent to a provider.
+  sample-search:
+    <<: *ephemeral
+    image: firecrawl-api-local:v2.11.162
+    command:
+      - node
+      - -e
+      - |
+        const results = ["3/tutorial/", "ja/3/tutorial/"].map(path => ({
+          title: "Python tutorial", url: "https://docs.python.org/" + path,
+          content: "Python programming language", engine: "sample"
+        }))
+        require("node:http").createServer((request, response) => {
+          response.setHeader("Content-Type", "application/json")
+          response.end(JSON.stringify({results}))
+        }).listen(8080, "0.0.0.0")
+  api:
+    <<: *ephemeral
+    image: firecrawl-api-local:v2.11.162
+    cpus: 2
+    mem_limit: 4G
+    ports: ["127.0.0.1::3002"]
+    environment:
+      <<: *database
+      HOST: 0.0.0.0
+      PORT: "3002"
+      ENV: local
+      NUQ_RABBITMQ_URL: amqp://rabbitmq:5672
+      REDIS_URL: redis://redis:6379
+      REDIS_RATE_LIMIT_URL: redis://redis:6379
+      POSTGRES_HOST: nuq-postgres
+      POSTGRES_PORT: "5432"
+      USE_DB_AUTHENTICATION: "false"
+      NUM_WORKERS_PER_QUEUE: "2"
+      CRAWL_CONCURRENT_REQUESTS: "2"
+      MAX_CONCURRENT_JOBS: "2"
+      BROWSER_POOL_SIZE: "2"
+      PLAYWRIGHT_MICROSERVICE_URL: http://playwright-service:3000/scrape
+      SEARXNG_ENDPOINT: http://sample-search:8080
+      HARNESS_STARTUP_TIMEOUT_MS: "120000"
+      BULL_AUTH_KEY: ${TRIAL_QUEUE_SECRET:?use a new random secret}
+    depends_on:
+      redis: {condition: service_started}
+      rabbitmq: {condition: service_healthy}
+      nuq-postgres: {condition: service_healthy}
+      sample-search: {condition: service_started}
+      playwright-service: {condition: service_started}
