@@ -233,21 +233,29 @@ fn edition(language: Option<&str>) -> Option<&str> {
     language?.split('-').next()
 }
 
+// Preserve day-only precision. An update is never a publication date.
+fn citation_date(raw: &str) -> Option<(NaiveDate, String)> {
+    if let Some(time) = parse_timestamp(raw) {
+        return Some((
+            time.date_naive(),
+            time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+        ));
+    }
+    let date = raw.parse::<NaiveDate>().ok()?;
+    Some((date, date.to_string()))
+}
+
 fn revision(entry: &Record) -> Option<chrono::DateTime<Utc>> {
-    chrono::DateTime::parse_from_rfc3339(&entry.updated)
-        .or_else(|_| chrono::DateTime::parse_from_rfc2822(&entry.updated))
-        .map(|t| t.to_utc())
-        .ok()
-        .or_else(|| {
-            Some(
-                entry
-                    .updated
-                    .parse::<NaiveDate>()
-                    .ok()?
-                    .and_hms_opt(0, 0, 0)?
-                    .and_utc(),
-            )
-        })
+    parse_timestamp(&entry.updated).or_else(|| {
+        Some(
+            entry
+                .updated
+                .parse::<NaiveDate>()
+                .ok()?
+                .and_hms_opt(0, 0, 0)?
+                .and_utc(),
+        )
+    })
 }
 
 fn excerpt(raw: &str, limit: usize) -> String {
@@ -316,7 +324,7 @@ impl Sample {
             if !query.split_whitespace().all(|part| text.contains(part)) {
                 continue;
             }
-            let Some(date) = parse_date(&entry.published) else {
+            let Some((date, published)) = citation_date(&entry.published) else {
                 sample.undated += 1;
                 continue;
             };
@@ -328,13 +336,13 @@ impl Sample {
                 source_url: base.to_string(),
                 entry_id: entry.entry_id,
                 language: entry.language,
-                published: entry.published,
+                published,
                 date_basis: if listing.rdf {
                     "rss_dc_date"
                 } else {
                     "feed_entry"
                 },
-                updated: updated.map(|_| entry.updated),
+                updated: citation_date(&entry.updated).map(|(_, value)| value),
                 scope: if content.is_empty() {
                     "metadata"
                 } else {
