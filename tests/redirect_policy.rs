@@ -361,6 +361,39 @@ async fn robots_job_worker() {
             assert_eq!(found["results"][0]["snippet"], web[0]["description"]);
         }
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+        if stage == 0 {
+            // Another theme may see a new restriction before the original job.
+            let other = root.join("themes/unrelated");
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(
+                other.join("theme.json"),
+                json!({
+                    "name":"unrelated","keywords":["otherkeyword"],"seeds":[page],
+                    "max_pages":1,"max_depth":0,"per_host":1,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            version.store(1, Ordering::SeqCst);
+            let fresh = indexed_app(&overrides, index);
+            let job = run_job(&fresh, "crawl_theme", json!({"name":"unrelated"})).await;
+            assert_eq!(job["indexed"], 0, "{job}");
+            let result = post(
+                &fresh,
+                "/v2/search",
+                json!({"query":"documentkeyword", "mode":"local"}),
+            )
+            .await;
+            assert_eq!(result["data"]["web"][0]["url"], page);
+            assert_eq!(result["data"]["web"][0]["description"], "");
+            let existing = post(
+                &fresh,
+                "/api/v1/tools/search_theme",
+                json!({"name":"guide", "query":"documentkeyword"}),
+            )
+            .await;
+            assert_eq!(existing["results"][0]["snippet"], "");
+        }
     }
 }
 
