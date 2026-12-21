@@ -179,6 +179,29 @@ test('scoped role references bind to the observed control, owner and document', 
     await request('close', { id: page.id });
   });
 
+  await t.test('a presentational wrapper cannot impersonate its child, and the scope can be the target', async () => {
+    const { id } = await request('create');
+    const options = { scope: '#branch' };
+    await pages.at(-1).locator('#branch').evaluate(el => {
+      el.innerHTML = '<div role="presentation"><button>Child</button></div>' +
+        '<button aria-pressed="true" disabled>Busy</button><label><input type="checkbox" checked>確認</label>';
+    });
+    const result = await request('interact', { id, accessibility: options });
+    const items = result.accessibility.items;
+    assert.deepEqual(items.map(item => item.name), ['Child', 'Busy', '確認']);
+    assert.deepEqual(items[1].state, { disabled: true, pressed: true });
+    assert.deepEqual(items[2].state, { checked: true });
+    await request('interact', { id, actions: [reference(items[1].ref)] }, 422);
+    await pages.at(-1).locator('input[type=checkbox]').evaluate(el => { el.checked = false; });
+    await request('interact', { id, actions: [reference(items[2].ref)] }, 422);
+    const update = await request('interact', { id, accessibility: { ...options, diff: true } });
+    assert.equal(update.accessibility.changed[0].ref, items[2].ref);
+    await request('interact', { id, accessibility: { scope: '#toggle' } });
+    await request('interact', { id, actions: [named('設定')] });
+    assert.equal(clicks.pop(), 'toggle');
+    await request('close', { id });
+  });
+
   const gate = await request('create', { accessibility: display });
   await pages.at(-1).locator('#first').evaluate(el => {
     el.onclick = () => {
