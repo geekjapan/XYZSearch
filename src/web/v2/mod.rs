@@ -320,9 +320,34 @@ fn search_timeout<'de, D: serde::Deserializer<'de>>(
     Ok(Some(ms))
 }
 
-async fn search(session: Session, body: Result<Json<Search>, JsonRejection>) -> Answer {
-    // Parsing as Value first would collapse duplicate source keys.
-    let Json(input) = body.map_err(|err| Error(err.status(), err.body_text()))?;
+// A derived struct also accepts positional arrays. Require a named object
+// and keep the original entries so serde can still reject duplicate keys.
+struct SearchBody(Search);
+
+impl<'de> Deserialize<'de> for SearchBody {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = SearchBody;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a search request object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                Search::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(SearchBody)
+            }
+        }
+        input.deserialize_map(Visitor)
+    }
+}
+
+async fn search(session: Session, body: Result<Json<SearchBody>, JsonRejection>) -> Answer {
+    let Json(SearchBody(input)) = body.map_err(|err| Error(err.status(), err.body_text()))?;
     with_timeout(
         session.started,
         input.timeout,
@@ -373,8 +398,9 @@ async fn search_results(session: Session, input: Search) -> Answer {
     for (_, tool) in &searches {
         session.client.require_tool(tool)?;
     }
-    if input.scrape_options == SearchScrape::Markdown {
-        session.client.require_tool("scrape_page")?;
+    let scrape_tool = (input.scrape_options == SearchScrape::Markdown).then_some("scrape_page");
+    if let Some(tool) = scrape_tool {
+        session.client.require_tool(tool)?;
     }
     for (source, tool) in searches {
         let result = session.call(tool, args.clone()).await?;
@@ -387,9 +413,9 @@ async fn search_results(session: Session, input: Search) -> Answer {
             let mut item = json!({
                 "url":hit["url"],"title":hit["title"],"description":hit["snippet"],"position":hit["rank"]
             });
-            if input.scrape_options == SearchScrape::Markdown {
+            if let Some(tool) = scrape_tool {
                 let page = session
-                    .call("scrape_page", json!({"url":hit["url"],"max_chars":20000}))
+                    .call(tool, json!({"url":hit["url"],"max_chars":20000}))
                     .await?;
                 item["markdown"] = page["markdown"].clone();
             }
