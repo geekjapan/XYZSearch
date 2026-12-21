@@ -429,7 +429,7 @@ def build(root, target, pins=None):
     policies = verify_inputs(root, pins['files'])
     target.mkdir(parents=True)
     totals = {}
-    accepted, unique = set(), {}
+    seen, unique = set(), {}
     with ((target / 'pages.jsonl').open('w') as pages, (target / 'manifest.jsonl').open('w') as manifest,
           (target / 'aliases.jsonl').open('w') as aliases, (target / 'urls.txt').open('w') as urls):
         for key, source in pins['sources'].items():
@@ -455,22 +455,22 @@ def build(root, target, pins=None):
                 if not title or len(body) < 80 or (lang == 'ja' and not re.search('[ぁ-んァ-ン一-龠]', body)):
                     counts['insufficient_prose'] += 1
                     continue
-                if url in accepted:
+                if url in seen:
                     raise ValueError(f'Duplicate URL {url}')
+                seen.add(url)
                 sha = hashlib.sha256(body.encode()).hexdigest()
                 row = dict(url=url, title=title, lang=lang)
                 if sha in unique:
                     counts['duplicate_body'] += 1
                     aliases.write(line(dict(row, source=key, path=name, duplicate_of=unique[sha])))
                     continue
-                accepted.add(url)
                 unique[sha] = url
                 counts['accepted_' + lang] += 1
                 pages.write(line(dict(row, body=body)))
                 urls.write(url + '\n')
                 manifest.write(line(dict(row, **credit, source=key, path=name, body_sha256=sha, changes=changes)))
             totals[key] = dict(counts)
-    result = dict(sources=totals, urls=len(accepted), pages_sha256=digest(target / 'pages.jsonl'),
+    result = dict(sources=totals, urls=len(unique), pages_sha256=digest(target / 'pages.jsonl'),
                   manifest_sha256=digest(target / 'manifest.jsonl'), aliases_sha256=digest(target / 'aliases.jsonl'),
                   inputs_sha256={name: data['sha256'] for name, data in pins['files'].items()})
     (target / 'report.json').write_text(json.dumps(result, indent=2) + '\n')

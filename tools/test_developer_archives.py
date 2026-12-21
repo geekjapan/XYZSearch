@@ -57,6 +57,16 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertEqual((self.target / attribution['notice']).read_text(), 'Redistribution terms\n')
         self.assertEqual(json.loads((self.target / 'aliases.jsonl').read_text())['duplicate_of'], row['url'])
 
+    def test_repeated_alias_url_is_rejected(self):
+        text = 'Understand how containers create processes that are isolated from the rest of the host operating system.'
+        urls = ['engine/main/', 'engine/alias/']
+        files = {f'content/manuals/engine/{slug}.md': f'---\ntitle: {slug}\nurl: {url}\n---\n{text}'
+                 for slug, url in zip(['first', 'second', 'third'], [*urls, urls[-1]])}
+        site = self.archive(files, urls)
+        with self.assertRaisesRegex(ValueError, 'Duplicate URL'):
+            self.convert(dict(site, reader='docker', scope=['engine/']))
+
+
     def test_changed_input_fails_before_output_is_created(self):
         with self.assertRaises(ValueError):
             self.convert(**{'numpy.LICENSE': {'sha256': '0' * 64}})
