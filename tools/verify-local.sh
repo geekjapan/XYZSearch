@@ -30,7 +30,11 @@ python3 tools/test_agent.py "$binary"
 python3 tools/test_mcp_interop.py --binary "$binary"
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
   python3 -m unittest discover -s sdk/python/tests
-  python3 tools/test_manual_archives.py
+  for source in manual developer system php dotnet boost; do
+    python3 "tools/test_${source}_archives.py"
+  done
+  python3 -m unittest discover -s tools -p 'test_scale*.py'
+  cargo test --locked --example revisit
   if python3 -c 'import numpy, usearch.index' 2>/dev/null; then
     python3 tools/test_local_vectors.py
   fi
@@ -92,6 +96,9 @@ if [[ "${LOAD_TEST:-0}" == 1 ]]; then
   cargo test --locked --test integration local_search_100k -- --ignored --nocapture
 fi
 validate_compose() {
+  XYZ_IMAGE=local-test XYZ_UID=1000 XYZ_GID=1000 XYZ_CODE="$PWD" XYZ_BIN_DIR=/tmp/bin \
+    XYZ_PREVIOUS=/tmp/prior XYZ_SELECTION=/tmp/selection XYZ_OUTPUT=/tmp/output \
+    "$@" -f deploy/trial/scale.yaml config -q
   "$@" --profile extraction --profile ai config -q
   XYZ_RELEASE=check XYZ_LIVE_SETTINGS=/tmp/xyzsearch.toml XYZ_PUBLIC_ORIGIN=http://127.0.0.1:18081 \
     "$@" -f compose.yaml -f deploy/cutover/azure.yaml --profile extraction config -q
