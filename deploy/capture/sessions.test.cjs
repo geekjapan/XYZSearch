@@ -50,6 +50,10 @@ test('capture sessions', async t => {
       await context.route('**/*', (route, request) => {
         guarded.push(request.url());
         if (request.url().startsWith('https://ads.fixture.invalid/')) return route.abort();
+        if (request.url().endsWith('/redirect')) return route.fulfill({ status: 302, headers: { location: '/ready' } });
+        if (request.url().endsWith('/error')) return route.fulfill({ status: 503, contentType: 'text/html', body: fixture });
+        if (request.url().endsWith('/no-content')) return route.fulfill({ status: 204 });
+        if (request.url().endsWith('/pending')) return;
         if (request.url().endsWith('/app.js')) {
           return route.fulfill({ contentType: 'application/javascript',
                                  body: "document.title = document.querySelector('main').innerText" });
@@ -107,17 +111,51 @@ test('capture sessions', async t => {
       html: '<title>Original</title><script>history.replaceState({}, "", location.href)</script>' }));
     const result = await scrape('ready', options);
     assert.equal(result.title, 'Original');
+    assert.equal(result.statusCode, 200);
     assert.equal(responseHeaders['strict-transport-security'], undefined);
   });
 
-  await t.test('a same-URL reload goes through the guards and invalidates the checked snapshot', async () => {
-    for (const script of ['location.reload()', 'setTimeout(() => location.reload(), 30)']) {
+  for (const [when, script] of [
+    ['immediate', 'location.reload()'],
+    ['delayed', 'setTimeout(() => location.reload(), 30)'],
+  ]) {
+    await t.test(`a guarded ${when} reload returns the new document and status`, async () => {
       guarded.length = 0;
       fs.writeFileSync(file, JSON.stringify({ ...document, headers: {}, html: `<script>${script}</script>` }));
-      const result = await scrape('ready', options, 502);
-      assert.deepEqual(result, { error: 'Browser operation failed' });
+      const result = await scrape('ready', options);
       assert.deepEqual(guarded, [document.url]);
+      assert.equal(result.statusCode, 203);
+      assert.ok(result.html.includes(`<main>${article}</main>`));
+    });
+  }
+
+  await t.test('only a successful same-URL GET can replace a checked document', async () => {
+    for (const [target, action = 'location.reload()', guardedTarget = target] of [
+      ['ready', 'location.replace("/other")', 'other'],
+      ['ready', 'document.forms[0].submit()'],
+      ['redirect'], ['error'], ['no-content'], ['pending'],
+    ]) {
+      guarded.length = 0;
+      const url = 'https://fixture.invalid/' + target;
+      const html = `<form method="post"></form><script>setTimeout(() => ${action}, 30)</script>`;
+      fs.writeFileSync(file, JSON.stringify({ ...document, url, html }));
+      const result = await scrape(target, options, 502);
+      assert.deepEqual(result, { error: 'Browser operation failed' });
+      assert.deepEqual(guarded, ['https://fixture.invalid/' + guardedTarget]);
     }
+  });
+
+  await t.test('a second same-URL reload during the snapshot invalidates the read', async t => {
+    guarded.length = 0;
+    fs.writeFileSync(file, JSON.stringify({ ...document, html: '<script>location.reload()</script>' }));
+    const check = globalThis.assertSafeTargetUrl;
+    t.mock.method(globalThis, 'assertSafeTargetUrl', async url => {
+      check(url);
+      const page = browser.contexts()[0]?.pages()[0];
+      if (page) await page.reload();
+    });
+    await scrape('ready', options, 502);
+    assert.deepEqual(guarded, [document.url, document.url]);
   });
 
   async function fresh(overrides = {}) {
