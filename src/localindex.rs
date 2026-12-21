@@ -902,6 +902,19 @@ impl LocalIndex {
             }
         }
 
+        // Reward coverage across the body even when the heading only
+        // mentions part of the question.
+        if question && trimmed.is_ascii() {
+            let body: Vec<_> = words
+                .iter()
+                .filter(|word| references::context_word(word))
+                .map(|word| term_in_fields(word, &[(self.fields.body, PHRASE_BOOST)]))
+                .collect();
+            if body.len() >= 3 {
+                clauses.push((Occur::Should, Box::new(BooleanQuery::intersection(body))));
+            }
+        }
+
         // URL terms have no positions; phrases only use title and body.
         if words.len() >= 2 {
             let mut parser =
@@ -963,7 +976,15 @@ impl LocalIndex {
         }
         let query = BooleanQuery::new(clauses);
         // Always rerank the same prefix before slicing, including across page boundaries.
-        let graph = if use_local_signals && range.start < RERANK_WINDOW {
+        // A single name can match a whole family of short member pages before
+        // the longer headings of the standalone article and its translations.
+        let plain_name = strict && !question && words[0].is_ascii() && is_plain_query(trimmed);
+        let window_size = if plain_name && words.len() == 1 {
+            2 * RERANK_WINDOW
+        } else {
+            RERANK_WINDOW
+        };
+        let graph = if use_local_signals && range.start < window_size {
             self.graph.load()
         } else {
             None
@@ -971,14 +992,17 @@ impl LocalIndex {
         // Long questions can check a short lead in addition to the heading.
         // Keep the larger window for a named reference or graph reranking.
         let use_lead = question && identifiers.is_empty();
-        let candidates = if use_lead && graph.is_none() {
+        let decimal = if use_lead {
+            references::dotted_number(trimmed)
+        } else {
+            None
+        };
+        let candidates = if use_lead && graph.is_none() && decimal.is_none() {
             64
         } else {
-            RERANK_WINDOW
+            window_size
         };
-        let references = strict
-            && range.start < candidates
-            && (question || (trimmed.is_ascii() && is_plain_query(trimmed)));
+        let references = range.start < candidates && (question || plain_name);
         let (offset, count) = if graph.is_some() || references {
             (0, range.end.max(candidates))
         } else {
@@ -1002,7 +1026,7 @@ impl LocalIndex {
             let end = hits.len().min(candidates);
             if references {
                 if use_lead {
-                    boost_visible_terms(&mut hits[..end], &words);
+                    boost_visible_terms(&mut hits[..end], &words, decimal);
                 }
                 rank_references(&mut hits[..end], &words, &identifiers, trimmed);
             }
