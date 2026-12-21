@@ -3826,6 +3826,60 @@ mod tests {
     }
 
     #[test]
+    fn cli_access_checks_instead_of_robots_never_grant_access() {
+        for (headers, body) in [
+            ("cf-mitigated: challenge\r\n", "User-agent: *\nAllow: /"),
+            ("", "<form><input type=password></form>"),
+            ("", "Sign in to continue"),
+            (
+                "Content-Type: text/html\r\n",
+                "<html><title>Waiting</title></html>",
+            ),
+            ("", "\u{feff} <!DOCTYPE html><title>Waiting</title>"),
+        ] {
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" => reply(200, headers, body),
+                _ => reply(200, "", "article"),
+            });
+            let state = Crawl::new();
+            let result = state.request(
+                &server.client(),
+                server.url("/page"),
+                Duration::ZERO,
+                Resource::Page,
+            );
+            assert_eq!(server.paths(), ["/robots.txt"], "{body}");
+            assert!(matches!(result, Err(FetchError::RobotsBlocked)));
+            assert_eq!(state.counters.failed.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn cli_access_checks_preserve_retry_after_for_sibling_requests() {
+        for status in [429, 503] {
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" => reply(200, "", ""),
+                _ => reply(
+                    status,
+                    "cf-mitigated: challenge\r\nRetry-After: 3600\r\n",
+                    "wait",
+                ),
+            });
+            let state = Crawl::new();
+            let client = server.client();
+            let request =
+                |path| state.request(&client, server.url(path), Duration::ZERO, Resource::Page);
+            assert!(matches!(
+                request("/first"),
+                Err(FetchError::Access(AccessIssue::Challenge))
+            ));
+            let next = request("/next");
+            assert_eq!(server.paths(), ["/robots.txt", "/first"], "{status}");
+            assert!(matches!(next, Err(FetchError::Deferred)));
+        }
+    }
+
+    #[test]
     fn excessive_retry_after_and_crawl_delay_defer_cli_requests() {
         for wait in [0, 9999] {
             let server = TestServer::new(move |_, path, _| match path {
@@ -5534,6 +5588,44 @@ mod tests {
             ["/", "/a", "/b", "/c"].map(|path| server.url(path).to_string()),
         );
         assert!(!checkpoint_path.exists());
+    }
+
+    #[test]
+    fn cli_access_checks_during_excerpt_refresh_cannot_leave_an_old_snippet() {
+        for gate in [
+            "<form><input type=password></form>",
+            "<main>Verify you are human to continue.</main>",
+        ] {
+            let previous = AtomicUsize::new(0);
+            let server = TestServer::with_headers(move |_, path, _, headers| {
+                if path == "/robots.txt" {
+                    return reply(404, "", "");
+                }
+                if headers.contains_key("if-none-match") {
+                    return reply(304, "X-Robots-Tag: nosnippet\r\n", "");
+                }
+                if previous.fetch_add(1, Ordering::SeqCst) == 0 {
+                    html_with_etag("<title>Article</title><p>documentkeyword</p>")
+                } else {
+                    html_with_etag(gate)
+                }
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let mut options = crawl_options(&directory, server.url("/page").as_str());
+            options.max_depth = 0;
+            crawl_with_client(&options, server.client()).unwrap();
+            let hits = || {
+                LocalIndex::open(&options.index)
+                    .unwrap()
+                    .search("documentkeyword", 1)
+                    .unwrap()
+            };
+            assert!(hits()[0].snippet.contains("documentkeyword"));
+            let summary = crawl_with_client(&options, server.client()).unwrap();
+            assert_eq!((summary.failed, summary.indexed), (1, 0));
+            assert_eq!(server.paths().iter().filter(|p| *p == "/page").count(), 3);
+            assert!(hits().is_empty(), "stale snippet for {gate}");
+        }
     }
 
     #[test]

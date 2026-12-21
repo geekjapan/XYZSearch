@@ -156,6 +156,97 @@ async fn crawl_rejects_foreign_redirect_before_fetching_destination() {
 }
 
 #[tokio::test]
+async fn access_checks_instead_of_robots_are_unavailable_and_not_cached() {
+    for (mitigation, mime, body) in [
+        ("challenge", "text/plain", "User-agent: *\nAllow: /\n"),
+        ("", "text/plain", "<form><input type=password></form>"),
+        ("", "text/plain", "Sign in to continue"),
+        (
+            "",
+            "text/html; charset=UTF-8",
+            "<html><title>Waiting</title></html>",
+        ),
+        (
+            "",
+            "text/plain",
+            "\u{feff} <!DOCTYPE html><title>Waiting</title>",
+        ),
+    ] {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let log = reads.clone();
+        let site = Router::new()
+            .route(
+                "/robots.txt",
+                get(move || {
+                    let first = attempts.fetch_add(1, Ordering::SeqCst) == 0;
+                    async move {
+                        if first {
+                            ([("cf-mitigated", mitigation), ("content-type", mime)], body)
+                        } else {
+                            (
+                                [("cf-mitigated", ""), ("content-type", "text/plain")],
+                                "User-agent: *\nAllow: /",
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/page",
+                get(move || {
+                    log.fetch_add(1, Ordering::SeqCst);
+                    async { "article" }
+                }),
+            );
+        let address = serve(site).await;
+        let url = format!("http://example.com:{}/page", address.port());
+        let reader =
+            PageReader::new(&Default::default(), &[("example.com".into(), address)]).unwrap();
+        let result = reader.read(&url, 100).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "{body}");
+        assert!(result.unwrap_err().contains("robots.txt is unavailable"));
+        assert_eq!(&*reader.read(&url, 100).await.unwrap().text, "article");
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn access_checks_preserve_retry_after_for_sibling_requests() {
+    for status in [
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let records = hits.clone();
+        let site = Router::new()
+            .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /" }))
+            .fallback(get(move || {
+                records.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    (
+                        status,
+                        [("cf-mitigated", "challenge"), ("retry-after", "3600")],
+                        "wait",
+                    )
+                }
+            }));
+        let address = serve(site).await;
+        let reader =
+            PageReader::new(&Default::default(), &[("example.com".into(), address)]).unwrap();
+        let base = format!("http://example.com:{}", address.port());
+        let first = reader
+            .read(&format!("{base}/first"), 100)
+            .await
+            .unwrap_err();
+        assert_eq!(rustxng::fetch::classify_fetch_error(&first), "challenge");
+        let later = reader.read(&format!("{base}/next"), 100).await.unwrap_err();
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "{status}");
+        assert!(later.contains("retry after"), "{later}");
+    }
+}
+
+#[tokio::test]
 async fn unreachable_robots_defers_page_until_policy_can_be_checked() {
     let hits = Arc::new(AtomicUsize::new(0));
     let page_hits = hits.clone();
