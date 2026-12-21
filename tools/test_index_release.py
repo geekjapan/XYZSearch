@@ -70,6 +70,31 @@ class Publisher(unittest.TestCase):
             release.execute(['rollback', *self.argv])
         self.assertEqual((self.store / 'xyz-active').read_text().splitlines()[0], a)
 
+    def test_rollback_from_corruption_preserves_the_good_recovery_pointer(self):
+        a = self.publish('--bootstrap')
+        self.write('updated')
+        b = self.publish()
+        (self.store / 'generations' / b / 'sources.json').write_text('{}')
+        result = release.execute(['rollback', *self.argv])
+        self.assertEqual(result, dict(active=a, previous=None))
+        self.assertEqual(release.execute(['status', *self.argv]), result)
+        self.assertEqual((self.store / 'xyz-previous').read_text().splitlines(), [a])
+        self.assertEqual((self.store / 'xyz-active').read_text().splitlines(), [a])
+
+    def test_release_is_immutable_to_maintenance_and_embedding_operations(self):
+        a = self.publish('--bootstrap')
+        index = self.store / 'generations' / a / 'index'
+        backup = self.root / 'backup'
+        release.command(BIN, self.candidate / 'index', 'backup', backup)
+        for action, options in [('restore', [backup]), ('migrate', []), ('compact', []),
+                                ('embed', ['--embedding-model', 'test', '--allow-private-embedding-url',
+                                           '--embedding-url', 'http://127.0.0.1:1/embeddings'])]:
+            with self.subTest(action=action):
+                result = subprocess.run([BIN, action, '--index', index, *options], capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'read-only', result.stderr)
+        self.assertEqual(release.execute(['status', *self.argv])['active'], a)
+
     def test_an_interrupted_third_switch_preserves_the_previous_rollback(self):
         first = self.publish('--bootstrap')
         self.write('second')
