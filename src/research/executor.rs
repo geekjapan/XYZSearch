@@ -112,6 +112,15 @@ pub(crate) async fn execute_with_progress(
         .await
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ReadState {
+    #[default]
+    Unread,
+    Attempted,
+    Fetched,
+    Blocked,
+}
+
 /// One page found during the run.
 #[derive(Default)]
 struct Candidate {
@@ -126,8 +135,7 @@ struct Candidate {
     stage: u8,
     /// When the search snippet or the page was retrieved.
     retrieved_at: String,
-    fetched: bool,
-    read_attempted: bool,
+    read: ReadState,
     published: Option<String>,
     modified: Option<String>,
     canonical: Option<String>,
@@ -310,7 +318,9 @@ impl<'a> Run<'a> {
             if let Some(index) = found {
                 let candidate = &mut self.candidates[index];
                 candidate.score += score;
-                if position >= candidate.position || candidate.fetched {
+                if position >= candidate.position
+                    || matches!(candidate.read, ReadState::Fetched | ReadState::Blocked)
+                {
                     continue;
                 }
             }
@@ -333,7 +343,7 @@ impl<'a> Run<'a> {
                     *candidate = Candidate {
                         score: candidate.score,
                         stage: candidate.stage,
-                        read_attempted: candidate.read_attempted,
+                        read: candidate.read,
                         ..hit
                     };
                 }
@@ -363,7 +373,10 @@ impl<'a> Run<'a> {
         let free: Vec<usize> = (0..self.candidates.len())
             .filter(|index| !self.selected.contains(index))
             // Crawl candidates are admitted one by one, with their pages.
-            .filter(|&index| self.candidates[index].boundary.is_none())
+            .filter(|&index| {
+                self.candidates[index].boundary.is_none()
+                    && self.candidates[index].read != ReadState::Blocked
+            })
             .filter(|&index| !self.is_alias(index))
             .collect();
         let room = limit.saturating_sub(self.selected.len());
@@ -384,7 +397,7 @@ impl<'a> Run<'a> {
         let mut queue: VecDeque<usize> = self
             .ranked(self.selected.clone())
             .into_iter()
-            .filter(|&index| !self.candidates[index].read_attempted)
+            .filter(|&index| self.candidates[index].read == ReadState::Unread)
             .collect();
         let reader = &self.searcher.page_reader;
         let structured = self.options.depth >= 2;
@@ -400,7 +413,7 @@ impl<'a> Run<'a> {
                     break;
                 };
                 let candidate = &mut self.candidates[index];
-                candidate.read_attempted = true;
+                candidate.read = ReadState::Attempted;
                 let (url, boundary) = (candidate.url.clone(), candidate.boundary.clone());
                 pending.push(async move {
                     let page = read_page(reader, &url, boundary.as_ref(), structured, max_chars);
@@ -414,11 +427,15 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Stores one read page, or keeps the snippet when the read failed.
+    /// Only ordinary read failures can fall back to a search snippet.
     async fn settle(&mut self, index: usize, page: Result<PageRead, String>) {
         let page = match page {
             Ok(page) => page,
             Err(error) => {
+                if crate::fetch::AccessIssue::from_message(&error).is_some() {
+                    self.candidates[index].read = ReadState::Blocked;
+                    self.selected.retain(|&i| i != index);
+                }
                 let url = &self.candidates[index].url;
                 self.warn(format!("{url}: {error}")).await;
                 return;
@@ -437,10 +454,13 @@ impl<'a> Run<'a> {
                 if let Some(slot) = self.selected.iter_mut().find(|i| **i == index) {
                     *slot = target;
                 }
-                if self.candidates[target].fetched {
+                if self.candidates[target].read == ReadState::Blocked {
+                    self.selected.retain(|&i| i != target);
                     return;
                 }
-                self.candidates[target].read_attempted = true;
+                if self.candidates[target].read == ReadState::Fetched {
+                    return;
+                }
             }
         }
         let candidate = &mut self.candidates[target];
@@ -458,7 +478,7 @@ impl<'a> Run<'a> {
         candidate.modified = page.modified;
         candidate.records = page.records;
         candidate.links = page.links;
-        candidate.fetched = true;
+        candidate.read = ReadState::Fetched;
         // Keep the reader's own fetch/revalidation time: a page served from
         // cache was not fetched now, and reporting it as such would lie about
         // how fresh its text is.
@@ -616,7 +636,7 @@ impl<'a> Run<'a> {
             let candidate = &self.candidates[index];
             let Some(url) = Url::parse(&candidate.url)
                 .ok()
-                .filter(|_| candidate.fetched)
+                .filter(|_| candidate.read == ReadState::Fetched)
             else {
                 continue;
             };
@@ -646,7 +666,7 @@ impl<'a> Run<'a> {
         let candidates = &self.candidates;
         self.selected.retain(|&index| {
             let candidate = &candidates[index];
-            candidate.boundary.is_none() || candidate.fetched
+            candidate.boundary.is_none() || candidate.read == ReadState::Fetched
         });
         self.admit(self.options.max_sources);
 
@@ -679,7 +699,8 @@ impl<'a> Run<'a> {
                 stage: candidate.stage,
                 published: candidate.published,
                 modified: candidate.modified,
-                fetched_at: candidate.fetched.then_some(candidate.retrieved_at),
+                fetched_at: (candidate.read == ReadState::Fetched)
+                    .then_some(candidate.retrieved_at),
             });
         }
         records.truncate(MAX_REPORT_RECORDS);
@@ -817,7 +838,7 @@ fn source_event(candidate: &Candidate) -> ResearchEvent {
         title: candidate.title.clone(),
         query: candidate.query.clone(),
         excerpt: truncate(&candidate.content, EXCERPT_CHARS),
-        fetched: candidate.fetched,
+        fetched: candidate.read == ReadState::Fetched,
     }
 }
 

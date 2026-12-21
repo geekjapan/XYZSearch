@@ -62,6 +62,16 @@ fn search_results(query: &str, port: u16) -> Value {
         "Ownership guide",
         "Rust ownership rules.",
     );
+    if query.starts_with("verification") {
+        return json!([
+            hit(
+                format!("http://beta.example:{port}/check"),
+                "Unusable result",
+                "Verification snippet should not be cited."
+            ),
+            alpha,
+        ]);
+    }
     if query.starts_with("nofollow") {
         return json!([hit(
             format!("http://beta.example:{port}/nofollow"),
@@ -144,6 +154,9 @@ async fn page(host: &str, path: &str, port: u16) -> Response {
             tokio::time::sleep(Duration::from_secs(30)).await;
             StatusCode::GATEWAY_TIMEOUT.into_response()
         }
+        ("beta.example", "/check") => html(
+            "<title>Just a moment...</title>", "<p>Verify you are human to continue.</p>"
+        ),
         ("beta.example", "/nofollow") => html(
             "<title>Pinning</title>",
             "<p>Pinning and nofollow.</p>\
@@ -549,6 +562,38 @@ async fn stage_three_retains_the_map_when_a_later_sitemap_times_out() {
             "http://sitemap.example:{}/pinning-retained",
             fixture.address.port()
         )])
+    );
+}
+
+#[tokio::test]
+async fn a_challenged_source_does_not_fall_back_to_its_search_snippet() {
+    let fixture = Fixture::start().await;
+    for depth in [1, 2] {
+        let report = send_json(
+            &fixture.app(),
+            get(&format!(
+                "/research?q=verification&depth={depth}&max_queries=1&include_evidence=1"
+            )),
+        )
+        .await;
+        let sources = report["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1, "{report}");
+        assert!(
+            sources[0]["url"]
+                .as_str()
+                .unwrap()
+                .contains("/guide/ownership")
+        );
+        assert!(!report.to_string().contains("Verification snippet"));
+        assert!(!report["evidence"].to_string().contains("/check"));
+    }
+    assert_eq!(
+        fixture
+            .pages()
+            .iter()
+            .filter(|p| p.ends_with("/check"))
+            .count(),
+        2
     );
 }
 
