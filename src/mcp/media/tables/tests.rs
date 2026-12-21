@@ -98,6 +98,71 @@ fn hidden_nested_and_rowgroup_data_keep_their_boundaries() {
 }
 
 #[test]
+fn transposed_metrics_use_visible_row_headers_without_changing_the_column_path() {
+    let html = r#"<table>
+        <tr><th scope=row>商品コード<td>123
+        <tr><th scope=row>売上 (円)<td>1,234
+        <tr><th scope=row>日付<td>2025-02-28
+        <tr><th scope=row>2025<td>42
+        <tr><th scope=row>Tokyo<span hidden> ID</span><td>17
+        <tr><th hidden scope=row>Product ID<td>23
+        <tr><td>商品コード<td>34
+        <tr><td>56<th scope=row>Product ID
+    </table>"#;
+    let items = read(html, json!({"format":"cells"})).unwrap();
+    for (row, col, kind, value, unit) in [
+        (0_usize, 1_usize, "text", Value::Null, None),
+        (1, 1, "number", json!(1234.0), Some("円")),
+        (2, 1, "date", json!("2025-02-28"), None),
+        (3, 1, "number", json!(42.0), None),
+        (4, 1, "number", json!(17.0), None),
+        (5, 0, "number", json!(23.0), None),
+        (6, 1, "number", json!(34.0), None),
+        (7, 0, "text", Value::Null, None),
+    ] {
+        let cell = &items.data[row]["cells"][col];
+        assert_eq!(cell["kind"], kind, "{cell}");
+        assert_eq!(cell["value"], value, "{cell}");
+        assert_eq!(cell["unit"], json!(unit), "{cell}");
+        assert_eq!(cell["headers"], json!([]), "{cell}");
+    }
+    assert_eq!(items.data[0]["cells"][1]["raw"], "123");
+    assert_eq!(items.data[1]["cells"][1]["raw"], "1,234");
+    assert_eq!(items.data[3]["cells"][0]["kind"], "text");
+    assert_eq!(items.data[4]["row_headers"], json!(["Tokyo"]));
+    assert_eq!(items.data[5]["row_headers"], json!([]));
+    assert_eq!(
+        read(html, json!({})).unwrap().data[1],
+        json!(["売上 (円)", "1,234"])
+    );
+}
+
+#[test]
+fn active_rowspans_constrain_inference_after_offset_and_expire_at_section_end() {
+    let html = r#"<table><thead><tr><th>Metric<th>Value<th>Mass (kg)</thead>
+        <tbody><tr><th scope=rowgroup rowspan=0>Product ID<td>101<td>1
+        <tr><td>102<td>2</tbody>
+        <tbody><tr><th scope=row rowspan=2>売上 (円)<td>10<td>1
+        <tr><td>1,234<td>12
+        <tr><th scope=row>Tokyo<td>10<td>3</tbody></table>"#;
+    let items = read(html, json!({"format":"cells","offset":2})).unwrap();
+    assert_eq!(items.data[0]["row_headers"], json!(["Product ID"]));
+    assert_eq!(items.data[0]["cells"][0]["kind"], "text");
+    assert_eq!(items.data[0]["cells"][1]["kind"], "text");
+    assert_eq!(items.data[2]["row_headers"], json!(["売上 (円)"]));
+    let sales = &items.data[2]["cells"][0];
+    assert_eq!(sales["headers"], json!(["Value"]));
+    assert_eq!(sales["unit"], "円");
+    assert_eq!(sales["value"], 1234.0);
+    let conflict = &items.data[2]["cells"][1];
+    assert_eq!(conflict["headers"], json!(["Mass (kg)"]));
+    assert_eq!(conflict["kind"], "text");
+    assert!(conflict["value"].is_null() && conflict["unit"].is_null());
+    assert_eq!(items.data[3]["cells"][1]["value"], 10.0);
+    assert_eq!(items.data[3]["cells"][2]["unit"], "kg");
+}
+
+#[test]
 fn reject_inferred_untrusted_and_aggregate_values() {
     let html = r#"
     <svg role="img" data-series="one">
