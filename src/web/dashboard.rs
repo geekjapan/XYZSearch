@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod gateway;
 use super::{AppState, tools};
 use axum::{
     Json,
@@ -34,6 +35,7 @@ pub(super) async fn report(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 fn snapshot(state: &AppState) -> Value {
+    let now = crate::localindex::schedule::unix_now();
     let searcher = &state.searcher;
     let search = &searcher.settings.search;
     let indexes = [
@@ -50,9 +52,9 @@ fn snapshot(state: &AppState) -> Value {
         }
     });
     json!({
-        "now": crate::localindex::schedule::unix_now(),
+        "now": now,
         "history": searcher.metrics.history.as_ref().and_then(|history| history.snapshot()),
         "indexes": indexes,
-        "gateway": {"state":"unconfigured"}
+        "gateway": gateway::summary(now)
     })
 }

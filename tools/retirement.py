@@ -73,7 +73,7 @@ def parse(line, now):
     return stamp, backend, op, int(status), int(ms), reason or "unknown"
 
 
-def report(lines, checks=None, *, now=None):
+def report(lines, checks=None, *, now=None, since=None):
     now = int(time.time()) if now is None else now
     checks = checks if isinstance(checks, dict) else {}
     counts, old_by_cause = Counter(), Counter()
@@ -88,6 +88,8 @@ def report(lines, checks=None, *, now=None):
         if row is None:
             continue
         stamp, backend, op, status, ms, reason = row
+        if since is not None and stamp < since:
+            continue
         day = stamp // DAY
         key = (day, backend, op, reason)
         if key not in buckets:
@@ -147,11 +149,42 @@ def report(lines, checks=None, *, now=None):
                 blocked_handoffs=counts['blocked'], buckets=[buckets[k] for k in sorted(buckets)])
 
 
+def dashboard(lines, *, now=None):
+    """Export only counts. Dates without observations are deliberately absent."""
+    now = int(time.time()) if now is None else now
+    data = report(lines, now=now, since=(now // DAY - 6) * DAY)
+    days = {}
+    for row in data["buckets"]:
+        day = int(datetime.fromisoformat(row["day"]).replace(tzinfo=timezone.utc).timestamp())
+        total = days.setdefault(day, dict(day=day, requests=0, firecrawl=0, standby=0,
+                                          blocked=0, missing_reason=0))
+        n = row["successes"] + row["failures"]
+        total["requests"] += n
+        field = {"firecrawl":"firecrawl", "standby":"standby", "none":"blocked"}.get(row["backend"])
+        if field:
+            total[field] += n
+        if row["reason"] == "unknown":
+            total["missing_reason"] += n
+
+    def second(value):
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()) if value else None
+
+    return dict(schema=1, first=second(data["first_utc"]), last=second(data["last_utc"]),
+                unclassified=data["unclassified"], days=list(days.values()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checks', type=Path, help='operator attestations for this exact export')
     parser.add_argument('--require-eligible', action='store_true')
+    parser.add_argument('--dashboard', action='store_true',
+                        help='export the most recent seven UTC days as counts only')
     args = parser.parse_args()
+    if args.dashboard:
+        if args.checks or args.require_eligible:
+            parser.error('--dashboard cannot be combined with eligibility checks')
+        print(json.dumps(dashboard(sys.stdin), separators=(',', ':')))
+        return 0
     try:
         checks = json.loads(args.checks.read_text()) if args.checks else None
     except (ValueError, RecursionError, OSError):
