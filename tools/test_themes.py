@@ -41,6 +41,13 @@ with tempfile.TemporaryDirectory() as root:
         assert api(dict(action="save", theme=dict(theme,name="別テーマ")))["name"]=="別テーマ"
         assert api(dict(action="save", theme=dict(theme,name="..")))==400
         assert api(dict(action="save", theme=dict(theme,exclude=["example.org"])))==400
+        goal=dict(required_terms=["Rust","借用"],min_pages=2,min_gain_percent=15,low_gain_pages=2)
+        scoped=dict(theme,restrict_css="main, article",stop_when=goal)
+        assert api(dict(action="save",theme=scoped))["stop_when"]["required_terms"]==["rust","借用"]
+        assert api(dict(action="save",theme=dict(scoped,restrict_css="[")))==400
+        assert api(dict(action="save",theme=dict(scoped,stop_when=dict(goal,required_terms=[]))))==400
+        assert api(dict(action="save",theme=dict(scoped,stop_when=dict(goal,min_gain_percent=101))))==400
+        assert api(dict(action="save",theme=dict(theme,include_feeds=True,include_sitemaps=True)))["include_feeds"]
         assert len(api())==2
         print("themes OK")
     finally:

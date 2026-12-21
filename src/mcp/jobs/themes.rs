@@ -32,13 +32,21 @@ pub(super) struct Theme {
     pub(super) keywords: Vec<String>,
     #[serde(default)]
     exclude: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) restrict_css: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) stop_when: Option<coverage::StopWhen>,
+    #[serde(default)]
+    pub(super) include_feeds: bool,
+    #[serde(default)]
+    pub(super) include_sitemaps: bool,
     max_pages: usize,
     max_depth: usize,
     per_host: usize,
     #[serde(default)]
     interval_hours: u32,
 }
-fn host(u: &str) -> String {
+pub(super) fn host(u: &str) -> String {
     url::Url::parse(u)
         .ok()
         .and_then(|v| v.host_str().map(|h| h.trim_end_matches('.').to_lowercase()))
@@ -47,13 +55,27 @@ fn host(u: &str) -> String {
 impl Theme {
     fn validate(&mut self) -> Result<(), String> {
         path(&self.name)?;
+        if let Some(goal) = &mut self.stop_when {
+            goal.validate(self.max_pages)?;
+        }
+        if self.restrict_css.as_ref().is_some_and(|css| {
+            css.is_empty() || css.len() > 512 || scraper::Selector::parse(css).is_err()
+        }) {
+            return Err("invalid link scope selector".into());
+        }
         for word in self.keywords.iter_mut().chain(self.exclude.iter_mut()) {
             *word = word.trim().to_lowercase()
+        }
+        for domain in &mut self.exclude {
+            *domain = url::Host::parse(domain.trim_end_matches('.'))
+                .map_err(|_| "invalid excluded host")?
+                .to_string();
         }
         if self.seeds.is_empty()
             || self.seeds.len() > self.max_pages
             || self.keywords.is_empty()
             || self.keywords.len() > 50
+            || self.exclude.len() > 64
             || self
                 .keywords
                 .iter()
@@ -75,20 +97,24 @@ impl Theme {
         Ok(())
     }
     pub(super) fn admit(&self, url: &str, seen: &BTreeSet<String>) -> bool {
+        self.admit_reserved(url, seen, 0)
+    }
+    pub(super) fn admit_reserved(&self, url: &str, seen: &BTreeSet<String>, held: usize) -> bool {
         let name = host(url);
-        !self
-            .exclude
+        !self.excludes(url)
+            && seen.iter().filter(|u| host(u) == name).count() + held < self.per_host
+    }
+    pub(super) fn excludes(&self, url: &str) -> bool {
+        let name = host(url);
+        self.exclude
             .iter()
             .any(|h| name == *h || name.ends_with(&format!(".{h}")))
-            && seen.iter().filter(|u| host(u) == name).count() < self.per_host
     }
     pub(super) fn matches(&self, page: &CrawledPage) -> bool {
-        let text = format!(
-            "{} {}",
-            page.title.as_deref().unwrap_or(""),
-            page.markdown.as_deref().unwrap_or("")
-        )
-        .to_lowercase();
+        self.matches_text(page, page.markdown.as_deref().unwrap_or(""))
+    }
+    pub(super) fn matches_text(&self, page: &CrawledPage, body: &str) -> bool {
+        let text = format!("{} {}", page.title.as_deref().unwrap_or(""), body).to_lowercase();
         self.keywords.iter().any(|key| text.contains(key))
     }
     pub(super) fn update(
@@ -97,8 +123,43 @@ impl Theme {
         page: &CrawledPage,
         allowed: bool,
     ) -> Result<(), String> {
-        let idx = LocalIndex::open_for_write(&path(&self.name)?.join("index"))?;
-        update_index(&idx, requested, page, allowed)
+        let base = path(&self.name)?;
+        let idx = LocalIndex::open_for_write(&base.join("index"))?;
+        update_index(&idx, requested, page, allowed)?;
+        if self.interval_hours > 0 {
+            let mut history = crate::crawler::metadata::UrlMetaStore::load(&base).map_err(err)?;
+            if !allowed || requested != page.url {
+                history.remove(requested);
+            }
+            if allowed {
+                let policy = crate::crawler::adaptive::AdaptivePolicy {
+                    default_interval_secs: u64::from(self.interval_hours) * 3600,
+                    ..Default::default()
+                };
+                history.record_check(
+                    &page.url,
+                    Utc::now().timestamp() as u64,
+                    crate::crawl::content_fingerprint(page.markdown.as_deref().unwrap_or("")),
+                    None,
+                    None,
+                    false,
+                    None,
+                    &policy,
+                );
+            } else {
+                history.remove(&page.url);
+            }
+            history.save(&base).map_err(err)?;
+        }
+        Ok(())
+    }
+    pub(super) fn history(&self) -> Result<Option<crate::crawler::metadata::UrlMetaStore>, String> {
+        if self.interval_hours == 0 {
+            return Ok(None);
+        }
+        crate::crawler::metadata::UrlMetaStore::load(&path(&self.name)?)
+            .map(Some)
+            .map_err(err)
     }
     fn run(self, server: &McpServer) -> Result<Json<Progress>, String> {
         let base = path(&self.name)?;
@@ -119,6 +180,7 @@ impl Theme {
             url: String::new(),
         };
         let mut job = Checkpoint::create(self.seeds.clone(), walk)?;
+        job.progress.exploration = Some(coverage::Report::new(self.stop_when.as_ref()));
         job.theme = Some(self);
         let folder = dir(&job.progress.job_id)?;
         fs::create_dir_all(&folder).map_err(err)?;
@@ -336,3 +398,6 @@ pub fn schedule(s: &AppState) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests;

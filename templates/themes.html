@@ -5,6 +5,7 @@
 *{box-sizing:border-box}body{max-width:960px;margin:auto;padding:28px 20px;color:#162c40;font:16px/1.65 system-ui;background:#f4f7fa}
 a{color:#066652}h1{font-size:1.75rem;margin:18px 0 8px}main{display:grid;grid-template-columns:3fr 4fr;gap:20px}section,form{background:white;border:1px solid #dfe6eb;padding:20px;border-radius:14px;min-width:0}
 h2{font-size:18px;margin:0 0 12px}input,textarea,select,button{font:inherit;border:1px solid #b8cad4;border-radius:6px;padding:.4em .7em;background:white;color:inherit;width:100%;margin-bottom:10px}textarea{resize:vertical}button{background:#096451;color:white;cursor:pointer;border:none;width:auto}button:hover{background:#164b44}label{font-size:14px;display:block}fieldset{display:grid;grid-template-columns:1fr 1fr;gap:6px;border:0;padding:0}output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px}small{color:#476079}
+input[type=checkbox]{width:auto;margin-right:.5em}details{margin-bottom:12px}summary{cursor:pointer;color:#066652}#progress{white-space:pre-line;overflow-wrap:anywhere}
 @media(max-width:650px){main{display:block}section{margin-top:14px}}
 </style>
 <a href="/">← XYZSearch</a><h1>テーマ管理</h1>
@@ -22,6 +23,19 @@ h2{font-size:18px;margin:0 0 12px}input,textarea,select,button{font:inherit;bord
 <label>深さ<input name="max_depth" type="number" min="0" max="5" value="2" required></label>
 <label>再巡回間隔（時間）<input name="interval_hours" type="number" min="0" value="0" required></label>
 </fieldset>
+<details><summary>リンクの探索範囲</summary>
+<label>リンク元の CSS セレクター<input name="restrict_css" maxlength="512" placeholder="例　main, article"></label>
+<label><input name="include_sitemaps" type="checkbox">公開サイトマップを使う</label>
+<label><input name="include_feeds" type="checkbox">公開 RSS・Atom を使う</label>
+<small>目次の取得もページ数に含みます。CSS を指定した場合、目次やフィードを使わずに範囲内のリンクをたどります。</small></details>
+<details><summary>早期終了の条件</summary>
+<label><input name="stop" type="checkbox">必要語が揃い、新しい情報が少ないときに止める</label>
+<label>本文の必要語（カンマ区切り）<input name="required_terms"></label>
+<fieldset>
+<label>最低本文数<input name="min_pages" type="number" min="1" max="100" value="3"></label>
+<label>新規情報が何％未満<input name="min_gain_percent" type="number" min="1" max="100" value="15"></label>
+<label>連続回数<input name="low_gain_pages" type="number" min="1" max="100" value="2"></label>
+</fieldset></details>
 <button>設定を保存</button><br><small>間隔が0の場合は手動巡回のみです。定期巡回は保存後に開始します。</small>
 </form>
 <section><h2>登録済みテーマ</h2>
@@ -43,9 +57,25 @@ async function request(data){
 function show(){
  const item=items[themes.selectedIndex]
  if(!item)return
- for(const [k,v] of Object.entries(item.theme))editor.elements.namedItem(k).value=Array.isArray(v)?v.join(k==='seeds'?'\n':', '):v
- const p=item.progress
- byId('progress').textContent=p?p.status+' · 取得 '+p.processed+' 件 · 登録 '+p.indexed+' 件 · エラー '+p.errors+' 件 '+p.message:'未巡回'
+ editor.reset()
+ editor.elements.namedItem('stop').checked=Boolean(item.theme.stop_when)
+ for(const [k,v] of Object.entries({...item.theme,...item.theme.stop_when})){
+   const field=editor.elements.namedItem(k)
+   if(!field)continue
+   if(field.type==='checkbox')field.checked=Boolean(v)
+   else field.value=Array.isArray(v)?v.join(k==='seeds'?'\n':', '):v
+ }
+ const p=item.progress, exploration=p?.exploration
+ const lines=[p?p.status+' · 取得 '+p.processed+' 件 · 登録 '+p.indexed+' 件 · エラー '+p.errors+' 件 '+p.message:'未巡回']
+ if(exploration){
+   const reason={coverage_saturated:'必要語充足と増分低下で早期終了',frontier_exhausted:'探索候補を消化',page_budget:'ページ上限',cancelled:'中断',failed:'失敗'}
+   if(exploration.reason)lines.push(reason[exploration.reason]||exploration.reason)
+   lines.push('未訪問 '+exploration.remaining+' 件 · 目次とフィード '+exploration.listings+' 件')
+   if(exploration.unmet.length)lines.push('未達の語　'+exploration.unmet.join('、'))
+   if(exploration.gain_percent.length)lines.push('新規情報の割合　'+exploration.gain_percent.join('%、')+'%')
+   for(const [kind,count] of Object.entries(exploration.failures))lines.push(kind+' '+count+' 件')
+ }
+ byId('progress').textContent=lines.join('\n')
  result.textContent=''
 }
 async function reload(name){
@@ -59,6 +89,11 @@ themes.onchange=show
 byId('load').onclick=handle(()=>reload(themes.value))
 editor.onsubmit=handle(async()=>{
  const theme=Object.fromEntries(new FormData(editor))
+ for(const key of ['include_feeds','include_sitemaps'])theme[key]=Boolean(theme[key])
+ if(!theme.restrict_css.trim())delete theme.restrict_css
+ if(theme.stop)theme.stop_when={required_terms:theme.required_terms.split(',').map(t=>t.trim()).filter(Boolean),
+   min_pages:Number(theme.min_pages),min_gain_percent:Number(theme.min_gain_percent),low_gain_pages:Number(theme.low_gain_pages)}
+ for(const key of ['stop','required_terms','min_pages','min_gain_percent','low_gain_pages'])delete theme[key]
  for(const k of ['keywords','seeds','exclude'])theme[k]=theme[k].split(k==='seeds'?'\n':',').map(x=>x.trim()).filter(Boolean)
  for(const k of ['max_depth','max_pages','per_host','interval_hours'])theme[k]=Number(theme[k])
  await request({action:'save',theme});await reload(theme.name);result.textContent='保存しました'

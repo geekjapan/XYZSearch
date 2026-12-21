@@ -245,7 +245,7 @@ pub(super) fn feed_rows(
         .map(|rows| rows.0)
 }
 
-fn feed_entries(xml: &str, base: &Url) -> Result<Vec<Value>, String> {
+pub(super) fn feed_entries(xml: &str, base: &Url) -> Result<Vec<Value>, String> {
     let feed: Feed = quick_xml::de::from_str(xml).map_err(|_| "invalid RSS or Atom XML")?;
     let entries = feed.channel.map(|c| c.items).unwrap_or(feed.entries);
     Ok(entries

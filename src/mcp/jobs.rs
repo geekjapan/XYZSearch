@@ -2,6 +2,8 @@
 //! Job ids are random and each checkpoint belongs to one agent.
 use super::*;
 pub(crate) mod completion;
+mod coverage;
+mod discovery;
 pub mod themes;
 use crate::localindex::{LocalIndex, Page};
 use chrono::Utc;
@@ -86,6 +88,8 @@ struct Progress {
     #[serde(default)]
     duplicates: usize,
     indexed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exploration: Option<coverage::Report>,
     message: String,
 }
 #[derive(Serialize, JsonSchema)]
@@ -109,6 +113,10 @@ struct Checkpoint {
     // Scoped to this job. URL discovery and body admission have distinct keys.
     #[serde(default)]
     bodies: BTreeMap<String, Body>,
+    #[serde(default)]
+    coverage: coverage::Coverage,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    listings: BTreeMap<String, discovery::Listing>,
     depth: usize,
     limit: usize,
     paths: Vec<String>,
@@ -127,6 +135,8 @@ struct JobPage<'a> {
     #[serde(flatten)]
     page: &'a crate::web::crawl_api::CrawledPage,
     requested_url: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listing: Option<discovery::Listing>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duplicate_of: Option<&'a str>,
 }
@@ -296,6 +306,7 @@ impl Checkpoint {
             unique_bodies: 0,
             duplicates: 0,
             indexed: 0,
+            exploration: None,
             message: String::new(),
         };
         Ok(Self {
@@ -306,6 +317,8 @@ impl Checkpoint {
             frontier,
             seen,
             bodies: BTreeMap::new(),
+            coverage: coverage::Coverage::default(),
+            listings: BTreeMap::new(),
             depth: walk.max_depth,
             limit: walk.max_pages,
             paths: walk.include_paths,
@@ -316,6 +329,17 @@ impl Checkpoint {
         permission(self.index)?;
         if !server.direct || (self.index && !server.allow_index) {
             return Err("insufficient job permissions".into());
+        }
+        if self
+            .progress
+            .exploration
+            .as_ref()
+            .and_then(|r| r.reason.as_deref())
+            == Some("coverage_saturated")
+        {
+            return Err(
+                "theme goal reached; start a new crawl to change the stopping policy".into(),
+            );
         }
         let notice = if let Some(kind) = self.completion {
             if !server.owner.is_empty() {
@@ -360,6 +384,9 @@ impl Checkpoint {
             };
             if let Err(error) = result.and(refreshed) {
                 self.progress.status = Phase::Failed;
+                if let Some(report) = self.progress.exploration.as_mut() {
+                    report.reason = Some("failed".into());
+                }
                 self.progress.message = error;
             }
             self.progress.completed_at_ms = self
@@ -387,35 +414,76 @@ impl Checkpoint {
         index_path: String,
     ) -> Result<(), String> {
         self.progress.status = Phase::Running;
+        if let Some(theme) = &self.theme {
+            self.progress
+                .exploration
+                .get_or_insert_with(|| coverage::Report::new(theme.stop_when.as_ref()))
+                .reason = None;
+        }
+        let history = self
+            .theme
+            .as_ref()
+            .map(themes::Theme::history)
+            .transpose()?
+            .flatten();
         save(&folder.join("state"), self)?;
         while let Some((url, depth)) = self.frontier.front().cloned() {
             if folder.join("cancel").exists() {
                 self.progress.status = Phase::Cancelled;
+                if let Some(report) = &mut self.progress.exploration {
+                    report.reason = Some("cancelled".into());
+                    report.remaining = self.frontier.len();
+                }
                 return Ok(());
             }
             let topic = self
                 .theme
                 .as_ref()
-                .map(|t| t.keywords.clone())
+                .map(|t| crate::web::crawl_api::JobScope {
+                    keywords: t.keywords.clone(),
+                    restrict_css: t.restrict_css.clone(),
+                })
                 .unwrap_or_default();
-            let (page, links) =
-                crate::web::crawl_api::job_page(reader, &url, depth, topic, &self.paths).await?;
+            let listing = self.listings.get(&url).copied();
+            let (page, mut links, data) = if let Some(kind) = listing {
+                kind.read(reader, &url, depth, topic.keywords).await
+            } else {
+                crate::web::crawl_api::job_page(reader, &url, depth, topic, &self.paths).await?
+            };
+            if let Some(theme) = &self.theme {
+                links.retain(|link| !theme.excludes(link));
+            }
             let directives = page.directives();
             if directives.noindex {
+                self.listings.remove(&page.url);
                 // A failed withdrawal must not put this URL back on resume.
                 self.frontier
                     .retain(|(candidate, _)| candidate != &url && candidate != &page.url);
                 self.seen.insert(page.url.clone());
             }
-            let relevant = self.theme.as_ref().is_none_or(|t| t.matches(&page));
+            let relevant = listing.is_none()
+                && self
+                    .theme
+                    .as_ref()
+                    .is_none_or(|t| t.matches_text(&page, &data.text));
+            let observation = if self.theme.is_some() && relevant {
+                self.coverage.inspect(&page, &data.text)
+            } else {
+                None
+            };
             let pos = self.progress.processed;
-            let digest = page.digest.as_ref().filter(|_| page.status == "ok");
+            let digest = if self.theme.is_some() {
+                observation.as_ref().map(|sample| &sample.key)
+            } else {
+                page.digest.as_ref().filter(|_| page.status == "ok")
+            };
             let previous = digest.and_then(|key| self.bodies.get(key));
             save(
                 &folder.join(pos.to_string()),
                 &JobPage {
                     page: &page,
                     requested_url: &url,
+                    listing,
                     duplicate_of: previous.map(|body| body.first_url.as_str()),
                 },
             )?;
@@ -424,7 +492,9 @@ impl Checkpoint {
                 && !directives.noindex
                 && directives.max_snippet.is_none();
             if self.index
-                && ((page.status == "ok" && !skip_insert)
+                && ((page.status == "ok"
+                    && !skip_insert
+                    && (listing.is_none() || directives.noindex))
                     || page.error.as_ref().is_some_and(|e| {
                         e.starts_with("the page answered 404")
                             || e.starts_with("the page answered 410")
@@ -493,23 +563,28 @@ impl Checkpoint {
             }
             self.progress.processed += 1;
             self.progress.errors += usize::from(page.status != "ok");
-            if depth < self.depth && (depth == 0 || relevant) {
-                for link in links {
-                    if self.seen.len() >= self.limit {
-                        break;
-                    }
-                    if valid_url(&link)
-                        && self
-                            .theme
-                            .as_ref()
-                            .is_none_or(|t| t.admit(&link, &self.seen))
-                        && (self.paths.is_empty()
-                            || url::Url::parse(&link)
-                                .is_ok_and(|u| self.paths.iter().any(|p| u.path().starts_with(p))))
-                        && self.seen.insert(link.clone())
-                    {
-                        self.frontier.push_back((link, depth + 1))
-                    }
+            let mut stop = false;
+            if let Some(report) = &mut self.progress.exploration {
+                report.listings += usize::from(listing.is_some());
+                if let Some(kind) = page.error_kind {
+                    *report.failures.entry(kind.to_owned()).or_default() += 1;
+                }
+                if let Some(item) = observation {
+                    let goal = self.theme.as_ref().and_then(|t| t.stop_when.as_ref());
+                    stop = self.coverage.accept(item, report, goal, &data.text);
+                }
+            }
+            self.listings.remove(&url);
+            if depth < self.depth && (depth == 0 || relevant || listing.is_some()) {
+                let metadata = self.advertised(reader, &page, data).await;
+                self.enqueue(depth + 1, metadata, links, history.as_ref());
+            }
+            if let Some(report) = &mut self.progress.exploration {
+                report.remaining = self.frontier.len();
+                if stop && !self.frontier.is_empty() {
+                    report.reason = Some("coverage_saturated".into());
+                    self.progress.status = Phase::PartiallyCompleted;
+                    return Ok(());
                 }
             }
             // An empty frontier must be persisted together with the terminal phase.
@@ -518,6 +593,16 @@ impl Checkpoint {
                 // The shared reader applies longer host-specific intervals.
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
+        }
+        if let Some(report) = &mut self.progress.exploration {
+            report.reason = Some(
+                if report.budget_limited {
+                    "page_budget"
+                } else {
+                    "frontier_exhausted"
+                }
+                .to_owned(),
+            );
         }
         self.progress.status = if self.progress.errors == 0 {
             Phase::Completed
