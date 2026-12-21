@@ -1,0 +1,802 @@
+{
+  "sources": {
+    "numpy": {
+      "reader": "sphinx",
+      "base": "https://numpy.org/doc/2.5/",
+      "lang": "en",
+      "revision": "2.5",
+      "root": "",
+      "archive": "numpy.zip",
+      "catalog": "numpy.inv",
+      "scope": [
+        "reference/",
+        "user/",
+        "f2py/",
+        "building/",
+        "glossary.html",
+        "getting_started.html",
+        "numpy_2_0_migration_guide.html"
+      ],
+      "notice": "numpy.LICENSE",
+      "credit": "NumPy Developers",
+      "license": "BSD-3-Clause",
+      "license_url": "https://raw.githubusercontent.com/numpy/numpy/v2.5.0/LICENSE.txt"
+    },
+    "scipy": {
+      "reader": "sphinx",
+      "base": "https://docs.scipy.org/doc/scipy/",
+      "lang": "en",
+      "revision": "1.18.0",
+      "root": "",
+      "archive": "scipy.zip",
+      "catalog": "scipy.inv",
+      "scope": [
+        "reference/",
+        "tutorial/",
+        "building/"
+      ],
+      "notice": "scipy.LICENSE",
+      "credit": "Enthought, Inc., SciPy Developers and the SciPy community",
+      "license": "BSD-3-Clause",
+      "license_url": "https://raw.githubusercontent.com/scipy/scipy/v1.18.0/LICENSE.txt"
+    },
+    "pandas": {
+      "reader": "sphinx",
+      "base": "https://pandas.pydata.org/docs/",
+      "lang": "en",
+      "revision": "3.1.2",
+      "root": "",
+      "archive": "pandas.zip",
+      "catalog": "pandas.inv",
+      "scope": [
+        "reference/",
+        "user_guide/",
+        "getting_started/"
+      ],
+      "notice": "pandas.LICENSE",
+      "credit": "AQR Capital Management, LLC, Lambda Foundry, Inc., PyData Development Team and open source contributors",
+      "license": "BSD-3-Clause",
+      "license_url": "https://raw.githubusercontent.com/pandas-dev/pandas/v3.1.2/LICENSE"
+    },
+    "postgres": {
+      "reader": "postgres",
+      "base": "https://www.postgresql.org/docs/current/",
+      "lang": "en",
+      "revision": "19.0",
+      "root": "postgresql-19.0/",
+      "archive": "postgres-docs.tar.gz",
+      "catalog": "postgres.xml",
+      "notice": "postgres.LICENSE",
+      "credit": "PostgreSQL Global Development Group and The Regents of the University of California",
+      "license": "PostgreSQL",
+      "license_url": "https://www.postgresql.org/about/licence/"
+    },
+    "ruby": {
+      "reader": "ruby",
+      "base": "https://docs.ruby-lang.org/ja/latest/",
+      "lang": "ja",
+      "revision": "99e54c508b9860e6e2e982e9ba6d25bcb23c69f0",
+      "root": "doctree-99e54c508b9860e6e2e982e9ba6d25bcb23c69f0/",
+      "archive": "ruby.tar.gz",
+      "catalog": "ruby-ja.xml",
+      "notice": "ruby.LICENSE",
+      "credit": "るりまプロジェクト Ruby 4.0 リファレンスマニュアル",
+      "license": "CC-BY-3.0",
+      "license_url": "https://creativecommons.org/licenses/by/3.0/"
+    },
+    "typescript": {
+      "reader": "typescript",
+      "base": "https://www.typescriptlang.org/",
+      "lang": "en",
+      "revision": "0f42ac73308b35e5d595f1a6d8c593e59be05054",
+      "root": "TypeScript-Website-0f42ac73308b35e5d595f1a6d8c593e59be05054/",
+      "archive": "ts.tar.gz",
+      "catalog": "typescript.html",
+      "notice": "ts.LICENSE",
+      "credit": "Microsoft and TypeScript documentation contributors",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    "go": {
+      "reader": "go",
+      "base": "https://go.dev/",
+      "lang": "en",
+      "revision": "f7d4ef51950e60c0bc25ec53707c7f1c60ebec88",
+      "root": "website-f7d4ef51950e60c0bc25ec53707c7f1c60ebec88/",
+      "archive": "go.tar.gz",
+      "catalog": "go.html",
+      "notice": "go-license.html",
+      "credit": "The Go Authors",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    "docker": {
+      "reader": "docker",
+      "base": "https://docs.docker.com/",
+      "lang": "en",
+      "revision": "093ee5b6fdaa0b986c53d67fcd24ba254d6459cb",
+      "root": "docs-093ee5b6fdaa0b986c53d67fcd24ba254d6459cb/",
+      "archive": "docker.tar.gz",
+      "catalog": "docker.xml",
+      "notice": "docker.LICENSE",
+      "scope": [
+        "build/",
+        "build-cloud/",
+        "compose/",
+        "desktop/",
+        "docker-hub/",
+        "engine/",
+        "extensions/",
+        "sandboxes/",
+        "scout/",
+        "security/",
+        "reference/compose-file/",
+        "reference/api/engine/sdk/"
+      ],
+      "credit": "Docker, Inc. and contributors",
+      "license": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+    }
+  },
+  "files": {
+    "numpy.zip": {
+      "url": "https://numpy.org/doc/2.5/numpy-html.zip",
+      "sha256": "42fe2b5d198db7f13669d7b51e849199afcb8c0a338d63fd70bf0dc4a93a15bb"
+    },
+    "numpy.inv": {
+      "url": "https://numpy.org/doc/2.5/objects.inv",
+      "sha256": "d16572c0fac3f941a5eb831f393a18418e90429a7f9e439976f2f01a6b3ee877"
+    },
+    "numpy.LICENSE": {
+      "url": "https://raw.githubusercontent.com/numpy/numpy/v2.5.0/LICENSE.txt",
+      "sha256": "1be1df33863f97a7bc1c4d67980bd6c69c9a6fef0a5ee76e6ad6cb91e56e8491"
+    },
+    "numpy.org.robots": {
+      "url": "https://numpy.org/robots.txt",
+      "sha256": "8fa3036c68bfcbd32365f6225d24333264093b7cd38d306e106b4dbdc934fd5b",
+      "status": 200
+    },
+    "static.scipy.org.robots": {
+      "url": "https://static.scipy.org/robots.txt",
+      "sha256": "8fa3036c68bfcbd32365f6225d24333264093b7cd38d306e106b4dbdc934fd5b",
+      "status": 200
+    },
+    "codeload.github.com.robots": {
+      "url": "https://codeload.github.com/robots.txt",
+      "sha256": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed",
+      "status": 404
+    },
+    "raw.githubusercontent.com.robots": {
+      "url": "https://raw.githubusercontent.com/robots.txt",
+      "sha256": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed",
+      "status": 404
+    },
+    "ftp.postgresql.org.robots": {
+      "url": "https://ftp.postgresql.org/robots.txt",
+      "sha256": "55f7d9e99b8e2d4e0e193b2f0275501e6d9c1ebd29cadbea6a0da48a8587e3e0",
+      "status": 404
+    },
+    "scipy.zip": {
+      "url": "https://docs.scipy.org/doc/scipy/scipy-html-1.18.0.zip",
+      "sha256": "104a6fb25067eb7c75f26ba931cb36b9bb9f05b3624b575e2d8496a0783c4400",
+      "redirects": [
+        "https://static.scipy.org/doc/scipy/scipy-html-1.18.0.zip"
+      ]
+    },
+    "scipy.inv": {
+      "url": "https://docs.scipy.org/doc/scipy/objects.inv",
+      "sha256": "892a718c58cb33ce4a716ac06bd6d80c2c4c184c795159feb68213a57acb7840"
+    },
+    "scipy.LICENSE": {
+      "url": "https://raw.githubusercontent.com/scipy/scipy/v1.18.0/LICENSE.txt",
+      "sha256": "221e59f5e910fd7f94e44f0dac77436a11338c285c6346232e4a850a50da0e94"
+    },
+    "docs.scipy.org.robots": {
+      "url": "https://docs.scipy.org/robots.txt",
+      "sha256": "fd89345af6aca5dab85f2aa6a830e270a362b1fa6b5f19607ddd773a081ed651",
+      "status": 200
+    },
+    "pandas.zip": {
+      "url": "https://pandas.pydata.org/docs/pandas.zip",
+      "sha256": "46b9e62c68473ec81ffaf4d5b014bb9a6423953bcd776ebe34d17166c1e48486"
+    },
+    "pandas.inv": {
+      "url": "https://pandas.pydata.org/docs/objects.inv",
+      "sha256": "2df2f1c6e698abe5c2535e3aee2cef891b89257214fdc660264c586b4f580a8a"
+    },
+    "pandas.LICENSE": {
+      "url": "https://raw.githubusercontent.com/pandas-dev/pandas/v3.1.2/LICENSE",
+      "sha256": "9850f6b5bdef7346503065807b878deb8058b976c5c329f4c4d23bf4796ce9ae"
+    },
+    "pandas.pydata.org.robots": {
+      "url": "https://pandas.pydata.org/robots.txt",
+      "sha256": "359af9b994ea8a08fba38fb4bd5b24cf21fb66fe6fb50d598d217583f20e175e",
+      "status": 200
+    },
+    "postgres-docs.tar.gz": {
+      "url": "https://ftp.postgresql.org/pub/source/v19.0/postgresql-19.0-docs.tar.gz",
+      "sha256": "e0a4d43e73a3179bb69acd1d17f74cecf93703ad8796868a019ba8e0d400db0e"
+    },
+    "postgres.xml": {
+      "url": "https://www.postgresql.org/sitemap.xml",
+      "sha256": "7ab9e3f014d853c54c0d57f519a26b758c6f61fb792341aef260a4f011fe308f"
+    },
+    "postgres.LICENSE": {
+      "url": "https://raw.githubusercontent.com/postgres/postgres/REL_19_0/COPYRIGHT",
+      "sha256": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd"
+    },
+    "www.postgresql.org.robots": {
+      "url": "https://www.postgresql.org/robots.txt",
+      "sha256": "44d41cd563a231327036a3b84ea0c78a05c66807b5f62c43158213448d28e308",
+      "status": 200
+    },
+    "ruby.tar.gz": {
+      "url": "https://codeload.github.com/rurema/doctree/tar.gz/99e54c508b9860e6e2e982e9ba6d25bcb23c69f0",
+      "sha256": "7ed08db8f82b05d444c2ead31c55794b55e7b5443a202e9617a244b2068e79c5"
+    },
+    "ruby-ja.xml": {
+      "url": "https://docs.ruby-lang.org/ja/latest/sitemap.xml",
+      "sha256": "b34f164e0c1c9674f72f060b6c7ceb8c950c1df960ce6a4464334c4136c2be78"
+    },
+    "ruby.LICENSE": {
+      "url": "https://raw.githubusercontent.com/rurema/doctree/99e54c508b9860e6e2e982e9ba6d25bcb23c69f0/LICENSE",
+      "sha256": "f56253158db60a78ac1ce94e46f938144b0c823a6209df271190ce84af43c9ac"
+    },
+    "docs.ruby-lang.org.robots": {
+      "url": "https://docs.ruby-lang.org/robots.txt",
+      "sha256": "571bcea35f1c16087a8942a92b53cec84848317944aec4838033fdfbe45ce640",
+      "status": 200
+    },
+    "ts.tar.gz": {
+      "url": "https://codeload.github.com/microsoft/TypeScript-Website/tar.gz/0f42ac73308b35e5d595f1a6d8c593e59be05054",
+      "sha256": "5de75cc3aad8dfa70756454e553477f1c00f58d98a218b79667302e354b49d73"
+    },
+    "typescript.html": {
+      "url": "https://www.typescriptlang.org/docs/",
+      "sha256": "515e23832e33dfd30d848d48a795b9d0bf4bbfc61bbc4b941e0f827a17fccbc6"
+    },
+    "ts.LICENSE": {
+      "url": "https://raw.githubusercontent.com/microsoft/TypeScript-Website/0f42ac73308b35e5d595f1a6d8c593e59be05054/LICENSE",
+      "sha256": "d6239afa918961b465b07bf7411cbe34ff6685854f58553db7966f4881a0211f"
+    },
+    "www.typescriptlang.org.robots": {
+      "url": "https://www.typescriptlang.org/robots.txt",
+      "sha256": "b620507312c5e97566a3c6cfaf99144fefc18a0da7d941401dfa0f5f58fb0368",
+      "status": 404
+    },
+    "go.tar.gz": {
+      "url": "https://codeload.github.com/golang/website/tar.gz/f7d4ef51950e60c0bc25ec53707c7f1c60ebec88",
+      "sha256": "2c5070e6c393fa40929cbe4d0383aedb61ea060f8edda3c5d2ed42a8274ce146"
+    },
+    "go.html": {
+      "url": "https://go.dev/doc/",
+      "sha256": "63b6d9acdfd3759cbd0ed7547f1c44fd62a5aeb8fd70ad9cf7ea0c70c1d0a509"
+    },
+    "go-license.html": {
+      "url": "https://go.dev/copyright",
+      "sha256": "d42d1ab181069b6f3ae83a809cfdb93e1e177fc41854b0dd975c96dc74f47c27"
+    },
+    "go.dev.robots": {
+      "url": "https://go.dev/robots.txt",
+      "sha256": "16ceb5ee3e0dc13aa9adf31a3ebbe45a1d965b8c2b9f72eaf84e5911e140ed95",
+      "status": 200
+    },
+    "docker.tar.gz": {
+      "url": "https://codeload.github.com/docker/docs/tar.gz/093ee5b6fdaa0b986c53d67fcd24ba254d6459cb",
+      "sha256": "86c713b3eb357f682299a8c792599ede619608918a92cc02b85acbd1bf7004d0"
+    },
+    "docker.xml": {
+      "url": "https://docs.docker.com/sitemap.xml",
+      "sha256": "4f1023e02276a5cd0273d418baf8c923f9aab5a0cc13d3cb0ca03a0cc2f7e039"
+    },
+    "docker.LICENSE": {
+      "url": "https://raw.githubusercontent.com/docker/docs/093ee5b6fdaa0b986c53d67fcd24ba254d6459cb/LICENSE",
+      "sha256": "089009c932d3cc296355e429fa9d6faf80ac89597da866e2424b4ea09add64b1"
+    },
+    "docs.docker.com.robots": {
+      "url": "https://docs.docker.com/robots.txt",
+      "sha256": "1fc0e2b6d8d2ce9f7228b3dda196971d719b26963cffe34ff97df2b00fc97b69",
+      "status": 200
+    }
+  },
+  "supplement": {
+    "sources": {
+      "gtk": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gtk4/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Gtk-4.0.gir",
+        "catalog": "gtk-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GTK Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "gdk": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gdk4/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Gdk-4.0.gir",
+        "catalog": "gdk-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GTK Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "gsk": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gsk4/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Gsk-4.0.gir",
+        "catalog": "gsk-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GTK Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "glib": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/glib/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "GLib-2.0.gir",
+        "catalog": "glib-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GLib Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "gobject": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gobject/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "GObject-2.0.gir",
+        "catalog": "gobject-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GLib Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "gio": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gio/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Gio-2.0.gir",
+        "catalog": "gio-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GLib Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "pango": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/Pango/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Pango-1.0.gir",
+        "catalog": "pango-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "Owen Taylor and Behdad Esfahbod",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "django": {
+        "reader": "django",
+        "base": "https://docs.djangoproject.com/en/6.1/",
+        "lang": "en",
+        "revision": "6.1.5.dev20261211130505",
+        "root": "",
+        "archive": "django.zip",
+        "catalog": "django.inv",
+        "notice": "django.LICENSE",
+        "scope": [
+          "intro/",
+          "ref/",
+          "topics/",
+          "howto/",
+          "faq/"
+        ],
+        "credit": "Django Software Foundation and individual contributors",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/django/django/stable/6.1.x/LICENSE"
+      },
+      "django-ja": {
+        "reader": "django",
+        "base": "https://docs.djangoproject.com/ja/6.1/",
+        "lang": "ja",
+        "revision": "6.1.5.dev20261211130505",
+        "root": "",
+        "archive": "django-ja.zip",
+        "catalog": "django-ja.inv",
+        "notice": "django.LICENSE",
+        "scope": [
+          "intro/",
+          "ref/",
+          "topics/",
+          "howto/",
+          "faq/"
+        ],
+        "credit": "Django Software Foundation and individual contributors",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/django/django/stable/6.1.x/LICENSE"
+      },
+      "networkx": {
+        "reader": "python",
+        "base": "https://networkx.org/documentation/stable/",
+        "lang": "en",
+        "revision": "3.7",
+        "root": "networkx-networkx-3.7/",
+        "archive": "networkx.tar.gz",
+        "catalog": "networkx.inv",
+        "notice": "networkx.LICENSE",
+        "scope": [
+          "reference/"
+        ],
+        "package": "networkx",
+        "credit": "NetworkX developers",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/networkx/networkx/networkx-3.7/LICENSE.txt",
+        "exclude_modules": [
+          "networkx/algorithms/bipartite/matching.py",
+          "networkx/algorithms/triads.py",
+          "networkx/algorithms/centrality/second_order.py"
+        ]
+      },
+      "matplotlib": {
+        "reader": "python",
+        "base": "https://matplotlib.org/stable/",
+        "lang": "en",
+        "revision": "3.11.2",
+        "root": "matplotlib-3.11.2/",
+        "archive": "matplotlib.tar.gz",
+        "catalog": "matplotlib.inv",
+        "notice": "matplotlib.LICENSE",
+        "scope": [
+          "api/_as_gen/"
+        ],
+        "package": "lib/matplotlib",
+        "credit": "Matplotlib Development Team and John D. Hunter",
+        "license": "Matplotlib",
+        "license_url": "https://raw.githubusercontent.com/matplotlib/matplotlib/v3.11.2/LICENSE/LICENSE"
+      },
+      "scikit": {
+        "reader": "python",
+        "base": "https://scikit-learn.org/stable/",
+        "lang": "en",
+        "revision": "1.10.0",
+        "root": "scikit-learn-1.10.0/",
+        "archive": "scikit.tar.gz",
+        "catalog": "scikit.inv",
+        "notice": "scikit.LICENSE",
+        "scope": [
+          "modules/generated/"
+        ],
+        "package": "sklearn",
+        "credit": "The scikit-learn developers",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/scikit-learn/scikit-learn/1.10.0/COPYING",
+        "exclude_modules": [
+          "sklearn/cluster/_hdbscan/",
+          "sklearn/model_selection/_split.py"
+        ]
+      },
+      "statsmodels": {
+        "reader": "python",
+        "base": "https://www.statsmodels.org/stable/",
+        "lang": "en",
+        "revision": "0.15.0",
+        "root": "statsmodels-0.15.0/",
+        "archive": "statsmodels.tar.gz",
+        "catalog": "statsmodels.inv",
+        "notice": "statsmodels.LICENSE",
+        "scope": [
+          "generated/"
+        ],
+        "package": "statsmodels",
+        "credit": "Jonathan E. Taylor, SciPy developers and statsmodels developers",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/statsmodels/statsmodels/v0.15.0/LICENSE.txt",
+        "exclude_modules": [
+          "statsmodels/multivariate/factor_rotation/",
+          "statsmodels/stats/libqsturng/",
+          "statsmodels/sandbox/",
+          "statsmodels/tsa/statespace/",
+          "statsmodels/regression/recursive_ls.py",
+          "statsmodels/regression/rolling.py",
+          "statsmodels/tools/parallel.py"
+        ]
+      },
+      "xarray": {
+        "reader": "python",
+        "base": "https://docs.xarray.dev/en/stable/",
+        "lang": "en",
+        "revision": "2026.12.0",
+        "root": "xarray-2026.12.0/",
+        "archive": "xarray.tar.gz",
+        "catalog": "xarray.inv",
+        "notice": "xarray.LICENSE",
+        "scope": [
+          "generated/"
+        ],
+        "package": "xarray",
+        "credit": "Xarray developers",
+        "license": "Apache-2.0",
+        "license_url": "https://raw.githubusercontent.com/pydata/xarray/v2026.12.0/LICENSE",
+        "exclude_modules": [
+          "xarray/coding/",
+          "xarray/compat/",
+          "xarray/core/accessor_str.py",
+          "xarray/core/resample_cftime.py",
+          "xarray/core/utils.py",
+          "xarray/util/deprecation_helpers.py"
+        ]
+      },
+      "cupy": {
+        "reader": "python",
+        "base": "https://docs.cupy.dev/en/stable/",
+        "lang": "en",
+        "revision": "14.3.0",
+        "root": "cupy-14.3.0/",
+        "archive": "cupy.tar.gz",
+        "catalog": "cupy.inv",
+        "notice": "cupy.LICENSE",
+        "scope": [
+          "reference/generated/"
+        ],
+        "package": "cupy",
+        "credit": "Preferred Infrastructure, Inc. and Preferred Networks, Inc.",
+        "license": "MIT",
+        "license_url": "https://raw.githubusercontent.com/cupy/cupy/v14.3.0/LICENSE",
+        "exclude_modules": [
+          "cupy/random/"
+        ]
+      },
+      "astropy": {
+        "reader": "python",
+        "base": "https://docs.astropy.org/en/stable/",
+        "lang": "en",
+        "revision": "8.0.0",
+        "root": "astropy-8.0.0/",
+        "archive": "astropy.tar.gz",
+        "catalog": "astropy.inv",
+        "notice": "astropy.LICENSE",
+        "scope": [
+          "api/"
+        ],
+        "package": "astropy",
+        "credit": "Astropy developers",
+        "license": "BSD-3-Clause",
+        "license_url": "https://raw.githubusercontent.com/astropy/astropy/v8.0.0/LICENSE.rst",
+        "exclude_modules": [
+          "astropy/io/ascii/",
+          "astropy/modeling/functional_models.py"
+        ]
+      }
+    },
+    "files": {
+      "gir.tar.gz": {
+        "url": "https://codeload.github.com/gtk-rs/gir-files/tar.gz/fe52f6004d86379b49df6ea458c14097b1db5078",
+        "sha256": "881ebda4dfc643ebcc558324f071b54e1dc5f689ccb3421f5ad7251b486b0c6e"
+      },
+      "gtk-index.json": {
+        "url": "https://docs.gtk.org/gtk4/index.json",
+        "sha256": "02c69df625d87f90044eed66296d3b4081352ebc3cc762e161def928e7e6f007"
+      },
+      "lgpl21.LICENSE": {
+        "url": "https://raw.githubusercontent.com/GNOME/glib/main/LICENSES/LGPL-2.1-or-later.txt",
+        "sha256": "fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb"
+      },
+      "gtk-search.js.txt": {
+        "url": "https://docs.gtk.org/gtk4/search.js",
+        "sha256": "9dc9b0e4a0d0c3a6344a7987320f07dfc182cf5f2f0d681911a5f56a97326f06"
+      },
+      "gdk-index.json": {
+        "url": "https://docs.gtk.org/gdk4/index.json",
+        "sha256": "40b829164424cbb5ca4dc3c656bd1deb2390fa3107ae7b8703db978b60f731d3"
+      },
+      "gsk-index.json": {
+        "url": "https://docs.gtk.org/gsk4/index.json",
+        "sha256": "b6ccc75059ab3859edb66d2c75b061c7e9bdca2a558c739388af44d2fe122920"
+      },
+      "glib-index.json": {
+        "url": "https://docs.gtk.org/glib/index.json",
+        "sha256": "438d1f180ed7f82f5088b2624e3f358256f65cc27c8fb24e197b26948917dcee"
+      },
+      "gobject-index.json": {
+        "url": "https://docs.gtk.org/gobject/index.json",
+        "sha256": "2ba7a3524d43fa85841e40ac2d25665f7160f379930a5b92bc89bf15d7073eaf"
+      },
+      "gio-index.json": {
+        "url": "https://docs.gtk.org/gio/index.json",
+        "sha256": "1d42ee11c6ae9d3df7eba3ee10a8d4e0be289365f07325df7afd0ac940b5bfa8"
+      },
+      "pango-index.json": {
+        "url": "https://docs.gtk.org/Pango/index.json",
+        "sha256": "d45bc110e296a99181086c555154f779754ae5e74eed85aef6a39984c7ab97d0"
+      },
+      "django.zip": {
+        "url": "https://media.djangoproject.com/docs/django-docs-6.1-en.zip",
+        "sha256": "69f3fd4c540559d4b443578600ae97a39613d628c45fae46d0075537496a56e9"
+      },
+      "django.inv": {
+        "url": "https://docs.djangoproject.com/en/6.1/objects.inv",
+        "sha256": "f384be3d7b251647ada7103ef4127353e54bf4d7c6ce827e4b2b0f8285a152d0"
+      },
+      "django.LICENSE": {
+        "url": "https://raw.githubusercontent.com/django/django/stable/6.1.x/LICENSE",
+        "sha256": "b846415d1b514e9c1dff14a22deb906d794bc546ca6129f950a18cd091e2a669"
+      },
+      "django-ja.zip": {
+        "url": "https://media.djangoproject.com/docs/django-docs-6.1-ja.zip",
+        "sha256": "b06c4ed131558174815fb7f4c98b89faa017d4964b1fe01321a3afe454814c5a"
+      },
+      "django-ja.inv": {
+        "url": "https://docs.djangoproject.com/ja/6.1/objects.inv",
+        "sha256": "906bb474e320d24bf8e9816771e6e593dd1f1dc013f4e9c4e421539be70fee9c"
+      },
+      "networkx.tar.gz": {
+        "url": "https://codeload.github.com/networkx/networkx/tar.gz/refs/tags/networkx-3.7",
+        "sha256": "41b53397dd99965dce78feefe320b493b135ab883e18a8f93b14e8c1387e8a50"
+      },
+      "networkx.inv": {
+        "url": "https://networkx.org/documentation/stable/objects.inv",
+        "sha256": "eb8e30da6fb9d7d6a95453857985dd1275d996e1bd70fcbc2827042f07f84aeb"
+      },
+      "networkx.LICENSE": {
+        "url": "https://raw.githubusercontent.com/networkx/networkx/networkx-3.7/LICENSE.txt",
+        "sha256": "6025f323ea29dc2f0ee0abd9523bf910186f55b0e148e6ebf646c55566278e2e"
+      },
+      "matplotlib.tar.gz": {
+        "url": "https://codeload.github.com/matplotlib/matplotlib/tar.gz/refs/tags/v3.11.2",
+        "sha256": "14b555ae7477ff593d842fba9714b5cbc6ea1db9461d2ea9d6da3ec0dc420f1a"
+      },
+      "matplotlib.inv": {
+        "url": "https://matplotlib.org/stable/objects.inv",
+        "sha256": "1f9b5ee2fcdc39a726003084cdda9f10c7c54c47e01a4ad2ffa57502dec79b82"
+      },
+      "matplotlib.LICENSE": {
+        "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/v3.11.2/LICENSE/LICENSE",
+        "sha256": "5a1a81ea301728c8bba2933da832c0cd62229daf20893a024ab3d53244468dbc"
+      },
+      "scikit.tar.gz": {
+        "url": "https://codeload.github.com/scikit-learn/scikit-learn/tar.gz/refs/tags/1.10.0",
+        "sha256": "96a191bd617d7e77a28b6ae211584f2c1192dc2baca32f5ac276a251a750f378"
+      },
+      "scikit.inv": {
+        "url": "https://scikit-learn.org/stable/objects.inv",
+        "sha256": "fcdb57ce2c2632f305ec861e4adbe3d867934995b0068b7c8fcce05618f49466"
+      },
+      "scikit.LICENSE": {
+        "url": "https://raw.githubusercontent.com/scikit-learn/scikit-learn/1.10.0/COPYING",
+        "sha256": "50d6a9d340f19ab355609917993114daf5f47e3161067bcf34955bbd05cd9cb0"
+      },
+      "statsmodels.tar.gz": {
+        "url": "https://codeload.github.com/statsmodels/statsmodels/tar.gz/refs/tags/v0.15.0",
+        "sha256": "135a862489ae3377b723cf098da659483bd55da01d5600d9f755d26c43feba63"
+      },
+      "statsmodels.inv": {
+        "url": "https://www.statsmodels.org/stable/objects.inv",
+        "sha256": "0e61a3d5ab4925f516bdceb8a50b3a33691103e756fb7a7f9950cbbd548d4103"
+      },
+      "statsmodels.LICENSE": {
+        "url": "https://raw.githubusercontent.com/statsmodels/statsmodels/v0.15.0/LICENSE.txt",
+        "sha256": "1ca78e1dec9dcebc55f3b96a862317f23e76422c5fc943568d955aad1f6b5fad"
+      },
+      "xarray.tar.gz": {
+        "url": "https://codeload.github.com/pydata/xarray/tar.gz/refs/tags/v2026.12.0",
+        "sha256": "424f277474158d09b4ea7a09b240f9c1f08b4ccf81c76d808de4d398e9526285"
+      },
+      "xarray.inv": {
+        "url": "https://docs.xarray.dev/en/stable/objects.inv",
+        "sha256": "3b8286db2181dda09c95cdca07a8d68e804b7a47e5b85e9fd4f8ae0645705b7a"
+      },
+      "xarray.LICENSE": {
+        "url": "https://raw.githubusercontent.com/pydata/xarray/v2026.12.0/LICENSE",
+        "sha256": "533d735a2bbc40eccebe20014c38a2bf6fb1afd488398d2c508006496099af17"
+      },
+      "cupy.tar.gz": {
+        "url": "https://codeload.github.com/cupy/cupy/tar.gz/refs/tags/v14.3.0",
+        "sha256": "8f27c62fee5b5dc0a6bd2e9c1894cfa26fdb8ec44b2754f783ec80e09e3380f8"
+      },
+      "cupy.inv": {
+        "url": "https://docs.cupy.dev/en/stable/objects.inv",
+        "sha256": "4580925f8d3220f71e08fd7c90ce7426d4a1e752b261ad30c84851855c361bad"
+      },
+      "cupy.LICENSE": {
+        "url": "https://raw.githubusercontent.com/cupy/cupy/v14.3.0/LICENSE",
+        "sha256": "231c4efc36295f733f4d278eb254f592cf9d1955a7503971fc47af4136c7442b"
+      },
+      "astropy.tar.gz": {
+        "url": "https://codeload.github.com/astropy/astropy/tar.gz/refs/tags/v8.0.0",
+        "sha256": "548fc956adaefe9b19face1bd674a5f983d7d8f5e132a27f0ecb46d6ea5b2791"
+      },
+      "astropy.inv": {
+        "url": "https://docs.astropy.org/en/stable/objects.inv",
+        "sha256": "8607b7f2c4e005252c6e01f088c15e81b6ef2185268f26e4516355ecd45f34fd"
+      },
+      "astropy.LICENSE": {
+        "url": "https://raw.githubusercontent.com/astropy/astropy/v8.0.0/LICENSE.rst",
+        "sha256": "97d28d33c40cadc630cddfca53969fdd9dc44ede20faa2d892ba730933e9a20e"
+      },
+      "codeload.github.com.robots": {
+        "url": "https://codeload.github.com/robots.txt",
+        "status": 404,
+        "sha256": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed"
+      },
+      "docs.astropy.org.robots": {
+        "url": "https://docs.astropy.org/robots.txt",
+        "status": 200,
+        "sha256": "a28000ba9c25239aa87b3ea7a93af4b39477eb811f8e327addbde25c268d03bf"
+      },
+      "docs.cupy.dev.robots": {
+        "url": "https://docs.cupy.dev/robots.txt",
+        "status": 200,
+        "sha256": "1af0c4597c1915e40d1d060c231cf4b885947f41b042d32769cf17cf2e911a3d"
+      },
+      "docs.djangoproject.com.robots": {
+        "url": "https://docs.djangoproject.com/robots.txt",
+        "status": 200,
+        "sha256": "bc86f9fcadd2dd765f8feae103ec7d75695591871094bc3c52aea8a9aff001e2"
+      },
+      "docs.gtk.org.robots": {
+        "url": "https://docs.gtk.org/robots.txt",
+        "status": 404,
+        "sha256": "cea75b0a503a77e1c60a39c02d8849c285aed5d983b1e96c6e7c90b735982d32"
+      },
+      "docs.xarray.dev.robots": {
+        "url": "https://docs.xarray.dev/robots.txt",
+        "status": 200,
+        "sha256": "022185e1fa7e5f78a2113cfa4b05f60bb16048f15c91ffde9a5014920842be89"
+      },
+      "matplotlib.org.robots": {
+        "url": "https://matplotlib.org/robots.txt",
+        "status": 200,
+        "sha256": "f27e4454a677b36ca5459e3834f831d1aa2b3e51b7b8612964233e91aacfa0f7"
+      },
+      "media.djangoproject.com.robots": {
+        "url": "https://media.djangoproject.com/robots.txt",
+        "status": 404,
+        "sha256": "55f7d9e99b8e2d4e0e193b2f0275501e6d9c1ebd29cadbea6a0da48a8587e3e0"
+      },
+      "networkx.org.robots": {
+        "url": "https://networkx.org/robots.txt",
+        "status": 404,
+        "sha256": "b620507312c5e97566a3c6cfaf99144fefc18a0da7d941401dfa0f5f58fb0368"
+      },
+      "raw.githubusercontent.com.robots": {
+        "url": "https://raw.githubusercontent.com/robots.txt",
+        "status": 404,
+        "sha256": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed"
+      },
+      "scikit-learn.org.robots": {
+        "url": "https://scikit-learn.org/robots.txt",
+        "status": 404,
+        "sha256": "b620507312c5e97566a3c6cfaf99144fefc18a0da7d941401dfa0f5f58fb0368"
+      },
+      "www.statsmodels.org.robots": {
+        "url": "https://www.statsmodels.org/robots.txt",
+        "status": 404,
+        "sha256": "b620507312c5e97566a3c6cfaf99144fefc18a0da7d941401dfa0f5f58fb0368"
+      }
+    }
+  }
+}
