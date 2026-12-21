@@ -208,7 +208,9 @@ exports.AccessibleControls = class AccessibleControls {
 exports.sessionHTML = function sessionHTML() {
   const fields = 'input:not([type=radio i],[type=checkbox i],[type=submit i],[type=button i],[type=reset i]),textarea';
   const entered = new Set(Array.from(document.querySelectorAll(fields), field => field.value).filter(Boolean));
-  const copy = document.documentElement.cloneNode(true);
+  // Import into an inert document. Cloning in the live page can run custom
+  // element constructors and change the very page being read.
+  const copy = document.implementation.createHTMLDocument('').importNode(document.documentElement, true);
   for (const input of copy.querySelectorAll('input,textarea')) input.removeAttribute('value');
   const editors = 'textarea,[contenteditable]:not([contenteditable=false i]),[role=textbox i],[role=searchbox i]';
   function echoed(text) {
@@ -234,7 +236,8 @@ exports.accessPrompt = function accessPrompt() {
   const title = document.title.trim().toLowerCase();
   const lead = (document.body?.innerText ?? '').trim().slice(0, 512).toLowerCase();
   const challenge = /^(please )?((verify|confirm|prove) (that )?(you are|you're) (a human|human|not a robot)|are you a robot|prove your humanity|(complete|solve) the (captcha|verification|security check)|checking your browser|checking if the site connection is secure|enable javascript and cookies to continue|人間(であること|かどうか)を確認|ロボットで(は)?ないことを確認|私はロボットではありません|ブラウザを確認しています)/;
-  if (challenge.test(title) || challenge.test(lead) ||
+  const prompt = lead.replace(/^(captcha|security check|human verification|just a moment|本人確認)[.!…。\s]*\n+/, '');
+  if (challenge.test(title) || challenge.test(prompt) ||
       /^(just a moment|security check|human verification|本人確認)[.!…。\s]*$/.test(title) ||
       document.querySelector('#challenge-form')) return 200;
   const login = /^(sign in|log in|login|ログイン)/;
