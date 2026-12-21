@@ -95,3 +95,31 @@ pub(super) fn enter() -> Result<u32, &'static str> {
     // SAFETY: geteuid has no parameters or preconditions.
     Ok(unsafe { sys::geteuid() })
 }
+
+#[test]
+fn socket_creation_is_blocked_in_the_archive_process_and_its_workers() {
+    // Avoid installing limits in the rest of the test runner.
+    if std::env::var_os("WARC_TEST_ISOLATED").is_none() {
+        let result=std::process::Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("WARC_TEST_ISOLATED","1")
+            .args(["--exact","warc::isolation::socket_creation_is_blocked_in_the_archive_process_and_its_workers","--nocapture"])
+            .output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return;
+    }
+    enter().unwrap();
+    let blocked = || {
+        let err = std::net::TcpListener::bind("127.0.0.1:0").unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(sys::EPERM));
+        let err = std::net::UdpSocket::bind("127.0.0.1:0").unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(sys::EPERM));
+    };
+    blocked();
+    std::thread::spawn(blocked).join().unwrap();
+}

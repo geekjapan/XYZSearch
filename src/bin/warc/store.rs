@@ -148,3 +148,16 @@ impl<'a> Vault<'a> {
         Ok(count)
     }
 }
+
+#[test]
+fn a_different_local_owner_cannot_open_the_archive_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let owner = dir.path().metadata().unwrap().uid();
+    assert!(Vault::open(dir.path(), owner.wrapping_add(1), false).is_err());
+    assert!(Vault::open(dir.path(), owner, false).is_ok());
+}
