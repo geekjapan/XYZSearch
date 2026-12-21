@@ -81,6 +81,12 @@ async fn sdk_fixture() {
     settings.search.wikipedia_index_path.clear();
     settings.search.local_index_path.clear();
     settings.server.secret_key = "fixture-only".into();
+    if std::env::var_os("XYZ_SDK_MODEL").is_some() {
+        settings.research.enabled = true;
+        settings.research.base_url = "http://127.0.0.1:8090/v1".into();
+        settings.research.api_key = "fixture-only".into();
+        settings.research.model = "fixture-only".into();
+    }
     settings.mcp.auth_token = "xyz_sdk_fixture".into();
     settings.mcp.agents.push(AgentAccess {
         name: "second".into(),

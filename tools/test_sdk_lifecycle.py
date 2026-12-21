@@ -14,12 +14,13 @@ import requests
 
 
 @contextmanager
-def fixture(binary, root, ttl=None):
+def fixture(binary, root, ttl=None, extra=None):
     ports = root / 'ports'
     ports.unlink(missing_ok=True)
     env = dict(HOME=str(root), PATH=os.environ['PATH'], XYZ_ALLOW_FETCH='1',
                XYZ_JOB_DIR=str(root / 'jobs'), XYZ_SDK_TEST_PORTS=str(ports),
                XYZ_TOOLS='full', RUST_LOG='error')
+    env.update(extra or {})
     if ttl is not None:
         env['XYZ_JOB_TTL_SECONDS'] = str(ttl)
     server = subprocess.Popen([binary, '--ignored', '--exact', 'sdk_fixture'], env=env, cwd=root,
@@ -121,5 +122,8 @@ def run(binary, root):
 
 
 if __name__ == '__main__':
+    from test_sdk_completion import exercise
+    binary = str(Path(sys.argv[1]).resolve())
+    exercise(binary)
     with TemporaryDirectory() as folder:
-        run(str(Path(sys.argv[1]).resolve()), Path(folder))
+        run(binary, Path(folder))
