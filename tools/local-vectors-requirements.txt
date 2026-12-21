@@ -1,0 +1,5 @@
+# Optional CPU worker and offline benchmark. Tested with CPython 3.12 on Linux x86-64.
+numpy==2.4.6
+onnxruntime==1.26.0
+tokenizers==0.23.3
+usearch==2.26.6

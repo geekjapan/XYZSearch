@@ -36,7 +36,7 @@ class Builds(unittest.TestCase):
         self.scope = self.root / 'scope.json'
         self.scope.write_text(json.dumps(dict(theme='docs', agents=['ci'], urls=[A, B])))
         self.rows = [document(A, 'guide'), document(B, 'other'), document(C, 'private')]
-        encoder = patch.object(vectors, 'Encoder', Embedder)
+        encoder = patch.object(vectors.runtime, 'Encoder', Embedder)
         encoder.start()
         self.addCleanup(encoder.stop)
 
@@ -45,7 +45,7 @@ class Builds(unittest.TestCase):
                              self.root / name, self.root / previous if previous else None)
 
     def lookup(self, name, *, model='e5'):
-        reader = vectors.Reader(self.root / name, self.root, model, vectors.checksum(self.scope))
+        reader = vectors.runtime.Reader(self.root / name, self.root, model, vectors.checksum(self.scope))
         return [hit['url'] for hit in reader.query('guide')]
 
     def test_incremental_reuse_update_delete_model_switch_and_recovery(self):
@@ -65,6 +65,15 @@ class Builds(unittest.TestCase):
             self.lookup('d')
         # Reopening the old generation is a read-only rollback.
         self.assertEqual(self.lookup('a'), [A, B])
+
+    def test_last_deletion_produces_an_empty_generation_without_reembedding(self):
+        self.build('a')
+        with patch.object(Embedder, '__init__', side_effect=AssertionError('no model needed')):
+            same = self.build('b', previous='a')
+            self.assertEqual((same['embedded'], same['reused']), (0, 2))
+            last = self.build('c', self.rows[2:], previous='b')
+            self.assertEqual((last['documents'], last['embedded'], last['removed']), (0, 0, 2))
+        self.assertEqual(self.lookup('c'), [])
 
     def test_changed_scope_or_corruption_is_rejected(self):
         self.build('a')
@@ -93,9 +102,24 @@ class Builds(unittest.TestCase):
         self.assertFalse((self.root / 'new').exists())
         self.assertEqual(self.lookup('a'), [A, B])
 
+    def test_operator_downloads_and_embedded_worker_pin_the_same_files(self):
+        pins = json.loads((Path(__file__).resolve().parents[1] / 'docs/vector-models.json').read_text())
+        self.assertEqual(pins.keys(), vectors.MODELS.keys())
+        for model, files in pins.items():
+            for name in ('model.onnx', 'tokenizer.json'):
+                self.assertEqual(files[name]['sha256'], vectors.MODELS[model][name])
+                self.assertRegex(files[name]['url'], r'^https://huggingface[.]co/[^/]+/[^/]+/resolve/[a-f0-9]{40}/')
+
+    def test_reject_nontext_scopes_before_generating_private_files(self):
+        for extra in ({'agents':[None]}, {'theme':True}, {'theme':' '}, {'urls':[None]}, {'urls':[A,A]}):
+            policy = dict(theme='docs', agents=['ci'], urls=[A])
+            self.scope.write_text(json.dumps(dict(policy, **extra)))
+            with self.assertRaises(ValueError):
+                self.build('bad')
+
     def test_model_files_are_checked_before_runtime_load(self):
         with self.assertRaises(ValueError):
-            vectors.verify_files(self.root, 'e5')
+            vectors.runtime.verify_files(self.root, 'e5')
 
 
 if __name__ == '__main__':
