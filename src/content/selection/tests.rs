@@ -183,3 +183,18 @@ fn conflicting_publication_keys_are_not_a_grant() {
     );
     assert_eq!(choose(&duplicated), None);
 }
+
+#[test]
+fn conflicting_article_evidence_requires_authorized_rendering() {
+    let state = next(&published());
+    for (free, body, expected) in [
+        (true, BODY.to_owned(), Some(BodySource::JsonLd)),
+        (false, BODY.to_owned(), None),
+        (true, format!("{BODY} Additional text."), None),
+    ] {
+        let article = json!({"@type":"Article","url":"/page","headline":HEAD,
+            "articleBody":body,"isAccessibleForFree":free});
+        let script = format!(r#"<script type="application/ld+json">{article}</script>"#);
+        assert_eq!(choose(&format!("{state}{script}")), expected);
+    }
+}

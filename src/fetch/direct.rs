@@ -3150,6 +3150,10 @@ mod tests {
             .unwrap();
         assert_eq!(page.text.as_ref(), "static");
         assert_eq!(page.status.as_deref(), Some("render_failed"));
+        assert_eq!(
+            page.provenance.unwrap().body_source,
+            Some(crate::content::BodySource::Html)
+        );
     }
 
     #[tokio::test]
