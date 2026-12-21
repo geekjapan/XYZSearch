@@ -298,5 +298,164 @@
       "sha256": "1fc0e2b6d8d2ce9f7228b3dda196971d719b26963cffe34ff97df2b00fc97b69",
       "status": 200
     }
+  },
+  "supplement": {
+    "sources": {
+      "gtk": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gtk4/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Gtk-4.0.gir",
+        "catalog": "gtk-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GTK Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "gdk": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gdk4/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Gdk-4.0.gir",
+        "catalog": "gdk-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GTK Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "gsk": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gsk4/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Gsk-4.0.gir",
+        "catalog": "gsk-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GTK Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "glib": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/glib/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "GLib-2.0.gir",
+        "catalog": "glib-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GLib Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "gobject": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gobject/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "GObject-2.0.gir",
+        "catalog": "gobject-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GLib Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "gio": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/gio/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Gio-2.0.gir",
+        "catalog": "gio-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "GLib Development Team",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      },
+      "pango": {
+        "reader": "gir",
+        "base": "https://docs.gtk.org/Pango/",
+        "lang": "en",
+        "revision": "fe52f6004d86379b49df6ea458c14097b1db5078",
+        "root": "gir-files-fe52f6004d86379b49df6ea458c14097b1db5078/",
+        "archive": "gir.tar.gz",
+        "member": "Pango-1.0.gir",
+        "catalog": "pango-index.json",
+        "notice": "lgpl21.LICENSE",
+        "credit": "Owen Taylor and Behdad Esfahbod",
+        "license": "LGPL-2.1-or-later",
+        "license_url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html"
+      }
+    },
+    "files": {
+      "gir.tar.gz": {
+        "url": "https://codeload.github.com/gtk-rs/gir-files/tar.gz/fe52f6004d86379b49df6ea458c14097b1db5078",
+        "sha256": "881ebda4dfc643ebcc558324f071b54e1dc5f689ccb3421f5ad7251b486b0c6e"
+      },
+      "gtk-index.json": {
+        "url": "https://docs.gtk.org/gtk4/index.json",
+        "sha256": "02c69df625d87f90044eed66296d3b4081352ebc3cc762e161def928e7e6f007"
+      },
+      "lgpl21.LICENSE": {
+        "url": "https://raw.githubusercontent.com/GNOME/glib/main/LICENSES/LGPL-2.1-or-later.txt",
+        "sha256": "fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb"
+      },
+      "gtk-search.js.txt": {
+        "url": "https://docs.gtk.org/gtk4/search.js",
+        "sha256": "9dc9b0e4a0d0c3a6344a7987320f07dfc182cf5f2f0d681911a5f56a97326f06"
+      },
+      "gdk-index.json": {
+        "url": "https://docs.gtk.org/gdk4/index.json",
+        "sha256": "40b829164424cbb5ca4dc3c656bd1deb2390fa3107ae7b8703db978b60f731d3"
+      },
+      "gsk-index.json": {
+        "url": "https://docs.gtk.org/gsk4/index.json",
+        "sha256": "b6ccc75059ab3859edb66d2c75b061c7e9bdca2a558c739388af44d2fe122920"
+      },
+      "glib-index.json": {
+        "url": "https://docs.gtk.org/glib/index.json",
+        "sha256": "438d1f180ed7f82f5088b2624e3f358256f65cc27c8fb24e197b26948917dcee"
+      },
+      "gobject-index.json": {
+        "url": "https://docs.gtk.org/gobject/index.json",
+        "sha256": "2ba7a3524d43fa85841e40ac2d25665f7160f379930a5b92bc89bf15d7073eaf"
+      },
+      "gio-index.json": {
+        "url": "https://docs.gtk.org/gio/index.json",
+        "sha256": "1d42ee11c6ae9d3df7eba3ee10a8d4e0be289365f07325df7afd0ac940b5bfa8"
+      },
+      "pango-index.json": {
+        "url": "https://docs.gtk.org/Pango/index.json",
+        "sha256": "d45bc110e296a99181086c555154f779754ae5e74eed85aef6a39984c7ab97d0"
+      },
+      "codeload.github.com.robots": {
+        "url": "https://codeload.github.com/robots.txt",
+        "status": 404,
+        "sha256": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed"
+      },
+      "docs.gtk.org.robots": {
+        "url": "https://docs.gtk.org/robots.txt",
+        "status": 404,
+        "sha256": "cea75b0a503a77e1c60a39c02d8849c285aed5d983b1e96c6e7c90b735982d32"
+      },
+      "raw.githubusercontent.com.robots": {
+        "url": "https://raw.githubusercontent.com/robots.txt",
+        "status": 404,
+        "sha256": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed"
+      }
+    }
   }
 }

@@ -179,5 +179,27 @@ class DeveloperArchivesTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
 
 
+    def test_gtk_checks_owning_type_and_published_c_identifier(self):
+        note = 'Sets the visibility of a widget in this application, preserving its relationship to the window.'
+        source = f"""<repository xmlns:c="http://www.gtk.org/introspection/c/1.0">
+<namespace name="Gtk" version="4.0"><class name="Widget">
+<method name="set_visible" c:identifier="gtk_widget_set_visible"><doc>{note}</doc></method>
+<method name="hidden" c:identifier="gtk_widget_hidden"><doc>{note} Hidden.</doc></method>
+<method name="old" c:identifier="gtk_widget_old"><doc>{note} Old.</doc></method>
+<method name="wrong" c:identifier="gtk_widget_wrong"><doc>{note} Wrong.</doc></method>
+</class></namespace></repository>"""
+        site = self.archive({'Gtk-4.0.gir': source}, [])
+        symbols = [dict(type='method', name=name, type_name='Widget', ident='gtk_widget_' + ident,
+                        deprecated='4.6' if name == 'old' else None)
+                   for name, ident in [('set_visible', 'set_visible'), ('wrong', 'different'), ('old', 'old')]]
+        catalog = dict(meta={'ns': 'Gtk', 'version': '4.0', 'generator': 'gi-docgen'}, symbols=symbols)
+        (self.root / 'site.xml').write_text(json.dumps(catalog))
+        self.convert(dict(site, reader='gir', member='Gtk-4.0.gir'))
+        row = json.loads((self.target / 'pages.jsonl').read_text())
+        self.assertEqual(row['url'], self.site['base'] + 'method.Widget.set_visible.html')
+        self.assertEqual(row['body'], note)
+        self.assertEqual(row['title'], 'Gtk.Widget.set_visible')
+
+
 if __name__ == '__main__':
     unittest.main()

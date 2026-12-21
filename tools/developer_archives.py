@@ -74,7 +74,7 @@ def documents(path, source, matches):
                 continue
             if not regular:
                 raise ValueError(f'Non-regular document {name}')
-            if size > 2 << 20:
+            if size > (8 if source['reader'] == 'gir' else 2) << 20:
                 raise ValueError(f'Oversized document {name}')
             data = archive.read(member) if zipped else archive.extractfile(member).read()
             yield name, data.decode('utf-8')
@@ -297,8 +297,64 @@ def guides(root, source, counts):
         yield name, suffix, title, prose(body)
 
 
+GIR_TYPES = {
+    'alias': ('alias', 'alias'), 'bitfield': ('bitfield', 'flags'), 'callback': ('callback', 'callback'),
+    'class': ('class', 'class'), 'constant': ('constant', 'const'), 'ctor': ('constructor', 'ctor'),
+    'domain': ('enumeration', 'error'), 'enum': ('enumeration', 'enum'), 'function': ('function', 'func'),
+    'interface': ('interface', 'iface'), 'method': ('method', 'method'), 'property': ('property', 'property'),
+    'record': ('record', 'struct'), 'signal': ('signal', 'signal'), 'type_func': ('function', 'type_func'),
+    'union': ('union', 'union'), 'vfunc': ('virtual-method', 'vfunc'),
+}
+
+
+def gir(root, source, counts):
+    index = json.loads((root / source['catalog']).read_text())
+    meta = index['meta']
+    if meta['generator'] != 'gi-docgen' or source['member'] != f"{meta['ns']}-{meta['version']}.gir":
+        raise ValueError('Wrong GIR publication index')
+    counts['published'] = len(index['symbols'])
+    for name, xml in documents(root / source['archive'], source, lambda n: n == source['member']):
+        if '<!DOCTYPE' in xml.upper():
+            raise ValueError('Invalid GIR')
+        ns = ET.fromstring(xml).find('{*}namespace')
+        if ns is None or ns.get('name') != meta['ns'] or ns.get('version') != meta['version']:
+            raise ValueError('Wrong GIR namespace')
+        nodes = {}
+        for parent in [ns, *ns]:
+            owner = '' if parent is ns else parent.get('name')
+            for node in parent:
+                if 'name' in node.attrib:
+                    nodes[owner, node.tag.split('}')[-1], node.get('name')] = node
+        for symbol in index['symbols']:
+            kind = symbol['type']
+            if kind not in GIR_TYPES or symbol.get('deprecated'):
+                counts['outside_scope'] += 1
+                continue
+            tag, prefix = GIR_TYPES[kind]
+            owner, member = symbol.get('type_name', ''), symbol['name']
+            node = nodes.get((owner, tag, member))
+            if (node is None or node.get('private') or node.get('deprecated')
+                    or symbol.get('ident') != node.get('{http://www.gtk.org/introspection/c/1.0}identifier')):
+                counts['unmatched_or_hidden'] += 1
+                continue
+            text = node.findtext('{*}doc')
+            if not text or re.search(r'\b(?:TODO|FIXME)\b|only for internal use', text):
+                counts['insufficient_prose'] += 1
+                continue
+            for arg in node.findall('{*}parameters/{*}parameter'):
+                description = arg.findtext('{*}doc')
+                if description:
+                    text += '\n' + arg.get('name', '') + ' ' + description
+            text += '\n' + node.findtext('{*}return-value/{*}doc', '')
+            text = re.sub(r'(?s)\|\[.*?\]\|', ' ', text)
+            text = re.sub(r'\[[a-z_]+@([^\]]+)\]', r'\1', text)
+            text = re.sub(r'(?<!\w)(?:[@#](?=\w)|%(?=[A-Z]))', '', text)
+            symbol_name = owner + '.' + member if owner else member
+            yield name, f'{prefix}.{symbol_name}.html', meta['ns'] + '.' + symbol_name, prose(text)
+
+
 READERS = {'sphinx': sphinx, 'postgres': postgres, 'ruby': ruby,
-           'go': guides, 'typescript': guides, 'docker': guides}
+           'go': guides, 'typescript': guides, 'docker': guides, 'gir': gir}
 
 
 def build(root, target, pins=None):
@@ -316,6 +372,9 @@ def build(root, target, pins=None):
             notice = source['notice']
             (target / notice).write_bytes((root / notice).read_bytes())
             credit = {k: source[k] for k in ('revision', 'license', 'license_url', 'credit', 'notice')}
+            changes = 'Plain text for search. Markup and code blocks removed.'
+            if source['reader'] == 'gir':
+                changes = '2026-12-21: Extracted public API descriptions, parameter and return text from GIR.'
             for name, suffix, title, body in READERS[source['reader']](root, source, counts):
                 if (not suffix or suffix.startswith('/') or re.search(r'[?#%\\\s]', suffix)
                         or set(suffix.rstrip('/').split('/')) & {'', '.', '..'}):
@@ -341,8 +400,7 @@ def build(root, target, pins=None):
                 counts['accepted_' + lang] += 1
                 pages.write(line(dict(row, body=body)))
                 urls.write(url + '\n')
-                manifest.write(line(dict(row, **credit, source=key, path=name, body_sha256=sha,
-                                         changes='Plain text for search. Markup and code blocks removed.')))
+                manifest.write(line(dict(row, **credit, source=key, path=name, body_sha256=sha, changes=changes)))
             totals[key] = dict(counts)
     result = dict(sources=totals, urls=len(accepted), pages_sha256=digest(target / 'pages.jsonl'),
                   manifest_sha256=digest(target / 'manifest.jsonl'), aliases_sha256=digest(target / 'aliases.jsonl'),
@@ -355,5 +413,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archives', type=Path)
     parser.add_argument('out', type=Path)
+    parser.add_argument('--supplement', action='store_true', help='Use the independent supplemental source set')
     args = parser.parse_args()
-    print(json.dumps(build(args.archives, args.out), indent=2))
+    pins = json.loads(PINS.read_text())
+    print(json.dumps(build(args.archives, args.out, pins['supplement'] if args.supplement else pins), indent=2))
