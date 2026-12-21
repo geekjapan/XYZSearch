@@ -506,7 +506,7 @@ mod tests {
                 get(|| async {
                     (
                         axum::http::StatusCode::NOT_FOUND,
-                        [("retry-after", "header-canary")],
+                        [("retry-after", "robots.txt asks header-canary")],
                     )
                 }),
             )
@@ -606,7 +606,7 @@ mod tests {
         for (args, error) in [
             (
                 json!({"url":format!("{url}missing?secret=query-canary")}),
-                "the page answered 404 Not Found; the site asks to retry after header-canary [upstream]",
+                "the page answered 404 Not Found; the site asks to retry after robots.txt asks header-canary [upstream]",
             ),
             (
                 json!({"url":"http://127.0.0.1/"}),

@@ -457,6 +457,35 @@ mod tests {
     }
 
     #[test]
+    fn decoded_http2_documents_can_omit_content_length() {
+        use reqwest::ResponseBuilderExt;
+
+        let html = "<script>document.title='記事'</script>";
+        let mut response: reqwest::Response = axum::http::Response::builder()
+            .url(reqwest::Url::parse("https://example.org/").unwrap())
+            .version(reqwest::Version::HTTP_2)
+            .header("content-type", "text/html; charset=utf-8")
+            .body(Vec::<u8>::new())
+            .unwrap()
+            .into();
+        let eligible = |res: &reqwest::Response| {
+            InitialResponse::from_get(res, html.as_bytes(), html).is_some()
+        };
+        assert!(eligible(&response));
+        for (name, value) in [
+            ("content-encoding", "br"),
+            ("content-length", "1"),
+            ("content-security-policy", "script-src 'none'"),
+            ("set-cookie", "id=1"),
+            ("vary", "accept-encoding"),
+        ] {
+            response.headers_mut().insert(name, value.parse().unwrap());
+            assert!(!eligible(&response), "{name}");
+            response.headers_mut().remove(name);
+        }
+    }
+
+    #[test]
     fn initial_response_requires_an_unchanged_https_document() {
         let url = "https://example.org/";
         for (target, status) in [
