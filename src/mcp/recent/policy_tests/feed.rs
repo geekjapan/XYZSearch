@@ -135,6 +135,22 @@ fn response(uri: Uri) -> Response {
             <entry><title>Rust link</title><link href="https://x.com/example/status/1234"/>
                <summary>social-canary</summary><published>{today}</published></entry>
         </feed>"#)).into_response(),
+        "/relay-editions" => format!(r#"<feed>
+            <entry xml:lang="ja"><id>urn:external:ja</id><title>Rust リリース</title>
+            <link href="http://tech.example/releases"/><published>{yesterday}</published></entry>
+            <entry xml:lang="en"><id>urn:external:en</id><title>Rust release</title>
+            <link href="http://tech.example/releases"/><published>{yesterday}</published></entry>
+            <entry><id>urn:external:ambiguous</id><title>Rust ambiguous-canary</title>
+            <link href="http://tech.example/releases"/><published>{today}</published></entry>
+        </feed>"#),
+        "/native-editions" => format!(r#"<feed>
+            <entry><id>urn:unknown</id><title>Rust unknown-canary</title>
+            <link href="/releases"/><published>{today}</published><updated>{today}T10:00:00Z</updated></entry>
+            <entry xml:lang="ja"><id>urn:native:ja</id><title>Rust 更新履歴</title>
+            <link href="/releases"/><published>{yesterday}</published></entry>
+            <entry xml:lang="en"><id>urn:native:en</id><title>Rust changelog</title>
+            <link href="/releases"/><published>{yesterday}</published></entry>
+        </feed>"#),
         "/overflow" => {
             let mut items=vec![json!({"title":"irrelevant"});1000];
             items.push(json!({"title":"Rust","date_published":today.to_string(),"url":"http://tech.example/over"}));
@@ -511,4 +527,47 @@ async fn the_extra_row_used_to_detect_more_never_becomes_evidence() {
     assert_eq!(out["timeline"], json!([]));
     assert_eq!(out["comparison"]["feed"]["has_more"], true);
     assert_eq!(out["comparison"]["feed"]["feeds"][0]["examined"], 1000);
+}
+
+#[tokio::test]
+async fn known_editions_survive_relay_only_feeds_and_newer_unlabelled_copies() {
+    let (server, _) = site().await;
+    let client = connect(server).await;
+    let relay = "http://reader.example/relay-editions";
+    let native = "http://tech.example/native-editions";
+    for feeds in [
+        vec![relay],
+        vec![native],
+        vec![relay, native],
+        vec![native, relay],
+    ] {
+        let mut args = feed_query(&[]);
+        args["feed_urls"] = json!(feeds);
+        let out = call(&client, "research_sources", args).await;
+        let rows = out["timeline"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{out}");
+        assert_eq!(out["comparison"]["feed"]["articles"], 2);
+        assert!(!out.to_string().contains("canary"));
+        for lang in ["ja", "en"] {
+            let item = rows
+                .iter()
+                .find(|r| r["feed_sources"][0]["language"] == lang)
+                .unwrap();
+            let sources = item["feed_sources"].as_array().unwrap();
+            assert_eq!(sources.len(), feeds.len());
+            for source in sources {
+                let origin = if source["source_url"] == relay {
+                    "external"
+                } else {
+                    "native"
+                };
+                assert_eq!(source["entry_id"], format!("urn:{origin}:{lang}"));
+                assert_eq!(source["language"], lang);
+            }
+            if feeds.contains(&native) {
+                assert_eq!(sources[0]["source_url"], native);
+            }
+        }
+        assert_eq!(out["comparison"]["feed"]["ambiguous_omitted"], feeds.len());
+    }
 }
