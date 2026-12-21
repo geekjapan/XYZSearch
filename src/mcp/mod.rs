@@ -475,6 +475,13 @@ impl McpServer {
         })
     }
 
+    /// REST invokes one tool per short-lived session. Returning a reference
+    /// to that session would invite the caller to retry a dead identifier.
+    pub(crate) fn stateless(mut self) -> Self {
+        self.tool_router.remove_route("get_evidence");
+        self
+    }
+
     pub(crate) fn http_session(
         searcher: Arc<Searcher>,
         access: Option<&crate::settings::AgentAccess>,

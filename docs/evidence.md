@@ -20,6 +20,8 @@
 
 `start_char` 以上、`end_char` 未満が引用の範囲。単位は Markdown 上の Unicode スカラー値。元の HTML のバイト位置は不明なので `raw_byte_start` と `raw_byte_end` を null にする。`dom_path` は表示中の単純な段落と一意に一致し、実際に選択し直せた場合に限り返す。同文の繰り返し、埋め込みデータ、装飾を変換した文章では位置を推測しない。
 
+REST の `/api/v1/tools/search_and_read` は呼び出しごとに接続を終了するため、引用と位置情報だけを返す。`get_evidence` が付与されていない MCP 利用者にも ID を発行しない。応答量が不足し `budget_exceeded` になった場合は、同じ offset とより大きな予算で再検索する。
+
 ## 同じ資料をもう一度確認する
 
 応答の `data[i].evidence_id` を同じ接続の `get_evidence` に渡す。

@@ -361,7 +361,7 @@ impl McpServer {
             row["evidence_id"] = json!(receipt.id);
             row["originally_retrieved_at"] = json!(receipt.retrieved_at);
             row["context"] = json!(cite.context);
-        } else {
+        } else if self.tool_router.has_route("get_evidence") {
             let mut bytes = [0u8; 16];
             getrandom::fill(&mut bytes).map_err(|_| "cannot allocate evidence ID")?;
             let id = crate::engine::util::hex_encode(&bytes);
@@ -484,7 +484,11 @@ fn reduce_to_reference(out: &mut Evidence) {
         *row = json!({"evidence_id":row["evidence_id"]});
         out.note = "Retry get_evidence with a larger budget and context=0.".into();
     } else {
-        *row = json!({"status":row["status"]});
+        if row["status"] == "verified" {
+            *row = json!({"status":"budget_exceeded"});
+        } else {
+            *row = json!({"status":row["status"]});
+        }
         out.note = "Retry with a larger budget to see the source.".into();
     }
 }

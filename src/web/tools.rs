@@ -52,7 +52,7 @@ pub(super) async fn connect(state: &AppState, headers: &HeaderMap) -> Result<Cli
     };
     let (input, output) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
-        if let Ok(running) = server.serve(input).await {
+        if let Ok(running) = server.stateless().serve(input).await {
             let _ = running.waiting().await;
         }
     });
