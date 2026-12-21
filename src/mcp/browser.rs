@@ -398,7 +398,8 @@ impl McpServer {
         let started = Instant::now();
         let page = self
             .browser_document("scrape", json!({"url":args.url,"actions":actions}))
-            .await?;
+            .await
+            .inspect_err(|_| log_scrape_failure("browser", None))?;
         let served = crate::fetch::ServedBody::Markup {
             http: page.http,
             body: page.html,
