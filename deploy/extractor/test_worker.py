@@ -58,6 +58,40 @@ class Extraction(unittest.TestCase):
         self.assertEqual(result["rows"][0]["values"], {"city": None})
         self.assertEqual(result["rows"][1]["values"], {"city": "東京"})
 
+    def test_generated_paths_round_trip_in_the_same_row(self):
+        html = """<ul><li><a href="/first">Tea</a><b>¥10</b><b>¥12</b></li>
+                     <li><a href="/second">Coffee</a><b>¥22</b><b>¥23</b></li></ul>"""
+        for syntax, selector, fields in [
+            ("css", "ul li", {"link": "a", "price": "b:nth-of-type(2)"}),
+            ("xpath", "//ul/li", {"link": "./a", "price": "./b[2]"}),
+        ]:
+            expected = [{"link": "/first", "price": "¥12"}, {"link": "/second", "price": "¥23"}]
+            args = dict(html=html, syntax=syntax, schema={}, attributes={"link": "href"})
+            result = self.extract(**args, selector=selector, fields=fields, generate=True)
+            self.assertEqual([r["values"] for r in result["rows"]], expected)
+            self.assertNotIn("model", result)
+            for row, values in zip(result["rows"], expected):
+                paths = row["selectors"]
+                replay = self.extract(**args, selector=paths["row"][syntax],
+                                      fields={k: v[syntax] for k, v in paths["fields"].items()})
+                self.assertEqual([r["values"] for r in replay["rows"]], [values])
+
+    def test_attributes_only_return_public_values_within_the_row(self):
+        html = """<a href="/outside">Other</a>
+            <li><input type=hidden value="private"><a href="/item?token=private">Item</a></li>
+            <li><a href="https://name:private@invalid.test/">Other</a></li>
+            <li><a href="javascript:private">Other</a></li>"""
+        args = dict(html=html, syntax="xpath", selector="//li", schema={})
+        for attr in ["value", "data-token", "onclick", "style", "nonce", "srcdoc", "cookie"]:
+            with self.assertRaises(HTTPError):
+                self.extract(**args, fields={"link": ".//input"}, attributes={"link": attr})
+        for expr in [".//a/@href", "./../a", ".//a | //a", ".//preceding::a"]:
+            with self.assertRaises(HTTPError):
+                self.extract(**args, fields={"link": expr}, attributes={"link": "href"})
+        result = self.extract(**args, fields={"link": ".//a"}, attributes={"link": "href"})
+        self.assertEqual([r["values"]["link"] for r in result["rows"]], [None] * 3)
+        self.assertNotIn("private", json.dumps(result))
+
     def test_bad_schema_or_external_reference(self):
         for schema in [{"type": "invalid"}, {"$ref": "https://example.invalid/schema"}]:
             with self.assertRaises(HTTPError) as error:
