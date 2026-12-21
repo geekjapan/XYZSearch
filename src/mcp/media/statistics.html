@@ -1,0 +1,21 @@
+<!doctype html><html lang="ja"><title>統計表とグラフ</title><body>
+<table><caption>国別の売上</caption><thead>
+<tr><th rowspan="2">地域</th><th colspan="2">2025</th><th rowspan="2">ID</th><th rowspan="2">Date</th></tr>
+<tr><th>売上 (円)</th><th>増減率</th></tr>
+</thead><tbody>
+<tr><th rowspan="2" scope="rowgroup">東京</th><td>1,250</td><td>4.8%</td><td>123</td><td>2025-02-28</td></tr>
+<tr><td></td><td>—</td><td>007</td><td>03/04/05</td></tr>
+</tbody></table>
+<table><caption>International</caption><tr><th>Revenue</th><th>Code</th><th>Date</th></tr>
+<tr><td>$41.20</td><td>8123</td><td>2025-02-29</td></tr></table>
+<svg role="img" data-x-axis="Year"><title>売上と成長率</title>
+<g data-series="東京" data-y-axis="売上" data-unit="円"><circle data-label="2025" data-value="1250"/></g>
+<g data-series="全国" data-y-axis="成長率" data-unit="%"><circle data-label="2025" data-value="-1.2"/></g>
+<path d="M1 2 L3 4"/></svg>
+<figure><img src="/only.png" alt="Year 2025"><figcaption>Image only</figcaption></figure>
+<script type="application/vnd.vegalite.v5+json">{"mark":"bar","title":"People",
+"data":{"values":[{"year":2025,"region":"Tokyo","n":15}]},
+"encoding":{"x":{"field":"year","title":"Year","type":"ordinal"},
+"y":{"field":"n","title":"Population (people)","type":"quantitative"},
+"color":{"field":"region","type":"nominal","legend":{"title":"Region"}}}}</script>
+<script>throw new Error(99)</script></body></html>

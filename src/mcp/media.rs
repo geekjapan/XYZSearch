@@ -731,6 +731,93 @@ mod tests {
         ().serve(rx).await.unwrap()
     }
 
+    #[tokio::test]
+    async fn statistics_keep_existing_rows_and_only_report_verifiable_values() {
+        use axum::{Router, response::Html, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/statistics",
+            get(|| async { Html(include_str!("media/statistics.html")) }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let searcher = Searcher::new(crate::settings::Settings::defaults()).unwrap();
+        let mut server =
+            McpServer::with_page_overrides(Arc::new(searcher), &[("example.com".into(), addr)])
+                .unwrap();
+        server.tool_router = McpServer::profile_router("full").unwrap();
+        let url = format!("http://example.com:{}/statistics", addr.port());
+        server.remember(std::iter::once(url.clone()));
+        let client = connect(server).await;
+        let old = call(&client, "extract_tables", json!({"url":url,"limit":50})).await;
+        assert_eq!(
+            old,
+            json!({"source":url,"note":UNTRUSTED,"next_offset":null,"truncated":false,
+            "data":[["地域","2025","ID","Date"],["売上 (円)","増減率"],["東京","1,250","4.8%","123","2025-02-28"],["","—","007","03/04/05"],["Revenue","Code","Date"],["$41.20","8123","2025-02-29"]]})
+        );
+        let details = call(
+            &client,
+            "extract_tables",
+            json!({"url":url,"format":"cells","limit":4}),
+        )
+        .await;
+        assert_eq!(details["next_offset"], 4);
+        let rows = &details["data"];
+        assert_eq!(rows[0]["cells"][0]["rowspan"], 2);
+        assert_eq!(rows[0]["cells"][1]["colspan"], 2);
+        assert_eq!(rows[2]["caption"], "国別の売上");
+        let cells = &rows[2]["cells"];
+        assert_eq!(cells[1]["headers"], json!(["2025", "売上 (円)"]));
+        assert_eq!(cells[1]["raw"], "1,250");
+        assert_eq!(cells[1]["value"], 1250.0);
+        assert_eq!(cells[1]["unit"], "円");
+        assert_eq!(cells[2]["value"], 4.8);
+        assert_eq!(cells[2]["unit"], "%");
+        assert_eq!(cells[3]["kind"], "text");
+        assert_eq!(cells[4]["kind"], "date");
+        assert_eq!(rows[3]["row_headers"], json!(["東京"]));
+        assert_eq!(rows[3]["cells"][0]["column"], 1);
+        for (index, kind) in ["missing", "missing", "text", "text"].iter().enumerate() {
+            assert_eq!(rows[3]["cells"][index]["kind"], *kind);
+            assert!(rows[3]["cells"][index]["value"].is_null());
+        }
+        let next = call(
+            &client,
+            "extract_tables",
+            json!({"url":url,"format":"cells","index":1,"offset":1}),
+        )
+        .await;
+        assert_eq!(next["data"][0]["table_index"], 1);
+        assert_eq!(next["data"][0]["cells"][0]["unit"], "$");
+        assert_eq!(next["data"][0]["cells"][1]["kind"], "text");
+        assert_eq!(next["data"][0]["cells"][2]["kind"], "text");
+        let chart = call(
+            &client,
+            "extract_tables",
+            json!({"url":url,"format":"series","limit":10}),
+        )
+        .await;
+        assert_eq!(chart["source"], url);
+        let points = chart["data"].as_array().unwrap();
+        assert_eq!(points.len(), 4, "{points:?}");
+        assert_eq!(points[0]["series"], "東京");
+        assert_eq!(points[0]["x_axis"], "Year");
+        assert_eq!(points[0]["y_axis"], "売上");
+        assert_eq!(points[0]["value"], 1250.0);
+        assert_eq!(points[1]["y_axis"], "成長率");
+        assert_eq!(points[1]["value"], -1.2);
+        assert_eq!(points[1]["unit"], "%");
+        assert_eq!(points[1]["location"], "svg[0]/point[1]/@data-value");
+        assert_eq!(points[2]["title"], "Image only");
+        assert_eq!(points[2]["kind"], "image");
+        assert!(points[2]["value"].is_null());
+        assert_eq!(points[3]["value"], 15.0);
+        assert_eq!(points[3]["legend"], "Region");
+        assert_eq!(points[3]["unit"], "people");
+        assert_eq!(points[3]["series"], "Tokyo");
+        assert_eq!(points[3]["location"], "vega_lite[0]#/data/values/0/n");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn screenshot_uses_the_resolved_source_and_returns_the_service_result() {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
