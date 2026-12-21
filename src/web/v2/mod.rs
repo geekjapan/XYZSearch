@@ -118,6 +118,12 @@ impl FromRequestParts<AppState> for Session {
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Error> {
+        if parts.headers.contains_key("x-xyzsearch-firecrawl") {
+            return Err(Error(
+                StatusCode::LOOP_DETECTED,
+                "Firecrawl integration points back to XYZSearch".into(),
+            ));
+        }
         Ok(Self {
             started: tokio::time::Instant::now(),
             client: tools::connect(state, &parts.headers).await?,

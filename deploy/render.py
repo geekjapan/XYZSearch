@@ -31,9 +31,11 @@ def raise_for_access(reply):
         raise DocumentUnavailable(status, challenged)
 
 
-def post(endpoint, params, max_bytes, key=None):
+def post(endpoint, params, max_bytes, key=None, *, firecrawl=False):
     request = urllib.request.Request(endpoint, data=json.dumps(params).encode(),
                                      headers={"Content-Type": "application/json"})
+    if firecrawl:
+        request.add_header("X-XYZSearch-Firecrawl", "1")
     if key:
         request.add_header("Authorization", "Bearer " + key)
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -125,7 +127,7 @@ def render(page, env, metadata=None):
                   "onlyMainContent": False, "skipTlsVerification": False}
         if html is not None:
             params["waitFor"] = 500
-        reply = post(endpoint, params, page["max_bytes"], env.get("FIRECRAWL_API_KEY"))
+        reply = post(endpoint, params, page["max_bytes"], env.get("FIRECRAWL_API_KEY"), firecrawl=True)
         raise_for_access(reply.get("data", {}).get("metadata", {}))
         if not reply["success"]:
             raise ValueError("Firecrawl rendering failed")

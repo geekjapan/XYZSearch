@@ -18,6 +18,7 @@ import (
 )
 
 type proxy struct {
+	disableLegacy    bool
 	legacy, xyz      *url.URL
 	token, stageFile string
 	canary           netip.Addr
@@ -130,6 +131,9 @@ func (p *proxy) ready(ctx context.Context) bool {
 }
 
 func (p *proxy) route(r *http.Request) decision {
+	if len(r.Header.Values("X-XYZSearch-Firecrawl")) != 0 {
+		return decision{denied, http.StatusLoopDetected, "cycle"}
+	}
 	raw := r.URL.EscapedPath()
 	decoded := strings.ReplaceAll(r.URL.Path, "\\", "/")
 	cleaned := path.Clean(decoded)
@@ -181,13 +185,10 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	d := p.route(r)
 	backend := "none"
-	route := stateless[r.URL.EscapedPath()]
-	if route == "" {
-		route = "other"
-		if d.dest == native && strings.HasPrefix(r.URL.Path, "/agents/") {
-			route = "mcp"
-		}
+	if p.disableLegacy {
+		d = withoutLegacy(d)
 	}
+	route := operation(r)
 	defer func() {
 		log.Printf("backend=%s route=%s status=%d ms=%d reason=%s", backend, route, d.status, time.Since(started).Milliseconds(), d.reason)
 	}()

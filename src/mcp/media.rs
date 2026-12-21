@@ -629,6 +629,9 @@ impl McpServer {
             params["robotsPolicy"] = policy;
         }
         let mut request = client.post(endpoint).json(&params);
+        if !using_capture {
+            request = request.header("x-xyzsearch-firecrawl", "1");
+        }
         if let Some(key) = token {
             request = request.bearer_auth(key)
         }

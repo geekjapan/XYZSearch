@@ -125,6 +125,7 @@ impl Endpoint {
             .map_err(|_| "Firecrawl client unavailable")?;
         let mut request = client
             .post(format!("{}/v2/search", self.base.trim_end_matches('/')))
+            .header("x-xyzsearch-firecrawl", "1")
             .json(args);
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);

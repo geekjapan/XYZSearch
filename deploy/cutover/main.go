@@ -33,6 +33,7 @@ func run(ctx context.Context) error {
 	flags := flag.NewFlagSet("cutover", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	listen := flags.String("listen", "127.0.0.1:13002", "loopback IP:port")
+	disableLegacy := flags.Bool("disable-legacy", false, "reject any request which would require Firecrawl")
 	old := flags.String("legacy", "http://127.0.0.1:3002", "Firecrawl HTTP origin")
 	xyz := flags.String("xyz", "", "XYZSearch HTTP origin")
 	tokenFile := flags.String("token-file", "", "restricted token file")
@@ -52,9 +53,12 @@ func run(ctx context.Context) error {
 	if err != nil || !addr.Addr().IsLoopback() {
 		return errors.New("loopback listen address required")
 	}
-	p := proxy{legacy: origin(*old, false), xyz: origin(*xyz, true), stageFile: *stageFile}
+	p := proxy{legacy: origin(*old, false), xyz: origin(*xyz, true), stageFile: *stageFile, disableLegacy: *disableLegacy}
 	if p.legacy == nil || p.xyz == nil || *stageFile == "" {
 		return errors.New("invalid upstream or missing stage file argument")
+	}
+	if p.xyz.Host == addr.String() || p.legacy.Host == addr.String() || p.legacy.Host == p.xyz.Host {
+		return errors.New("entry and backends must be distinct")
 	}
 	if *canary != "" {
 		p.canary, err = netip.ParseAddr(*canary)
