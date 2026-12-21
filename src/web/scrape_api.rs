@@ -722,6 +722,7 @@ pub(crate) async fn scrape_one(
         // (`fetch` itself rejects a 304 it never sent validators for, so a
         // `NotModified` reaching this arm is always an authorised answer.)
         if let crate::fetch::ServedBody::NotModified {
+            x_robots_tag,
             last_modified,
             etag,
         } = served
@@ -729,6 +730,7 @@ pub(crate) async fn scrape_one(
             return ScrapeResult {
                 url: final_url,
                 status: "not_modified",
+                robots: x_robots_tag.filter(|tags| !tags.is_empty()),
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 fetched_at: Some(fetched_at),
                 last_modified,
@@ -739,6 +741,7 @@ pub(crate) async fn scrape_one(
         }
         if let crate::fetch::ServedBody::Pdf {
             http,
+            x_robots_tag,
             bytes,
             last_modified,
             etag,
@@ -757,6 +760,7 @@ pub(crate) async fn scrape_one(
                     truncated: content.truncated,
                     fetched_at: Some(fetched_at),
                     media_type: Some("pdf"),
+                    robots: x_robots_tag,
                     last_modified,
                     etag,
                     digest: Some(digest),
@@ -833,7 +837,12 @@ pub(crate) async fn scrape_markup(
         // from — or the `<base href>` it declares — so a redirect cannot
         // mislabel canonicals or relative hrefs.
         let base = crate::content::document_base(&document, &owned_url);
-        let refresh = crate::content::meta_refresh_target(&document, base.as_ref());
+        let directives = crate::crawl::page_directives(&document, x_robots_tag.as_deref());
+        let refresh = if directives.nofollow {
+            None
+        } else {
+            crate::content::meta_refresh_target(&document, base.as_ref())
+        };
         let mut result = ScrapeResult {
             url: owned_url,
             status: "ok",
@@ -853,7 +862,7 @@ pub(crate) async fn scrape_markup(
                 let feeds = crate::content::feed_links(&document, base.as_ref());
                 (!feeds.is_empty()).then_some(feeds)
             },
-            robots: crate::crawl::page_directives(&document, x_robots_tag.as_deref()).label(),
+            robots: directives.label(),
             alternates: {
                 let alternates = crate::content::language_alternates(&document, base.as_ref());
                 (!alternates.is_empty()).then_some(alternates)

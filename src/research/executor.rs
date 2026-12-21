@@ -882,7 +882,7 @@ async fn read_page(
     loop {
         let conditional = ConditionalHeaders::NONE;
         let (served, final_url, _, fetched_at) = reader
-            .served_resolved_with_origin(&url, boundary, &language, &conditional)
+            .served_resolved_with_origin(&url, boundary.map(Into::into), &language, &conditional)
             .await?;
         let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched_at));
         let (body, x_robots_tag, last_modified) = match served {
@@ -965,7 +965,11 @@ fn dissect(
             Some(value)
         })
         .collect();
-    let refresh = crate::content::meta_refresh_target(&document, base.as_ref());
+    let refresh = if directives.nofollow {
+        None
+    } else {
+        crate::content::meta_refresh_target(&document, base.as_ref())
+    };
     let page = PageRead {
         title: crate::content::page_title(&document),
         text: crate::content::main_markdown(&document, base.as_ref(), max_chars),

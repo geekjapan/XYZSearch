@@ -29,8 +29,7 @@ use super::AppState;
 use super::extract_api::{error, flag_enabled, url_argument};
 use super::limiter::ClientAddr;
 use super::scrape_api::{
-    BudgetedPage, Chunking, PageParts, PdfContent, budgeted_response, fetched_at, is_false,
-    token_budget,
+    BudgetedPage, Chunking, PageParts, PdfContent, budgeted_response, is_false, token_budget,
 };
 use crate::content::ContentChunk;
 use crate::fetch::PageReader;
@@ -601,33 +600,33 @@ async fn fetch_page(
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down", started);
     };
-    let (served_body, final_url, hops) = match reader
-        .served_resolved_same_origin(
+    let permits_redirect = |target: &Url| {
+        admitted(target.as_str(), bounds)
+            && crate::crawl::normalize_url(target.as_str())
+                .is_some_and(|url| admitted(&url, bounds))
+    };
+    let scope = crate::fetch::FetchScope {
+        origin: boundary,
+        permits_redirect: Some(&permits_redirect),
+    };
+    let (served_body, final_url, hops, fetched_at) = match reader
+        .served_resolved_with_origin(
             url,
-            boundary,
+            Some(scope),
             &bounds.language,
             &crate::fetch::ConditionalHeaders::NONE,
         )
         .await
     {
         Ok(parts) => parts,
-        Err(reason) => return PageOutcome::error(url, depth, &reason, started),
+        Err(reason) => return PageOutcome::error(url, depth, &String::from(reason), started),
     };
-    // An origin-bound read never comes from the page cache.
-    let fetched_at = fetched_at(reader, url, &bounds.language, false);
-    // Candidates were admitted on their *requested* path; a redirect can
-    // still land on a filtered path, so the served URL must pass again.
-    // The seed itself is exempt — the caller chose it, and the contract is
-    // that path filters gate discovered pages, never the seed.
-    let served = crate::crawl::normalize_url(&final_url).unwrap_or_else(|| final_url.clone());
-    if depth > 0 && !admitted(&served, bounds) {
-        return PageOutcome::error(url, depth, "the redirect left the permitted paths", started);
-    }
     let boundary = boundary.clone();
     let page_url = final_url.clone();
     let max_chars = bounds.max_chars;
     if let crate::fetch::ServedBody::Pdf {
         bytes,
+        x_robots_tag,
         last_modified,
         etag,
         ..
@@ -648,6 +647,7 @@ async fn fetch_page(
                     digest: Some(digest),
                     redirects: hops,
                     media_type: Some("pdf"),
+                    robots: x_robots_tag,
                     chunks: content.chunks,
                     markdown: Some(content.markdown),
                     fingerprint: Some(content.fingerprint),

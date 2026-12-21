@@ -444,6 +444,7 @@ enum PageBody {
         body_bytes: usize,
     },
     Pdf {
+        x_robots_tag: Option<String>,
         bytes: Vec<u8>,
         url: reqwest::Url,
         last_modified: Option<String>,
@@ -453,6 +454,7 @@ enum PageBody {
     },
     /// A 304: no body, but the response may carry refreshed validators.
     NotModified {
+        x_robots_tag: Option<String>,
         url: reqwest::Url,
         last_modified: Option<String>,
         etag: Option<String>,
@@ -473,6 +475,7 @@ pub enum ServedBody {
         link_header: Option<String>,
     },
     Pdf {
+        x_robots_tag: Option<String>,
         http: Option<HttpMetadata>,
         bytes: Vec<u8>,
         last_modified: Option<String>,
@@ -481,6 +484,7 @@ pub enum ServedBody {
     /// The validators the caller sent still hold: a 304 carries no body,
     /// only (possibly refreshed) validators.
     NotModified {
+        x_robots_tag: Option<String>,
         last_modified: Option<String>,
         etag: Option<String>,
     },
@@ -603,6 +607,7 @@ fn served_page_from_body(body: &PageBody, fetched_at: String) -> Option<ServedPa
         }),
         PageBody::Pdf {
             bytes,
+            x_robots_tag,
             url,
             last_modified,
             etag,
@@ -614,7 +619,7 @@ fn served_page_from_body(body: &PageBody, fetched_at: String) -> Option<ServedPa
             media_type: "application/pdf".into(),
             final_url: url.to_string(),
             fetched_at,
-            x_robots_tag: None,
+            x_robots_tag: x_robots_tag.clone(),
             link_header: None,
             redirect_hops: 0,
         }),
@@ -643,6 +648,7 @@ fn page_body_from_served(page: &ServedPage, metadata: &CacheMetadata) -> PageBod
         },
         ServedPageBody::Pdf(bytes) => PageBody::Pdf {
             bytes: bytes.clone(),
+            x_robots_tag: page.x_robots_tag.clone(),
             url: reqwest::Url::parse(&page.final_url).expect("cache stores valid final URLs"),
             last_modified: page.last_modified.clone(),
             etag: page.etag.clone(),
@@ -761,6 +767,21 @@ type ExtractedCache = Arc<Mutex<ExtractedPages>>;
 
 /// robots.txt policies by site, with their expiry times.
 type RobotsCache = HashMap<String, (Instant, Arc<crate::robots::Robots>)>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct FetchScope<'a> {
+    pub origin: &'a reqwest::Url,
+    pub permits_redirect: Option<&'a (dyn Fn(&reqwest::Url) -> bool + Sync)>,
+}
+
+impl<'a> From<&'a reqwest::Url> for FetchScope<'a> {
+    fn from(origin: &'a reqwest::Url) -> Self {
+        Self {
+            origin,
+            permits_redirect: None,
+        }
+    }
+}
 
 struct FetchValidators<'a> {
     conditional: &'a ConditionalHeaders,
@@ -1219,10 +1240,10 @@ impl PageReader {
             .map(|(body, final_url, _)| (body, final_url))
     }
 
-    async fn raw_resolved_with_origin(
+    pub(crate) async fn raw_resolved_with_origin(
         &self,
         url: &str,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope<'_>>,
         language: &AcceptLanguage,
     ) -> Result<(String, String, Option<String>), String> {
         match self
@@ -1266,7 +1287,7 @@ impl PageReader {
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
     ) -> Result<(ServedBody, String, u16), String> {
-        self.served_resolved_with_origin(url, Some(origin), language, conditional)
+        self.served_resolved_with_origin(url, Some(origin.into()), language, conditional)
             .await
             .map(|(body, url, hops, _)| (body, url, hops))
             .map_err(String::from)
@@ -1276,7 +1297,7 @@ impl PageReader {
     pub(crate) async fn served_resolved_with_origin(
         &self,
         url: &str,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope<'_>>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
     ) -> Result<(ServedBody, String, u16, String), FetchError> {
@@ -1312,12 +1333,14 @@ impl PageReader {
             PageBody::Pdf {
                 bytes,
                 url,
+                x_robots_tag,
                 last_modified,
                 etag,
                 ..
             } => (
                 ServedBody::Pdf {
                     http,
+                    x_robots_tag,
                     bytes,
                     last_modified,
                     etag,
@@ -1326,11 +1349,13 @@ impl PageReader {
             ),
             PageBody::NotModified {
                 url,
+                x_robots_tag,
                 last_modified,
                 etag,
                 ..
             } => (
                 ServedBody::NotModified {
+                    x_robots_tag,
                     last_modified,
                     etag,
                 },
@@ -1343,7 +1368,7 @@ impl PageReader {
     async fn fetch_served(
         &self,
         url: &str,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope<'_>>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
     ) -> Result<Fetched, FetchError> {
@@ -1388,7 +1413,7 @@ impl PageReader {
         requested: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope<'_>>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Option<String>, FetchError> {
         if let PageBody::Text {
@@ -1555,7 +1580,7 @@ impl PageReader {
         url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope<'_>>,
         conditional: &ConditionalHeaders,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, FetchError> {
@@ -1636,6 +1661,7 @@ impl PageReader {
             )
             .await?;
         if let PageBody::NotModified {
+            x_robots_tag,
             last_modified,
             etag,
             cache_policy,
@@ -1645,6 +1671,9 @@ impl PageReader {
             let (page, mut metadata) =
                 stale.ok_or("the page answered not-modified without being asked for it")?;
             let mut page = (*page).clone();
+            if let Some(tags) = x_robots_tag {
+                page.x_robots_tag = (!tags.is_empty()).then_some(tags);
+            }
             page.last_modified = last_modified.or(page.last_modified);
             page.etag = etag.or(page.etag);
             page.fetched_at = fetched.fetched_at.clone();
@@ -1749,7 +1778,7 @@ impl PageReader {
         &'a self,
         mut url: reqwest::Url,
         language: &AcceptLanguage,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope<'_>>,
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Opened, String> {
@@ -1779,8 +1808,13 @@ impl PageReader {
                     "the page could not be fetched: redirect to a non-public address".into(),
                 );
             }
-            if origin.is_some_and(|origin| origin.origin() != url.origin()) {
-                return Err("redirect left the crawl's origin".into());
+            if let Some(scope) = origin {
+                if scope.origin.origin() != url.origin() {
+                    return Err("redirect left the crawl's origin".into());
+                }
+                if redirects > 0 && scope.permits_redirect.is_some_and(|allowed| !allowed(&url)) {
+                    return Err("the redirect left the permitted paths".into());
+                }
             }
             self.check_robots(&url).await?;
             if chain.last() != Some(&url) {
@@ -1979,7 +2013,7 @@ impl PageReader {
         url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
-        origin: Option<&reqwest::Url>,
+        origin: Option<FetchScope<'_>>,
         validators: FetchValidators<'_>,
         permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, FetchError> {
@@ -2031,6 +2065,11 @@ impl PageReader {
                     .and_then(|value| value.to_str().ok().map(str::to_string))
             };
             return Ok(fetched(PageBody::NotModified {
+                x_robots_tag: response.headers().contains_key("x-robots-tag").then(|| {
+                    crate::crawl::response_directives(response.headers(), crate::crawl::WEB_AGENT)
+                        .label()
+                        .unwrap_or_default()
+                }),
                 url: response.url().clone(),
                 last_modified: take(reqwest::header::LAST_MODIFIED),
                 etag: take(reqwest::header::ETAG),
@@ -2100,6 +2139,7 @@ impl PageReader {
         let body_bytes = body.len();
         if body.starts_with(b"%PDF-") {
             Ok(fetched(PageBody::Pdf {
+                x_robots_tag,
                 bytes: body,
                 url: response.url().clone(),
                 last_modified,
