@@ -67,6 +67,24 @@ fn upsert(index: &Path, url: &str, title: &str, body: &str, lang: &str) -> serde
     ]))
 }
 
+fn seed_metadata(index: &Path, urls: &[&str]) -> UrlMetaStore {
+    let mut meta = UrlMetaStore::default();
+    for url in urls {
+        meta.record_check(
+            url,
+            1,
+            42,
+            Some("tag".into()),
+            None,
+            false,
+            None,
+            &AdaptivePolicy::default(),
+        );
+    }
+    meta.save(index).unwrap();
+    meta
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
@@ -156,6 +174,113 @@ fn upsert_search_update_and_delete_pages_in_three_languages() {
     let hits = search(&index, "검색엔진");
     assert!(!hits.contains("https://example.com/ko"), "{hits}");
     assert!(hits.starts_with("0 hits"), "{hits}");
+}
+
+#[test]
+fn import_jsonl_replaces_normalized_urls_and_keeps_other_documents() {
+    let dir = TempDir::new().unwrap();
+    let index = dir.path().join("index");
+    let file = dir.path().join("pages.jsonl");
+    let en = "https://example.com/en";
+    let ja = "https://example.com/ja";
+    let keep = "https://example.com/other";
+    upsert(&index, en, "Old", "obsoletevalue", "en");
+    upsert(&index, keep, "Keep", "unchangedvalue", "en");
+    let meta = seed_metadata(&index, &[en, ja, keep]);
+    fs::write(
+        &file,
+        r#"{"url":"https://example.com/en?utm_source=test#section","title":"Python","body":"iterators","lang":"en"}
+{"url":"https://example.com/ja","title":"日本語","body":"辞書の使い方","lang":"ja"}"#,
+    )
+    .unwrap();
+    let args = [
+        "import-jsonl",
+        file.to_str().unwrap(),
+        "--index",
+        index.to_str().unwrap(),
+    ];
+    let expected = serde_json::json!({"ok": true, "imported": 2, "documents": 3});
+    assert_eq!(json(&ok(&args)), expected);
+    assert!(search(&index, "iterators").contains(en));
+    assert!(search(&index, "辞書の使い方").contains(ja));
+    assert!(search(&index, "obsoletevalue").starts_with("0 hits"));
+    assert!(search(&index, "unchangedvalue").contains(keep));
+    let remaining = UrlMetaStore::load(&index).unwrap();
+    assert!(remaining.get(en).is_none());
+    assert!(remaining.get(ja).is_none());
+    assert_eq!(remaining.get(keep), meta.get(keep));
+    assert_eq!(json(&ok(&args)), expected);
+}
+
+#[test]
+fn import_jsonl_rejects_bad_last_records_without_publishing_a_prefix() {
+    let dir = TempDir::new().unwrap();
+    let index = dir.path().join("index");
+    let file = dir.path().join("pages.jsonl");
+    let url = "https://example.com/en";
+    upsert(&index, url, "Old", "originalvalue", "en");
+    let meta = seed_metadata(&index, &[url]);
+    let first = r#"{"url":"https://example.com/en","title":"New","body":"newvalue","lang":"en"}"#;
+    for last in [
+        r#"{"secretvalue":"#,
+        r#"{"url":"https://example.com/new","title":"t","body":"b","lang":"en","secretvalue":1}"#,
+        r#"{"url":"https://example.com/en#dup","title":"t","body":"b","lang":"en"}"#,
+        r#"{"url":"https://secretvalue@example.com/","title":"t","body":"b","lang":"en"}"#,
+        r#"{"url":"https://:secretvalue@example.com/","title":"t","body":"b","lang":"en"}"#,
+        r#"{"url":"file:///tmp/private","title":"t","body":"b","lang":"en"}"#,
+        r#"{"url":"http://localhost/","title":"t","body":"b","lang":"en"}"#,
+        r#"{"url":"http://10.1.2.3/","title":"t","body":"b","lang":"en"}"#,
+        r#"{"url":"http://[::1]/","title":"t","body":"b","lang":"en"}"#,
+        r#"{"url":"https://example.com/new","title":" ","body":"","lang":"en"}"#,
+        r#"{"url":"https://example.com/new","title":"t","body":"b","lang":""}"#,
+        r#"["https://example.com/new","t","b","en"]"#,
+        "",
+    ] {
+        fs::write(&file, format!("{first}\n{last}\n")).unwrap();
+        let output = run(&[
+            "import-jsonl",
+            file.to_str().unwrap(),
+            "--index",
+            index.to_str().unwrap(),
+        ]);
+        assert!(!output.status.success(), "{last}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("line 2"), "{error}");
+        assert!(!error.contains("secretvalue"), "{error}");
+        assert!(output.stdout.is_empty());
+        assert!(search(&index, "originalvalue").contains(url));
+        assert_eq!(UrlMetaStore::load(&index).unwrap(), meta);
+    }
+}
+
+#[test]
+fn import_jsonl_limits_each_utf8_record_excluding_the_line_ending() {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let dir = TempDir::new().unwrap();
+    let index = dir.path().join("index");
+    let file = dir.path().join("pages.jsonl");
+    let args = [
+        "import-jsonl",
+        file.to_str().unwrap(),
+        "--index",
+        index.to_str().unwrap(),
+    ];
+    let mut record =
+        br#"{"url":"https://example.com/en","title":"t","body":"b","lang":"en"}"#.to_vec();
+    record.resize(LIMIT + 1, b' ');
+    fs::write(&file, &record).unwrap();
+    let oversized = run(&args);
+    assert!(!oversized.status.success());
+    assert!(String::from_utf8_lossy(&oversized.stderr).contains("line 1"));
+    fs::write(&file, []).unwrap();
+    assert!(!run(&args).status.success());
+    fs::write(&file, [0xff]).unwrap();
+    assert!(!run(&args).status.success());
+    assert!(!index.exists());
+    record.truncate(LIMIT);
+    record.extend_from_slice(b"\r\n");
+    fs::write(&file, record).unwrap();
+    assert_eq!(json(&ok(&args))["imported"], 1);
 }
 
 #[test]
@@ -576,6 +701,7 @@ fn help_lists_every_new_command_and_flag() {
         "--restore",
         "--migrate",
         "--upsert-url",
+        "--import-jsonl",
         "--delete-url",
         "--embed",
         "--resume",
@@ -647,6 +773,7 @@ fn invalid_arguments_leave_the_index_untouched() {
             "unexpected argument for verify: --restore",
         ),
         (&["stats", "crawl"], "unexpected argument for stats: crawl"),
+        (&["import-jsonl"], "import-jsonl needs a file"),
         (
             &["upsert-url", "https://example.com", "--title", " "],
             "upsert-url requires a non-empty title or body",
@@ -717,29 +844,13 @@ fn explicit_mutations_remove_only_the_target_validator() {
     let url = "https://example.com/target";
     let other = "https://example.com/other";
     upsert(&index, url, "Original", "original text", "en");
-    let seed_meta = || {
-        let mut meta = UrlMetaStore::default();
-        for url in [url, other] {
-            meta.record_check(
-                url,
-                1,
-                42,
-                Some("tag".into()),
-                None,
-                false,
-                None,
-                &AdaptivePolicy::default(),
-            );
-        }
-        meta.save(&index).unwrap();
-    };
-    seed_meta();
+    seed_metadata(&index, &[url, other]);
     upsert(&index, url, "Replacement", "replacement text", "en");
     let meta = UrlMetaStore::load(&index).unwrap();
     assert!(meta.get(url).is_none());
     assert!(meta.get(other).is_some());
 
-    seed_meta();
+    seed_metadata(&index, &[url, other]);
     assert_eq!(
         json(&ok(&[
             "delete-url",
