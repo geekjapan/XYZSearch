@@ -82,6 +82,7 @@ struct Citation {
     language: Option<String>,
     excerpt: Value,
     context: Vec<Value>,
+    context_only: bool,
 }
 
 fn digest(s: &str) -> String {
@@ -238,6 +239,10 @@ fn citation(
     if positions.is_empty() {
         return Err("no_match");
     }
+    // Bound both DOM work and ledger occupancy to ten handles per source.
+    if positions.len() > 10 {
+        return Err("block_too_large");
+    }
     let mut citations = Vec::with_capacity(positions.len());
     for position in positions {
         let block = blocks.get(position).ok_or("changed")?;
@@ -258,6 +263,20 @@ fn citation(
         } else {
             excerpt["dom_path"] = Value::Null;
         }
+        let context_only = matches!(goal, SelectionGoal::Compare(_))
+            && (block.kind != crate::content::ChunkKind::Prose
+                || (page.text.is_none() && !excerpt["dom_path"].is_string())
+                || block
+                    .heading_path
+                    .iter()
+                    .any(|h| evidence::assessment::qualified(h))
+                || blocks[position.saturating_sub(1)..(position + 2).min(blocks.len())]
+                    .iter()
+                    .any(|nearby| {
+                        nearby.index != position
+                            && nearby.heading_path == block.heading_path
+                            && evidence::assessment::qualified(&nearby.text)
+                    }));
         let version = Version {
             resolved: resolved.clone(),
             source: selection.source,
@@ -280,6 +299,7 @@ fn citation(
             language: crate::content::page_language(&page.html),
             excerpt,
             context,
+            context_only,
         });
     }
     let facts = matches!(goal, SelectionGoal::Compare(_))
@@ -305,6 +325,27 @@ impl McpServer {
         self.evidence
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Commit only the results that survived response-size checks. Temporary
+    /// lookups and discarded receipts should not expire a user's earlier work.
+    pub(super) fn publish_sources(&self, scoped: &Self, sources: &[Value]) {
+        self.remember(
+            sources
+                .iter()
+                .filter_map(|s| s["url"].as_str().map(str::to_owned)),
+        );
+        let mut issued = scoped.ledger();
+        let mut session = self.ledger();
+        for source in sources {
+            for block in source["blocks"].as_array().into_iter().flatten() {
+                if let Some(id) = block["evidence_id"].as_str()
+                    && let Ok(receipt) = issued.find(&self.owner, id)
+                {
+                    session.insert(receipt);
+                }
+            }
+        }
     }
 
     async fn citation_row(
@@ -349,13 +390,16 @@ impl McpServer {
         };
         let mut blocks = Vec::new();
         for cite in quoted.citations {
+            let context_only = cite.context_only;
             let mut checked = self.issue_quote(row.clone(), cite, None, indexed_at.clone())?;
             let object = checked.as_object_mut().expect("citation object");
             let excerpt = object.remove("excerpt");
             let evidence_id = object.remove("evidence_id");
-            if checked["status"] == "verified" {
-                blocks.push(json!({"excerpt":excerpt, "evidence_id":evidence_id}));
+            if checked["status"] != "verified" {
+                return Ok((checked, None));
             }
+            blocks.push(json!({"excerpt":excerpt, "evidence_id":evidence_id,
+                               "context_only":context_only}));
             row = checked;
         }
         if !blocks.is_empty() {

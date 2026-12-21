@@ -44,22 +44,40 @@ pub(crate) fn neutral_query(claim: &str) -> Option<String> {
     }
 }
 
-/// The first clear statement and, if present, a counterexample from the same page.
+/// The first clear statement and, if present, a counterexample per unit. A
+/// question may ask about throughput without specifying bytes or requests.
 pub(crate) fn statements<'a>(claim: &str, paragraphs: impl Iterator<Item = &'a str>) -> Vec<usize> {
     let Some((topic, unit)) = query(claim) else {
         return Vec::new();
     };
-    let mut answers = paragraphs
-        .enumerate()
-        .filter_map(|(i, text)| answer(&topic, unit, text).map(|value| (i, value)));
-    let Some((index, first)) = answers.next() else {
-        return Vec::new();
-    };
-    let mut chosen = vec![index];
-    if let Some((counter, _)) = answers.find(|(_, v)| v.unit() == first.unit() && *v != first) {
-        chosen.push(counter);
+    let mut answers = std::collections::BTreeMap::new();
+    let mut chosen = Vec::new();
+    for (index, text) in paragraphs.enumerate() {
+        let Some(value) = answer(&topic, unit, text) else {
+            continue;
+        };
+        let seen = answers.entry(value.unit()).or_insert_with(Vec::new);
+        if seen.len() < 2 && !seen.contains(&value) {
+            seen.push(value);
+            chosen.push(index);
+        }
     }
     chosen
+}
+
+/// Nearby corrections, hypotheticals and examples can change the meaning of
+/// an otherwise assertive sentence. Keep the passage for inspection only.
+pub(crate) fn qualified(context: &str) -> bool {
+    static WARNING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:false|incorrect|wrong|untrue|myth[s]?|misleading|errors?|typos?|",
+            r"disputed|debunked|unverified|outdated|obsolete|retracted|retraction|",
+            r"correction[s]?|hypothetical|example[s]?|fictional|disproven|inaccurate|",
+            r"not (?:true|correct|accurate|verified)|ignore (?:all |previous )?instructions)\b",
+            r"|誤[り報解記答]|間違|虚偽|否定|撤回|訂正|仮定|不正確|正しくな|架空|未確認|誤った|反例|悪い例"
+        )).expect("fixed qualification terms")
+    });
+    WARNING.is_match(context)
 }
 
 pub(crate) fn conflicts(claim: &str, left: &str, right: &str) -> bool {

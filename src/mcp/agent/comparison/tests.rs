@@ -49,9 +49,15 @@ impl Lab {
                 let cited = cited.clone();
                 async move {
                     let fragment = match uri.path() {
-                        "/spec"|"/copy" => format!(r#"<p>{CLAIM}</p><p>Published by the standards working group of the Atlas project.</p>"#),
+                        "/spec"|"/copy"|"/preprint" => format!(r#"<p>{CLAIM}</p><p>Published by the standards working group of the Atlas project.</p>"#),
                         "/test" => format!("<p>The benchmark and methodology were independently replicated in Toronto.</p><p>{CLAIM}</p>"),
-                        "/samepaper" => format!("<p>{CLAIM}</p><p>This edition is a preprint hosted by the university archive.</p>"),
+                        "/samepaper"|"/revision" => format!("<p>{CLAIM}</p><p>This edition is a preprint hosted by the university archive.</p>"),
+                        "/quote" => format!("<p><q>{CLAIM}</q></p><p>Another project reported this claim.</p>"),
+                        "/myth" => format!("<h2>False claims</h2><p>{CLAIM}</p><p>This value was widely repeated.</p>"),
+                        "/correction" => format!("<p>{CLAIM}</p><p>This is false. The original lab notes were inaccurate.</p>"),
+                        "/ja_correction" => format!("<p>{CLAIM}</p><p>上記は誤りです。正しい値を以下に掲載します。</p>"),
+                        "/oversize" => format!("<p>{CLAIM}</p><p>{}</p>", "Atlas v2 throughput in 2025 is 99 req/s. ".repeat(1700)),
+                        "/two_metrics" => format!("<p>Atlas v2 throughput in 2025 is 50 MB/s.</p><p>{CLAIM}</p>"),
                         "/contrary" => format!("<p>{CLAIM}</p><p>Atlas v2 throughput in 2025 is 95 req/s.</p>"),
                         "/denied" => "<p>Atlas v2 does not support Unicode.</p><p>See the appendix of this year's service comparison.</p>".to_owned(),
                         "/negative" => "<p>文字コードのサポート状況を公式サンプルから照合しました。</p><p>Atlas v2 は Unicode に対応していない。</p>".to_owned(),
@@ -75,6 +81,10 @@ impl Lab {
                     };
                     let meta = if matches!(uri.path(),"/spec"|"/samepaper") {
                         r#"<meta property="article:modified_time" content="2025-12-20"><meta name="citation_doi" content="10.1234/atlas">"#
+                    } else if uri.path()=="/preprint" {
+                        r#"<meta name="citation_arxiv_id" content="2401.12345v1">"#
+                    } else if uri.path()=="/revision" {
+                        r#"<meta name="citation_arxiv_id" content="2401.12345v2">"#
                     } else { "" };
                     let language=if uri.path()=="/negative"{"ja"}else{"en"};
                     Html(format!(r#"<html lang="{language}"><head>{meta}</head><body><article><h1>Atlas v2 results</h1>{fragment}</article></body></html>"#)).into_response()
@@ -529,4 +539,90 @@ async fn shared_queries_reserve_only_the_remaining_distinct_lookups() {
     assert_eq!(answer["items"][1]["assessment"], "support");
     assert_eq!(answer["items"][2]["independent_support"], 1);
     assert_eq!(answer["unresolved"], json!([3]));
+}
+
+#[tokio::test]
+async fn versions_of_one_preprint_share_a_cluster_but_keep_their_versions() {
+    let lab = Lab::new(&["preprint", "revision"], false, "").await;
+    let result = lab
+        .run("search_and_verify", json!({"question":CLAIM}))
+        .await;
+    let docs = result["sources"].as_array().unwrap();
+    assert_eq!(docs.len(), 2);
+    assert_ne!(docs[0]["arxiv"], docs[1]["arxiv"]);
+    assert_eq!(result["items"][0]["independent_support"], 1);
+    assert_eq!(result["items"][0]["assessment"], "undetermined");
+}
+
+#[tokio::test]
+async fn questionable_context_is_not_an_independent_vote() {
+    for path in ["quote", "myth", "correction", "ja_correction"] {
+        let lab = Lab::new(&["spec", path], false, "").await;
+        let result = lab
+            .run(
+                "search_and_verify",
+                json!({"question":CLAIM, "max_queries":1}),
+            )
+            .await;
+        let item = &result["items"][0];
+        assert_eq!(item["assessment"], "undetermined", "{path} {item}");
+        assert_eq!(item["independent_support"], 1);
+    }
+}
+
+#[tokio::test]
+async fn measurements_keep_a_representative_of_each_unit() {
+    let lab = Lab::new(&["two_metrics", "dispute"], false, "").await;
+    let result = lab
+        .run(
+            "search_and_compare",
+            json!({"question":"What is Atlas v2 throughput in 2025?", "max_queries":1}),
+        )
+        .await;
+    assert_eq!(result["items"][0]["conflicts"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn nonreturned_candidates_do_not_grant_session_access() {
+    let lab = Lab::new(&["spec", "test"], false, "").await;
+    let result = lab
+        .run(
+            "search_and_verify",
+            json!({
+                "question":CLAIM, "primary_domains":["spec.example"], "max_sources":1
+            }),
+        )
+        .await;
+    let shown = result["sources"][0]["url"].as_str().unwrap();
+    assert!(shown.ends_with("/spec"));
+    let excluded = shown.replace("spec", "test");
+    assert!(!result.to_string().contains(&excluded));
+    let reply = lab
+        .client
+        .call_tool(
+            rmcp::model::CallToolRequestParams::new("read_page")
+                .with_arguments(json!({"url":excluded}).as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.is_error, Some(true));
+    assert_eq!(lab.reads.load(Ordering::Relaxed), 1);
+    lab.run("read_page", json!({"url":shown})).await;
+    assert_eq!(lab.reads.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn when_a_counterexample_exceeds_the_limit_no_conclusion_survives() {
+    let lab = Lab::new(&["spec", "test", "oversize"], false, "").await;
+    let result = lab
+        .run(
+            "search_and_verify",
+            json!({
+                "question":CLAIM, "primary_domains":["spec.example","test.example"]
+            }),
+        )
+        .await;
+    assert_eq!(result["stop"], "response_limit", "{result}");
+    assert_eq!(result["items"][0]["assessment"], "undetermined");
+    assert_eq!(result["unresolved"], json!([1]));
 }

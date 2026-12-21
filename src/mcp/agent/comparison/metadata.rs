@@ -48,6 +48,14 @@ fn arxiv(raw: &str) -> Option<String> {
     (raw.len() <= 64 && ID.is_match(raw)).then(|| raw.to_owned())
 }
 
+/// Preserve revisions on the citation, but never count two revisions of one
+/// paper as independent evidence. Input is already validated by arxiv().
+pub(super) fn paper_id(id: &str) -> &str {
+    id.rsplit_once('v')
+        .filter(|(_, suffix)| suffix.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(id, |(base, _)| base)
+}
+
 fn identifiers(url: &Url) -> (Option<String>, Option<String>) {
     let path = url.path().trim_start_matches('/');
     match url.host_str() {

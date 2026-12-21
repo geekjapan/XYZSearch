@@ -88,7 +88,12 @@ fn finding(item: usize, claim: &str, sources: &[Value]) -> Finding {
                 source: n + 1,
                 block: b + 1,
             };
-            let assessment = assessment::assess(claim, text);
+            let context_only = block["context_only"] == true;
+            let assessment = if context_only {
+                Assessment::Undetermined
+            } else {
+                assessment::assess(claim, text)
+            };
             let exact_mention = recent::exact_mention(text, &literal);
             match assessment {
                 Assessment::Support => {
@@ -104,12 +109,14 @@ fn finding(item: usize, claim: &str, sources: &[Value]) -> Finding {
                 }
                 _ => {}
             }
-            for (previous, other) in &passages {
-                if assessment::conflicts(claim, other, text) {
-                    conflicts.push([*previous, location]);
+            if !context_only {
+                for (previous, other) in &passages {
+                    if assessment::conflicts(claim, other, text) {
+                        conflicts.push([*previous, location]);
+                    }
                 }
+                passages.push((location, text));
             }
-            passages.push((location, text));
             evidence.push(Observation {
                 location,
                 assessment,

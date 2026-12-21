@@ -209,8 +209,14 @@ impl McpServer {
             note: UNTRUSTED,
         };
         answer.refresh();
+        // Search can return more candidates than the read or response budget.
+        // Never grant the session access to candidates the user did not see.
+        let mut scoped = self.clone();
+        let permissions = self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        scoped.seen = Arc::new(std::sync::Mutex::new(permissions));
+        scoped.evidence = Default::default();
         let mut run = Run {
-            server: self,
+            server: &scoped,
             request,
             questions,
             documents: Vec::new(),
@@ -221,6 +227,14 @@ impl McpServer {
             .await
             .unwrap_or(Ok("timeout"))?;
         let mut out = run.answer;
+        // If a read was interrupted or a passage was too large to return, it
+        // could have changed the result. Preserve earlier evidence for review.
+        if out.source_attempts > out.sources.len() {
+            for item in &mut out.items {
+                item.assessment = crate::evidence::assessment::Assessment::Undetermined;
+            }
+            out.refresh();
+        }
         out.elapsed_ms = now.elapsed().as_millis() as u64;
         out.stop = stop;
         let limit = run.request.max_payload_bytes;
@@ -238,6 +252,7 @@ impl McpServer {
                 out.markdown.clear();
             }
         }
+        self.publish_sources(&scoped, &out.sources);
         Ok(Json(out))
     }
 }
@@ -416,6 +431,9 @@ impl Run<'_> {
             .comparison_source(url, &self.questions, indexed_at)
             .await
             .unwrap_or_else(|_| (json!({"url":url,"status":"unavailable"}), None));
+        if source["status"] == "block_too_large" {
+            return Ok(None);
+        }
         let number = self.answer.sources.len() + 1;
         source["id"] = json!(number);
         source["query_id"] = json!(self.answer.query_attempts);
@@ -452,7 +470,12 @@ impl Run<'_> {
                     .iter()
                     .filter(|prior| {
                         (source["doi"].is_string() && prior["doi"] == source["doi"])
-                            || (source["arxiv"].is_string() && prior["arxiv"] == source["arxiv"])
+                            || source["arxiv"]
+                                .as_str()
+                                .zip(prior["arxiv"].as_str())
+                                .is_some_and(|(a, b)| {
+                                    metadata::paper_id(a) == metadata::paper_id(b)
+                                })
                     })
                     .filter_map(|prior| prior["source_url"].as_str().map(str::to_owned))
                     .collect(),
@@ -472,9 +495,6 @@ impl Run<'_> {
         self.answer.refresh();
         if !self.room() {
             self.answer.items = older;
-            for item in &mut self.answer.items {
-                item.assessment = crate::evidence::assessment::Assessment::Undetermined;
-            }
             self.answer.sources = previous;
             self.answer.refresh();
             return Ok(None);
