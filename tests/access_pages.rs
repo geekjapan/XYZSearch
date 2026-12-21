@@ -526,6 +526,33 @@ async fn access_worker() {
             "{reply}"
         );
     }
+
+    // This token can fetch. Omitting formats must still leave the origin alone.
+    for (options, fetch) in [
+        (json!({}), false),
+        (json!({"formats": []}), false),
+        (
+            json!({"formats": ["markdown"], "skipTlsVerification": false, "waitFor": 0}),
+            true,
+        ),
+    ] {
+        let before = hits.load(Ordering::Relaxed);
+        let (status, reply) = post(
+            &app,
+            "/v2/search",
+            json!({"query": "captchaexample", "mode": "local", "scrapeOptions": options}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let hit = &reply["data"]["web"][0];
+        assert_eq!(hit["url"], format!("{base}/article"));
+        assert_eq!(
+            hits.load(Ordering::Relaxed) - before,
+            usize::from(fetch),
+            "{options}"
+        );
+        assert_eq!(hit["markdown"].is_string(), fetch);
+    }
 }
 
 #[tokio::test]
