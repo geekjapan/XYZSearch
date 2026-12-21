@@ -5,6 +5,7 @@ import hashlib
 from http.client import HTTPSConnection, HTTPException
 from ipaddress import ip_address
 import json
+from math import ceil
 import os
 import re
 import socket
@@ -31,6 +32,8 @@ def request(path, headers):
             client.request('GET', path, headers={'User-Agent': AGENT, **headers})
             with client.getresponse() as response:
                 fields = {key.lower(): response.headers.get(key) for key in response.headers}
+                if response.status in (429, 503):
+                    return response.status, fields, b''
                 blocked = [value for key in ('X-Robots-Tag', 'Cache-Control')
                            for value in response.headers.get_all(key, [])]
                 if any(re.search(r'\b(noindex|none|no-store)\b', value, re.I) for value in blocked):
@@ -65,14 +68,18 @@ def retry_at(value, now):
 
 
 def checked_request(cache, path, headers):
-    now = int(time())
     until = cache / 'retry-at'
     try:
         status, fields, data = request(path, headers)
     except (HTTPException, OSError, ValueError) as error:
-        atomic_write(until, str(now + 300).encode())
+        atomic_write(until, str(ceil(time()) + 300).encode())
         raise ValueError('archive connection or validation failed') from error
-    if status == 200 or (status == 304 and headers) or (status == 404 and path == '/robots.txt'):
+    now = ceil(time())
+    accepted = status == 200 or (status == 304 and headers) or (status == 404 and path == '/robots.txt')
+    challenged = fields.get('cf-mitigated', '').strip().lower() == 'challenge'
+    html_policy = path == '/robots.txt' and (data.lstrip().startswith(b'<')
+                                              or 'text/html' in fields.get('content-type', '').lower())
+    if accepted and not challenged and not html_policy:
         return status, fields, data
     atomic_write(until, str(retry_at(fields.get('retry-after', ''), now)).encode())
     raise ValueError(f'archive origin returned HTTP {status}')
