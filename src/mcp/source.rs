@@ -295,3 +295,28 @@ impl McpServer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_remembered_url_does_not_grant_direct_fetch_permission() {
+        let mut settings = crate::settings::Settings::defaults();
+        settings.engines.clear();
+        let searcher = Arc::new(Searcher::new(settings).unwrap());
+        let mut server = McpServer::with_page_overrides(
+            searcher,
+            &[("example.test".into(), "127.0.0.1:0".parse().unwrap())],
+        )
+        .unwrap();
+        let url = "https://example.test/doc";
+        server.direct = false;
+        server.remember(std::iter::once(url.to_owned()));
+        assert!(server.can_fetch(url));
+        let args = serde_json::from_value(json!({"input": url})).unwrap();
+        let result = server.resolve_source(Parameters(args)).await.unwrap().0;
+        assert_eq!(result.error_kind, Some("fetch_required"));
+    }
+}
