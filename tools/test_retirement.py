@@ -91,8 +91,47 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(data['unclassified'], 0)
         self.assertFalse(data['eligible'])
 
+    def test_last_handoff_restarts_the_lower_bound_even_in_an_unordered_journal(self):
+        legacy = 'backend=firecrawl route=search status=200 ms=3 reason=unknown_field'
+        blocked = 'backend=none route=batch status=409 ms=0 reason=legacy_only'
+        rows = series() + [event(legacy, END-4), event(blocked, END-1), event(legacy, T)]
+        data = report(reversed(rows), CLEAR, now=END)
+        progress = data['observation']
+        self.assertEqual(progress['last_legacy_utc'], utc(END-4))
+        self.assertEqual(progress['last_disqualifying_utc'], utc(END-1))
+        self.assertEqual(progress['not_before_utc'], utc(END + 7*DAY))
+        self.assertEqual(data['requests'], 11)
+        self.assertEqual(data['old_dispatches'], 2)
+        self.assertFalse(data['eligible'])
+        self.assertNotIn('private', json.dumps(progress))
+
+    def test_missing_or_unclassified_evidence_does_not_produce_a_target_date(self):
+        for events in ([], series()+['{}'], [series()[0], series()[-1]]):
+            self.assertIsNone(report(events, CLEAR, now=END)['observation']['not_before_utc'])
+        data = report(series()+[event(OK.replace('route=search', 'route=other'), END)], CLEAR, now=END)
+        self.assertEqual(data['observation']['last_disqualifying_utc'], utc(END))
+        self.assertEqual(data['observation']['not_before_utc'], utc(END+1+7*DAY))
+        self.assertFalse(data['eligible'])
+
+    def test_elapsed_cycle_never_substitutes_for_client_confirmation(self):
+        data = report(series(), {'longest_cycle_seconds': DAY}, now=END)
+        self.assertEqual(data['observation']['not_before_utc'], utc(END))
+        self.assertEqual(data['observation']['minimum_seconds'], 7*DAY)
+        self.assertEqual(data['observation']['cycle_seconds'], DAY)
+        self.assertIn('cycle_observed', data['blockers'])
+        self.assertIn('clients_verified', data['blockers'])
+        self.assertIn('results_collected', data['blockers'])
+        self.assertFalse(data['eligible'])
+        long = report(series(), dict(CLEAR, longest_cycle_seconds=9*DAY), now=END)
+        self.assertEqual(long['observation']['not_before_utc'], utc(T+9*DAY))
+        self.assertFalse(long['eligible'])
+        for cycle in (None, True, -5, 0, 10**50):
+            bad = report(series(), dict(CLEAR, longest_cycle_seconds=cycle), now=END)
+            self.assertIsNone(bad['observation']['not_before_utc'])
+            self.assertFalse(bad['eligible'])
+
     def test_no_free_text_and_never_treat_unknown_as_zero(self):
-        cases = [event(OK+' private-fixture'),event(OK.replace('search','private-fixture')),
+        cases = [event(OK+' private-fixture'),event(OK.replace('route=search','route=private-fixture')),
                  event(OK.replace('native','private-fixture')),event(OK.replace('xyzsearch','private')),
                  event(OK,4102444800),'{', '[]',event(OK.replace('200', '0'))]
         result = report(cases+series(), CLEAR)
@@ -100,7 +139,7 @@ class RetirementTests(unittest.TestCase):
         self.assertFalse(result['eligible'])
         self.assertNotIn('private',json.dumps(result))
         # Historical records lacked operation names for the stateful endpoints.
-        self.assertFalse(report(series()+[event(OK.replace('search','other'))], CLEAR)['eligible'])
+        self.assertFalse(report(series()+[event(OK.replace('route=search','route=other'))], CLEAR)['eligible'])
 
 
 if __name__ == '__main__':

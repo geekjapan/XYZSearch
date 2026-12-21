@@ -73,11 +73,29 @@ def parse(line, now):
     return stamp, backend, op, int(status), int(ms), reason or "unknown"
 
 
+def observation(first, last_legacy, last_conflict, cycle, *, reliable):
+    """Report only a lower bound. Never discard a failed part of the window."""
+    interval = cycle if type(cycle) is int and cycle > 0 else None
+    minimum = max(7 * DAY, interval) if interval else None
+    bound = None
+    if reliable and first is not None and minimum:
+        # Timestamps and window boundaries have one-second resolution. A
+        # restart within a second that contained a handoff cannot be proven.
+        start = last_conflict + 1 if last_conflict is not None else first
+        try:
+            bound = utc(start + minimum)
+        except (OverflowError, OSError, ValueError):
+            interval = minimum = None
+    return dict(cycle_seconds=interval, minimum_seconds=minimum, not_before_utc=bound,
+                last_legacy_utc=utc(last_legacy) if last_legacy else None,
+                last_disqualifying_utc=utc(last_conflict) if last_conflict else None)
+
+
 def report(lines, checks=None, *, now=None, since=None):
     now = int(time.time()) if now is None else now
     checks = checks if isinstance(checks, dict) else {}
     counts, old_by_cause = Counter(), Counter()
-    first = last = None
+    first = last = last_legacy = last_conflict = None
     dates, buckets = set(), {}
     for line in lines:
         try:
@@ -113,10 +131,14 @@ def report(lines, checks=None, *, now=None, since=None):
             counts['unknown_operation'] += 1
         if backend == 'firecrawl':
             old_by_cause[cause(reason)] += 1
+            last_legacy = max(last_legacy or stamp, stamp)
         if backend == 'standby':
             counts['standby'] += 1
-        if backend == 'none' and reason not in ('blocked', 'unknown'):
+        refused = backend == 'none' and reason not in ('blocked', 'unknown')
+        if refused:
             counts['blocked'] += 1
+        if backend == 'firecrawl' or refused or reason == 'unknown' or op == 'other':
+            last_conflict = max(last_conflict or stamp, stamp)
 
     blockers = []
     elapsed = last - first if first is not None else 0
@@ -129,7 +151,8 @@ def report(lines, checks=None, *, now=None, since=None):
     cycle = checks.get('longest_cycle_seconds')
     if type(cycle) is not int or not 0 < cycle <= elapsed:
         blockers.append('longest_cycle_seconds')
-    if not dates or len(dates) != max(dates) - min(dates) + 1:
+    contiguous = bool(dates) and len(dates) == max(dates) - min(dates) + 1
+    if not contiguous:
         blockers.append('missing_days')
     if counts['bad'] or counts['unknown_operation'] or counts['missing_reason']:
         blockers.append('unclassified')
@@ -140,7 +163,10 @@ def report(lines, checks=None, *, now=None, since=None):
     recovery = checks.get('rollback_seconds')
     if type(recovery) not in (float, int) or not 0 <= recovery <= 300:
         blockers.append('rollback_seconds')
-    return dict(eligible=not blockers, blockers=blockers, requests=counts['requests'],
+    progress = observation(first, last_legacy, last_conflict, cycle,
+                           reliable=contiguous and not counts['bad'])
+    return dict(eligible=not blockers, observation=progress,
+                blockers=blockers, requests=counts['requests'],
                 first_utc=utc(first) if first else None, last_utc=utc(last) if last else None,
                 elapsed_seconds=elapsed, unclassified=counts['bad'],
                 unknown_operation=counts['unknown_operation'], missing_reason=counts['missing_reason'],
