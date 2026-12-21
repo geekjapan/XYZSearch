@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from retirement import report, utc
+from retirement import dashboard, report, utc
 
 DAY = 86400
 T = 1700000000
@@ -34,7 +34,6 @@ def series(days=7):
 
 class RetirementTests(unittest.TestCase):
     def test_dashboard_retains_seven_utc_days_of_counts_only(self):
-        from retirement import dashboard
         rows = series() + [
             event('backend=firecrawl route=search status=503 ms=1', END),
             event('backend=standby route=search status=200 ms=2 reason=primary_unreachable', END),
@@ -129,6 +128,10 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(data['missing_reason'], 0)
         self.assertEqual(data['unclassified'], 1)
         self.assertFalse(data['eligible'])
+        export = dashboard([bad, '{}'], now=END)
+        self.assertEqual(export['unclassified'], 1)
+        self.assertEqual(export['days'], [dict(day=END // DAY * DAY, requests=1,
+                         firecrawl=1, standby=0, blocked=0, missing_reason=0)])
 
     def test_ambiguous_journal_records_cannot_hide_a_handoff(self):
         legacy = 'backend=firecrawl route=search status=200 ms=4 reason=legacy_only'

@@ -19,10 +19,16 @@ crawl crawl_status crawl_cancel batch batch_status batch_cancel
 browser browser_close browser_execute interact interact_close interact_execute
 extract agent
 """.split())
-REASONS = set("""
-blocked native primary_unreachable translated legacy_only noncanonical content unverified_identity
-rollout_stage unknown_field unsupported_value unsupported_locale source_combination not_ready cycle
+LEGACY_REASONS = set("""
+legacy_only noncanonical content unverified_identity rollout_stage unknown_field
+unsupported_value unsupported_locale source_combination not_ready
 """.split())
+REASONS = {
+    'xyzsearch': {'native', 'translated'},
+    'standby': {'primary_unreachable'},
+    'firecrawl': LEGACY_REASONS,
+    'none': LEGACY_REASONS | {'blocked', 'cycle'},
+}
 LINE = re.compile(
     r'(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d )?'
     r'backend=(firecrawl|xyzsearch|standby|none) route=([a-z0-9_]+) '
@@ -39,7 +45,7 @@ def utc(second):
 
 
 def cause(reason):
-    if reason == "unknown":
+    if reason in ('unknown', 'invalid'):
         return "unknown"
     if reason == 'not_ready':
         return 'outage'
@@ -48,10 +54,25 @@ def cause(reason):
     return 'unsupported'
 
 
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def reject_constant(_):
+    raise ValueError
+
+
+def load_json(text):
+    return json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
 def parse(line, now):
     if len(line) > 65536:
         raise ValueError
-    record = json.loads(line)
+    record = load_json(line)
     message = record['MESSAGE']
     if not isinstance(message, str):
         raise ValueError
@@ -62,8 +83,12 @@ def parse(line, now):
     if not match:
         raise ValueError
     backend, op, status, ms, reason = match.groups()
-    if op not in OPERATIONS or (reason is not None and reason not in REASONS):
+    if op not in OPERATIONS:
         raise ValueError
+    if reason is not None and reason not in REASONS[backend]:
+        if backend != 'firecrawl':
+            raise ValueError
+        reason = 'invalid'
     raw = record['__REALTIME_TIMESTAMP']
     if not isinstance(raw, str) or not re.fullmatch(r'[0-9]{15,17}', raw):
         raise ValueError
@@ -127,6 +152,8 @@ def report(lines, checks=None, *, now=None, since=None):
         counts['requests'] += 1
         if reason == 'unknown':
             counts['missing_reason'] += 1
+        if reason == 'invalid':
+            counts['bad'] += 1
         if op == 'other':
             counts['unknown_operation'] += 1
         if backend == 'firecrawl':
@@ -180,6 +207,7 @@ def dashboard(lines, *, now=None):
     now = int(time.time()) if now is None else now
     data = report(lines, now=now, since=(now // DAY - 6) * DAY)
     days = {}
+    excluded = data["unclassified"]
     for row in data["buckets"]:
         day = int(datetime.fromisoformat(row["day"]).replace(tzinfo=timezone.utc).timestamp())
         total = days.setdefault(day, dict(day=day, requests=0, firecrawl=0, standby=0,
@@ -191,12 +219,14 @@ def dashboard(lines, *, now=None):
             total[field] += n
         if row["reason"] == "unknown":
             total["missing_reason"] += n
+        if row["reason"] == "invalid":
+            excluded -= n
 
     def second(value):
         return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()) if value else None
 
     return dict(schema=1, first=second(data["first_utc"]), last=second(data["last_utc"]),
-                unclassified=data["unclassified"], days=list(days.values()))
+                unclassified=excluded, days=list(days.values()))
 
 
 def main():
@@ -212,7 +242,7 @@ def main():
         print(json.dumps(dashboard(sys.stdin), separators=(',', ':')))
         return 0
     try:
-        checks = json.loads(args.checks.read_text()) if args.checks else None
+        checks = load_json(args.checks.read_text()) if args.checks else None
     except (ValueError, RecursionError, OSError):
         parser.error('cannot read attestation')
     result = report(sys.stdin, checks)
