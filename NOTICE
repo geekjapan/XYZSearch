@@ -75,3 +75,16 @@ The initial import used https://github.com/geekjapan/RustXNG at 86d190c3d956c2b5
 Changes include local-first routing, Japanese indexing, web and MCP interfaces,
 resumable crawl jobs, Firecrawl compatibility, deployment configuration and tests.
 Corresponding source: https://github.com/geekjapan/XYZSearch
+
+Selected behavior references
+----------------------------
+  RustScrapling    https://github.com/iiinno/RustScrapling
+  Revision         e63d7706680e727c5e52bfca7bf58faa72a58518
+  Licence          BSD-3-Clause
+  Copyright        (c) 2026, RustScrapling contributors
+  Licence text     https://github.com/iiinno/RustScrapling/blob/e63d7706680e727c5e52bfca7bf58faa72a58518/LICENSE
+
+XYZSearch independently implements selected behaviors in its existing
+reader, crawler, extractor, evidence and browser components. The upstream
+crates, source files and test fixtures are not bundled. The file-level
+comparison and implementation notes are in docs/rustscrapling.md.

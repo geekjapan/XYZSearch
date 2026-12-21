@@ -55,6 +55,8 @@ rustxng-index search --index index-docs-v4 "Python tutorial"
 
 ## AIエージェントから利用できる機能
 
+[RustScrapling の採用範囲と経路別の検証](docs/rustscrapling.md)に、既存機能との対応と追加サービスが必要な処理をまとめています。
+
 同じツールを MCP と認証付き `POST /api/v1/tools/{name}` から呼び出せます。利用する機能に合わせて追加のワーカーを起動してください。
 
 |目的|入口|追加の設定|
