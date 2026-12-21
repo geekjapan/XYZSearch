@@ -1385,6 +1385,67 @@ mod discovery {
     }
 
     #[test]
+    fn topic_links_require_readable_anchors_and_only_count_visible_label_text() {
+        let html = r#"<a href="https://other.test/off-scope">Rust</a>
+          <main>
+            <a href="/ordinary">Overview</a>
+            <a hidden href="https://other.test/rust-hidden">Rust</a>
+            <a href="https://other.test/hidden-text">Guide<span hidden>Rust</span></a>
+            <a href="https://other.test/hidden-text">Unrelated</a>
+            <a href="https://other.test/styled-text"><span style="display:none">Rust</span></a>
+            <a href="https://other.test/visible"><b>Ru</b><em>st</em></a>
+            <a href="https://other.test/visible#again">Rust</a>
+            <a href="/local">Guide<span aria-hidden="true">Rust</span></a>
+            <a href="/priority">Ru&#x200b;st</a>
+            <section hidden><a href="/hidden">Rust</a></section>
+            <details><summary>Menu</summary><a href="https://other.test/rust-closed">Rust</a></details>
+            <a href="https://other.test/rust-path">Guide</a>
+            <a href="https://other.test/rust-nofollow" rel="nofollow">Rust</a>
+          </main>"#;
+        let base = Url::parse("https://docs.test/").unwrap();
+        let topic = JobScope {
+            keywords: vec!["rust".into()],
+            restrict_css: Some("main".into()),
+        };
+        let page = crate::content::Selection::html();
+        assert_eq!(
+            topic.links(&page.parse(html).unwrap().html, &base, &base),
+            [
+                "https://other.test/visible",
+                "https://docs.test/priority",
+                "https://other.test/rust-path",
+                "https://docs.test/ordinary",
+                "https://docs.test/local",
+            ]
+        );
+    }
+
+    #[test]
+    fn topic_links_follow_computed_visibility_of_anchors_and_labels() {
+        let layout =
+            serde_json::from_str(r#""+html:2,+body:1,+main:3,-a:0,+a:1,-span:0,+a:1,+span:0""#)
+                .unwrap();
+        let html = r#"<main><a href="https://other.test/rust-hidden">Rust</a>
+            <a href="https://other.test/guide"><span>Rust</span></a>
+            <a href="https://other.test/visible"><span style="display:none">Rust</span></a></main>"#;
+        let base = Url::parse("https://docs.test/").unwrap();
+        let topic = JobScope {
+            keywords: vec!["rust".into()],
+            ..Default::default()
+        };
+        let selection = crate::content::Selection::browser(Some(layout));
+        let page = selection.parse(html).unwrap();
+        assert!(matches!(
+            page.visibility,
+            Some(crate::content::Visibility::ComputedStyles)
+        ));
+        assert_eq!(
+            topic.links(&page.html, &base, &base),
+            ["https://other.test/visible"]
+        );
+    }
+
+    #[test]
     fn only_themed_walks_follow_relevant_external_anchors() {
         let html = r#"<a href="https://other.test/python">Python</a>
             <a href="https://other.test/guide">Rust入門</a>
