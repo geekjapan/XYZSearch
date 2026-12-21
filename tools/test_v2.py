@@ -85,6 +85,23 @@ def check():
     sdk = dict(onlyMainContent=True, removeBase64Images=True, fastMode=False,
                blockAds=True, storeInCache=True, maxAge=14400000,
                formats=["markdown"], mobile=False)
+    defaults = dict(query, ignoreInvalidURLs=False, asyncScraping=False, highlights=False)
+    options = dict(sdk, skipTlsVerification=False, waitFor=0, actions=[])
+    for search in (dict(query, scrapeOptions={}), dict(query, scrapeOptions={"formats": []}),
+                   defaults, dict(defaults, scrapeOptions=dict(options, formats=[]))):
+        plain = request("search", search, token="reader")
+        assert plain["data"]["web"] == result["data"]["web"] and not plain["fallbackUsed"], plain
+    request("search", dict(defaults, scrapeOptions=options), token="reader", status=400)
+    request("search", dict(defaults, sources=["web", "news"], scrapeOptions={}), status=422)
+    for key in ("ignoreInvalidURLs", "asyncScraping", "highlights"):
+        for value in (True, None, 0, "false"):
+            request("search", dict(query, **{key: value}), status=422)
+    for opts in (None, [], dict(onlyMainContent=None), dict(actions=[{"type": "click"}]),
+                 dict(actions=None), dict(waitFor=1), dict(unknown=False),
+                 dict(waitFor=None), dict(waitFor="0"), dict(waitFor=False),
+                 dict(formats=["markdown", "markdown"]), dict(skipTlsVerification=True),
+                 dict(skipTlsVerification=None), dict(formats=None), dict(onlyMainContent=False)):
+        request("search", dict(query, scrapeOptions=opts), token="reader", status=422)
     request("scrape", dict(sdk, url=public), token="reader", status=400)
     request("scrape", dict(sdk, url=public, storeInCache=False), token="reader", status=400)
     empty = dict(query, query="unindexedtestxyz", scrapeOptions=sdk)
@@ -109,6 +126,9 @@ def check():
     request("batch/scrape", dict(urls=[private]), status=422)
     request("crawl", dict(url=public, ignoreRobotsTxt=True), status=422)
     request("batch/scrape", dict(urls=[public], formats=["html"]), status=422)
+    request("scrape", dict(url=public, formats=[]), token="reader", status=422)
+    request("batch/scrape", dict(urls=[public], waitFor=0), token="reader", status=422)
+    request("crawl", dict(url=public, scrapeOptions={"skipTlsVerification": False}), token="reader", status=422)
 
     # A completed owner-bound checkpoint makes pagination deterministic offline.
     job = "1" * 32
