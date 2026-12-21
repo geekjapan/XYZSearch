@@ -429,10 +429,6 @@ async fn bounded_index_search(
     }
 }
 
-/// At most this many hits per host from a multi-host index. A single-host
-/// index (the encyclopedia) is exempt: every hit is the same host.
-const MAX_PER_HOST: usize = 3;
-
 /// Largest lift a local-index hit's semantic score may add to its merge
 /// weight. Kept below 1.0: the merge is a position fusion, and the semantic
 /// score refines it instead of replacing it.
@@ -473,35 +469,32 @@ fn semantic_weights(hits: &[Hit]) -> Vec<f64> {
 /// Each body is buffered in memory; the shipped default is 5.
 const MAX_RAW_CONTENT_LIMIT: usize = 10;
 
-/// Keep at most MAX hits per host, best first.
-fn cap_per_host(hits: Vec<Hit>, max: usize) -> Vec<Hit> {
-    let hosts: std::collections::HashSet<_> = hits
-        .iter()
-        .filter_map(|hit| {
-            url::Url::parse(&hit.url)
-                .ok()?
-                .host_str()
-                .map(str::to_owned)
-        })
-        .collect();
-    if hosts.len() <= 1 {
-        return hits;
+fn split_local_hosts(hits: Vec<Hit>, mode: SearchMode) -> (Vec<Hit>, Vec<Hit>) {
+    const PRIMARY_PER_HOST: usize = 3;
+    let host = |hit: &Hit| {
+        url::Url::parse(&hit.url)
+            .ok()?
+            .host_str()
+            .map(str::to_owned)
+    };
+    let mut hosts = hits.iter().filter_map(host);
+    if hosts
+        .next()
+        .is_none_or(|first| hosts.all(|other| first == other))
+    {
+        return (hits, Vec::new());
     }
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    hits.into_iter()
-        .filter(|hit| {
-            let host = url::Url::parse(&hit.url)
-                .ok()
-                .and_then(|parsed| parsed.host_str().map(str::to_string))
-                .unwrap_or_default();
-            let count = counts.entry(host).or_insert(0);
-            if *count >= max {
-                return false;
-            }
-            *count += 1;
-            true
-        })
-        .collect()
+    let mut counts = std::collections::HashMap::new();
+    hits.into_iter().partition(|hit| {
+        let language = if mode == SearchMode::LocalOnly {
+            crate::results::page_language(&hit.url)
+        } else {
+            None
+        };
+        let count = counts.entry((host(hit), language)).or_insert(0);
+        *count += 1;
+        *count <= PRIMARY_PER_HOST
+    })
 }
 
 /// What one local index returned, trimmed to the hits that get merged.
@@ -509,6 +502,7 @@ struct IndexAnswer {
     elapsed: Duration,
     more: bool,
     earlier_match: bool,
+    overflow: Vec<Hit>,
     hits: Result<Vec<Hit>, IndexFailure>,
 }
 
@@ -519,6 +513,7 @@ async fn collect_index_answers(
     mut tasks: IndexTasks,
     single_source: bool,
     page_size: usize,
+    mode: SearchMode,
 ) -> BTreeMap<&'static str, IndexAnswer> {
     let mut answers = BTreeMap::new();
     while let Some(joined) = tasks.join_next().await {
@@ -529,7 +524,7 @@ async fn collect_index_answers(
             answer.more = hits.len() > page_size;
             hits.truncate(page_size);
             if source == "local_index" && !single_source {
-                *hits = cap_per_host(std::mem::take(hits), MAX_PER_HOST);
+                (*hits, answer.overflow) = split_local_hosts(std::mem::take(hits), mode);
             }
         }
         answers.insert(source, answer);
@@ -1223,6 +1218,7 @@ impl Searcher {
                             elapsed: started.elapsed(),
                             more: false,
                             earlier_match,
+                            overflow: Vec::new(),
                             hits,
                         },
                     )
@@ -1279,6 +1275,7 @@ impl Searcher {
                 std::mem::take(&mut index_tasks),
                 single_source,
                 local_page_size,
+                mode,
             )
             .await;
             // XYZSearch auto falls back only on a real miss or index failure.
@@ -1443,7 +1440,7 @@ impl Searcher {
 
         let index_answers = match index_answers {
             Some(answers) => answers,
-            None => collect_index_answers(index_tasks, single_source, local_page_size).await,
+            None => collect_index_answers(index_tasks, single_source, local_page_size, mode).await,
         };
         if let Some(history) = &self.metrics.history {
             use crate::metrics::history::LocalOutcome;
@@ -1462,6 +1459,7 @@ impl Searcher {
             history.search(local, response.fallback_used.filter(|_| local_first));
         }
         let mut index_errors = Vec::new();
+        let mut deferred = HashSet::new();
         for (source, answer) in index_answers {
             if !(auto && response.fallback_used == Some(true)) {
                 response.engines.push(source.to_string());
@@ -1476,6 +1474,10 @@ impl Searcher {
                     continue;
                 }
             };
+            if mode == SearchMode::LocalOnly {
+                deferred.extend(answer.overflow.iter().map(|hit| hit.url.clone()));
+                hits.extend(answer.overflow);
+            }
             container.paging |= answer.more;
             // The merge keeps only the position of these hits, not their BM25
             // score, so this is the last point where a local-index hit can
@@ -1520,6 +1522,10 @@ impl Searcher {
         // over, not cloned, and the response metadata follows them.
         let parts = container.into_parts();
         let mut results = parts.results;
+        if !deferred.is_empty() {
+            results
+                .sort_by_key(|hit| hit.engines == ["local_index"] && deferred.contains(&hit.url));
+        }
         for result in &mut results {
             self.plugins.on_result(
                 result,
@@ -3880,10 +3886,11 @@ mod orchestration_tests {
             semantic: None,
         };
         let same = (0..5).map(|i| hit("docs.example", i)).collect();
-        assert_eq!(cap_per_host(same, 3).len(), 5);
+        assert_eq!(split_local_hosts(same, SearchMode::Hybrid).0.len(), 5);
         let mut mixed: Vec<_> = (0..5).map(|i| hit("docs.example", i)).collect();
         mixed.push(hit("reference.example", 0));
-        let kept = cap_per_host(mixed, 3);
+        let (kept, overflow) = split_local_hosts(mixed, SearchMode::Hybrid);
+        assert_eq!(overflow.len(), 2);
         assert_eq!(kept.len(), 4);
         assert_eq!(kept[0].url, "https://docs.example/0");
         assert_eq!(kept[2].url, "https://docs.example/2");
