@@ -67,6 +67,10 @@ struct Fixture {
 }
 
 async fn fixture(index: &Path, js: bool) -> Fixture {
+    fixture_with_agents(index, js, Vec::new()).await
+}
+
+async fn fixture_with_agents(index: &Path, js: bool, agents: Vec<AgentAccess>) -> Fixture {
     let hits = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&hits);
     let html = move |body: &'static str| {
@@ -172,13 +176,7 @@ async fn fixture(index: &Path, js: bool) -> Fixture {
     settings.search.embedding_url.clear();
     settings.server.secret_key = "test".into();
     settings.mcp.auth_token = "test".into();
-    settings.mcp.agents.push(AgentAccess {
-        name: "reader".into(),
-        token: "reader".into(),
-        tools: vec!["scrape_page".into()],
-        fetch: true,
-        ..Default::default()
-    });
+    settings.mcp.agents = agents;
     let mut searcher = Searcher::new(settings).unwrap();
     searcher.page_reader = PageReader::new(
         &searcher.settings.outgoing,
@@ -525,32 +523,6 @@ async fn access_worker() {
     }
 
     let reopened = fixture(&index, false).await;
-    let url = format!("{}/article", reopened.base);
-    for route in ["/v1/scrape", "/v2/scrape"] {
-        let args = json!({"url": url, "waitFor": 0});
-        let (status, page) = post_as(&reopened.app, "reader", route, args).await;
-        assert_eq!(status, StatusCode::OK, "{route}: {page}");
-        assert!(
-            page["data"]["markdown"]
-                .as_str()
-                .unwrap()
-                .contains("captchaexample")
-        );
-        let (status, error) = post(&reopened.app, route, json!({"url": url, "waitFor": 1})).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {error}");
-
-        let before = reopened.hits.load(Ordering::Relaxed);
-        let args = json!({"url": url, "formats": ["markdown", "screenshot"]});
-        let (status, error) = post_as(&reopened.app, "reader", route, args).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {error}");
-        assert_eq!(error["success"], false);
-        assert_eq!(
-            reopened.hits.load(Ordering::Relaxed) - before,
-            0,
-            "{route} fetched the article despite a denied screenshot"
-        );
-    }
-
     for (query, count) in [
         ("blockedexample", 0),
         ("captchaexample", 1),
@@ -595,6 +567,51 @@ async fn access_worker() {
             "{options}"
         );
         assert_eq!(hit["markdown"].is_string(), fetch);
+    }
+    check_single_scrape_permissions().await;
+}
+
+async fn check_single_scrape_permissions() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = AgentAccess {
+        name: "reader".into(),
+        token: "reader".into(),
+        tools: vec!["scrape_page".into()],
+        fetch: true,
+        ..Default::default()
+    };
+    let Fixture {
+        app, base, hits, ..
+    } = fixture_with_agents(root.path(), false, vec![reader]).await;
+    let url = format!("{base}/article");
+    for route in ["/v1/scrape", "/v2/scrape"] {
+        let args = json!({"url": url, "waitFor": 0});
+        let (status, page) = post_as(&app, "reader", route, args).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {page}");
+        assert!(
+            page["data"]["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("captchaexample")
+        );
+        let (status, error) = post(&app, route, json!({"url": url, "waitFor": 1})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {error}");
+
+        let before = hits.load(Ordering::Relaxed);
+        for args in [
+            json!({"url": url, "formats": ["markdown", "screenshot"]}),
+            json!({"url": url, "formats": ["screenshot", "links"], "waitFor": 0}),
+            json!({"url": "invalid", "formats": ["markdown", "screenshot"]}),
+        ] {
+            let (status, error) = post_as(&app, "reader", route, args).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {error}");
+            assert_eq!(error["success"], false);
+        }
+        assert_eq!(
+            hits.load(Ordering::Relaxed),
+            before,
+            "{route} fetched the article despite a denied screenshot"
+        );
     }
 }
 
