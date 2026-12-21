@@ -72,6 +72,7 @@ async fn fixture(root: &Path) -> Site {
         .route("/bounce", get(|| async { Redirect::temporary("/check") }))
         .route("/published", get(|| async { Redirect::temporary("/copy") }))
         .route("/sources", get(|| async { Html(SOURCES) }))
+        .route("/catalog", get(|| async { Html("<link rel=alternate type=text/markdown href=/copy>") }))
         .route("/feed", get(|| async { Redirect::temporary("/rss") }))
         .route("/rss", get(|| async { ([(header::CONTENT_TYPE, "application/rss+xml")], RSS) }))
         .route("/atom", get(|| async { ([(header::CONTENT_TYPE, "application/xml")], ATOM) }))
@@ -313,6 +314,7 @@ async fn resolution_worker() {
     );
     assert_eq!(hits, ["/published", "/copy"]);
     check_advertised_sources(&site).await;
+    check_reader_provenance(&site).await;
     check_retention(&site, &root.path().join("index")).await;
 }
 
@@ -489,4 +491,41 @@ async fn each_explicit_noindex_read_is_fresh() {
         assert_eq!(hits.iter().filter(|p| *p == path).count(), 2, "{hits:?}");
         assert!(site.reader.page_cache().is_empty());
     }
+}
+
+async fn check_reader_provenance(site: &Site) {
+    let base = &site.base;
+    for (path, final_path, scope, kind) in [
+        ("published", "copy", "body", "markdown"),
+        ("to-private", "noindex", "body", "page"),
+        ("feed", "rss", "metadata", "rss"),
+    ] {
+        let url = format!("{base}/{path}");
+        let doc = site.tool("direct", "read_page", json!({"url":url})).await;
+        assert_eq!(doc["url"], url);
+        assert_eq!(doc["source_url"], format!("{base}/{final_path}"), "{doc}");
+        assert_eq!(doc["scope"], scope);
+        assert_eq!(doc["source_kind"], kind);
+        assert!(doc["retrieved_at"].is_string());
+        if path == "to-private" {
+            assert_eq!(doc["restrictions"], "noindex");
+        }
+    }
+    let links = site
+        .tool(
+            "direct",
+            "resolve_source",
+            json!({"input":format!("{base}/catalog")}),
+        )
+        .await;
+    assert_eq!(links["scope"], "url_only", "{links}");
+    assert_eq!(links["alternatives"][0]["url"], format!("{base}/copy"));
+    let scoped = site
+        .tool(
+            "discovery",
+            "resolve_source",
+            json!({"input":"site:example.com sourcefixture"}),
+        )
+        .await;
+    assert_eq!(scoped["scope"], "url_only", "{scoped}");
 }
