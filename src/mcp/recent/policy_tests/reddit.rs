@@ -385,3 +385,42 @@ async fn excess_comments_are_never_requested_again() {
     assert_eq!(comments["has_more"], true);
     assert_eq!(comments["items"][0]["truncated"], true);
 }
+
+#[tokio::test]
+async fn accessible_replies_survive_deleted_parents_without_preserving_their_identifiers() {
+    let (server, requests) = fixture(|_, _| {
+        let reply = comment(
+            "c2",
+            "t1_removed123",
+            "Visible reply",
+            vec![comment("c3", "t1_c2", "Nested reply", vec![])],
+        );
+        let mut removed = comment("removed123", "t3_ab123", "Removed text", vec![reply]);
+        removed["data"]["removed_by_category"] = json!("moderator");
+        axum::Json(json!([
+            listing(vec![post("ab123")]),
+            listing(vec![removed])
+        ]))
+        .into_response()
+    })
+    .await;
+    let client = connect(server).await;
+    let out = call(
+        &client,
+        "research_sources",
+        json!({"mode":"external","sources":["reddit"],"lookup":["ab123"],"comments":true}),
+    )
+    .await;
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let sample = &out["timeline"][0]["details"]["comments"];
+    assert_eq!(sample["retrieved"], 2);
+    assert_eq!(sample["deleted"], 1);
+    assert_eq!(sample["has_more"], false);
+    assert_eq!(sample["items"][0]["depth"], 2);
+    assert_eq!(sample["items"][0]["body"], "Visible reply");
+    assert!(sample["items"][0]["parent_id"].is_null());
+    assert_eq!(sample["items"][1]["parent_id"], "t1_c2");
+    assert_eq!(sample["items"][1]["depth"], 3);
+    assert!(!out.to_string().contains("removed123"));
+    assert!(!out.to_string().contains("Removed text"));
+}

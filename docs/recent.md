@@ -79,7 +79,7 @@ For API posts, `timeline[].title` holds the supplied text without rewriting. `de
 }
 ```
 
-`comments: true` selects the [thread endpoint](https://www.reddit.com/dev/api/#GET_comments_{article}) in place of post lookup. The server reads up to 20 comments across three levels in one request. `details.comment_count` is Reddit's reported count. Read `details.comments.retrieved`, `items`, `deleted`, and `has_more` for the actual sample. Each item includes a parent fullname, a direct citation, and a bounded body. The server never follows a `more` link automatically.
+`comments: true` selects the [thread endpoint](https://www.reddit.com/dev/api/#GET_comments_{article}) in place of post lookup. The server reads up to 20 comments across three levels in one request. `details.comment_count` is Reddit's reported count. Read `details.comments.retrieved`, `items`, `deleted`, and `has_more` for the actual sample. Each item includes a direct citation and a bounded body. Replies to deleted comments retain their depth and have a null `parent_id`. Other replies include their parent fullname. The server never follows a `more` link automatically.
 
 Reddit data stays in this tool response. XYZSearch neither indexes the response nor forwards it to its configured research LLM. It skips material marked deleted or removed. Enable this provider only for clients and data uses covered by [Reddit's terms](https://redditinc.com/policies/data-api-terms). Clients are responsible for their own storage, deletion, display, and any further transfer to a model. [Remove deleted content and related identifiers](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
 

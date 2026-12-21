@@ -221,7 +221,7 @@ struct Comments {
 #[derive(Serialize, JsonSchema)]
 struct Comment {
     id: String,
-    parent_id: String,
+    parent_id: Option<String>,
     depth: usize,
     body: String,
     truncated: bool,
@@ -246,7 +246,7 @@ impl Comments {
     fn from_listing(root: &Value, post_id: &str) -> Result<Self, Reason> {
         let mut sample = Self::default();
         let name = format!("t3_{post_id}");
-        sample.collect(root, post_id, &name, 1)?;
+        sample.collect(root, post_id, &name, false, 1)?;
         sample.retrieved = sample.items.len();
         Ok(sample)
     }
@@ -256,6 +256,7 @@ impl Comments {
         listing: &Value,
         post_id: &str,
         parent: &str,
+        parent_deleted: bool,
         depth: usize,
     ) -> Result<(), Reason> {
         let rows = children(listing)?;
@@ -278,6 +279,19 @@ impl Comments {
             }
             if deleted(data) {
                 self.deleted += 1;
+                if data["replies"].is_object() {
+                    if let Some(id) = data["id"].as_str().and_then(reddit_id) {
+                        self.collect(
+                            &data["replies"],
+                            post_id,
+                            &format!("t1_{id}"),
+                            true,
+                            depth + 1,
+                        )?;
+                    } else {
+                        self.has_more = true;
+                    }
+                }
                 continue;
             }
             let id = data["id"]
@@ -299,7 +313,7 @@ impl Comments {
             let name = format!("t1_{id}");
             self.items.push(Comment {
                 id,
-                parent_id: parent.to_owned(),
+                parent_id: (!parent_deleted).then(|| parent.to_owned()),
                 depth,
                 body,
                 truncated,
@@ -307,7 +321,7 @@ impl Comments {
                 published_at: utc_date(data),
             });
             if data["replies"].is_object() {
-                self.collect(&data["replies"], post_id, &name, depth + 1)?;
+                self.collect(&data["replies"], post_id, &name, false, depth + 1)?;
             }
         }
         Ok(())
