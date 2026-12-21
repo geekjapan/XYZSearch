@@ -2808,6 +2808,76 @@ mod orchestration_tests {
         assert_eq!(response.results[0].url, "https://docs.example/needle");
     }
 
+    const JAPANESE_NEEDLE: &str = "https://docs.example/ja/needle";
+
+    fn bilingual_index(engines: Vec<EngineHandle>) -> (tempfile::TempDir, Searcher) {
+        let (directory, searcher) = with_local_index(engines);
+        let index = searcher.local_index.get().unwrap();
+        index
+            .add(&crate::localindex::Page {
+                url: JAPANESE_NEEDLE,
+                title: "Needle 日本語",
+                body: "Needle reference 入門",
+                lang: "ja",
+                snippet: "",
+            })
+            .unwrap();
+        index.commit().unwrap();
+        (directory, searcher)
+    }
+
+    #[tokio::test]
+    async fn local_identifiers_use_only_requested_language_preferences() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+
+        let (_directory, searcher) = bilingual_index(vec![]);
+        for (text, language, expected) in [
+            ("needle", "", Equal),
+            ("needle", "auto", Equal),
+            ("needle", "all", Equal),
+            ("needle", "ja", Greater),
+            ("needle", "ja-JP", Greater),
+            ("needle", "en", Less),
+            (":ja needle", "en", Greater),
+            ("needle reference", "", Less),
+            ("needle 入門", "auto", Greater),
+        ] {
+            let mut parsed = query(text, &searcher.registry);
+            parsed.apply_language_param(language).unwrap();
+            let mut request = SearchRequest::new(parsed);
+            request.mode = Some(SearchMode::LocalOnly);
+            request.explain = true;
+            let results = searcher.search(request).await.results;
+            let hit = results
+                .iter()
+                .find(|hit| hit.url == JAPANESE_NEEDLE)
+                .unwrap();
+            let adjustment = hit.score_breakdown.unwrap().language;
+            assert_eq!(
+                adjustment.partial_cmp(&0.0),
+                Some(expected),
+                "{text:?} {language:?} language adjustment {adjustment}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn local_identifier_preferences_leave_remote_and_merged_hits_alone() {
+        let mut remote = FakeEngine::build("remote", &["general"], 2, false);
+        let external = "https://remote.example/ja/needle";
+        Arc::get_mut(&mut remote).unwrap().result_urls = vec![JAPANESE_NEEDLE, external];
+        let (_directory, searcher) = bilingual_index(vec![remote]);
+        let mut request = SearchRequest::new(query(":ja needle", &searcher.registry));
+        request.mode = Some(SearchMode::Hybrid);
+        request.explain = true;
+        let results = searcher.search(request).await.results;
+        for (url, sources) in [(JAPANESE_NEEDLE, 2), (external, 1)] {
+            let hit = results.iter().find(|hit| hit.url == url).unwrap();
+            assert_eq!(hit.engines.len(), sources);
+            assert!(hit.score_breakdown.unwrap().language < 0.0);
+        }
+    }
+
     #[tokio::test]
     async fn local_search_waits_for_capacity_only_until_its_deadline() {
         let (_directory, searcher) = with_local_index(vec![]);
