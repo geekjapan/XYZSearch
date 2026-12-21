@@ -40,6 +40,7 @@ python3 tools/test_access.py "$binary"
 python3 tools/test_v2.py "$binary"
 python3 tools/test_compare_firecrawl.py
 python3 tools/test_evaluate_search.py
+python3 tools/test_quality_gate.py
 python3 tools/test_python_docs.py
 if command -v go >/dev/null; then
   (cd deploy/cutover && go test ./... && go vet ./...)

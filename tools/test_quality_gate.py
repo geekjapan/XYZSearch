@@ -77,6 +77,8 @@ class Gate(unittest.TestCase):
         answer = self.origin.answer
         self.origin.answer = lambda b: mock.legacy_results() if b['query'] == 'Python tutorial' else answer(b)
         self.assertEqual(self.check(False)['measured'], 89)
+        self.origin.answer = lambda b: mock.results('bad url') if b['query'] == 'Python tutorial' else answer(b)
+        self.assertEqual(self.check(False)['measured'], 89)
         with patch('evaluate_search.request', side_effect=TimeoutError):
             failed = self.check(False)
             self.assertIsNone(failed['p95_ms'])

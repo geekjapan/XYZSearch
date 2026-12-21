@@ -118,6 +118,14 @@ def matches(url, target):
     return (source + '/').startswith(target) if target.endswith('/') else source == target
 
 
+def valid_url(url):
+    if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False
+    parsed = urlsplit(url)
+    return (parsed.scheme in ('http', 'https') and parsed.hostname
+            and parsed.port != 0 and parsed.username is None)
+
+
 def probe(server, key, body, target):
     try:
         status, reply = request(server, key, '/v2/search', body, 45)
@@ -135,7 +143,7 @@ def probe(server, key, body, target):
         if not isinstance(web, list):
             return dict(error='invalid results')
         urls = [hit['url'] for hit in web[:body['limit']]]
-        if any(not isinstance(url, str) or not url.strip() for url in urls):
+        if not all(map(valid_url, urls)):
             return dict(error='invalid URL')
         if key and reply.get('fallbackUsed') is not False:
             return dict(success=True, error='local search unconfirmed')
