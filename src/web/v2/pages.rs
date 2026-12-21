@@ -259,3 +259,24 @@ pub(super) async fn close(session: Session, Path(id): Path<String>) -> Answer {
         .await?;
     Ok(Json(json!({"success":true,"id":id,"data":data})))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_document_preserves_requested_accessibility_alongside_controls() {
+        let delta = json!({"mode":"diff","added":[],"changed":[],"removed":["0123456789abcdef01234567"],"truncated":false});
+        let controls = json!([{"label":"Settings","selector":"button","kind":"button"}]);
+        let doc = document(
+            json!({"url":"https://example.org/","markdown":"Ready","accessibility":delta,"controls":controls}),
+        );
+        assert_eq!(doc["accessibility"], delta);
+        assert_eq!(doc["controls"], controls);
+        assert!(
+            document(json!({"url":"https://example.org/"}))
+                .get("accessibility")
+                .is_none()
+        );
+    }
+}

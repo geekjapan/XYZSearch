@@ -560,6 +560,26 @@ mod tests {
                 json!([{"allow":false, "pattern":"/blocked"}])
             );
         }
+        if let Some(options) = body.get("accessibility") {
+            assert_eq!(options["scope"], "#panel");
+            let tree = if op == "create" {
+                json!({"mode":"full", "items":[{"role":"button","name":"設定","state":{"expanded":false},"ref":"0123456789abcdef01234567"}],"truncated":false})
+            } else {
+                assert_eq!(options["diff"], true);
+                assert_eq!(
+                    body["actions"],
+                    json!([
+                        {"type":"click","target":{"role":"button","name":"設定"}},
+                        {"type":"press","target":{"ref":"0123456789abcdef01234567"},"key":"Enter"}
+                    ])
+                );
+                json!({"mode":"diff","added":[],"changed":[],"removed":["0123456789abcdef01234567"],"truncated":false})
+            };
+            return axum::Json(json!({
+                "id":ID, "url":url, "title":"Settings", "accessibility":tree,
+                "html":"<main id=panel><button>設定</button><input type=password aria-label='secret-field'><textarea>secret-entry</textarea></main>"
+            })).into_response();
+        }
         if body["actions"][0]["milliseconds"] == 75 {
             return axum::Json(json!({
                 "url":url, "title":"Waited", "html":"<main>人間であることを確認してください。</main>", "id":ID
@@ -756,6 +776,46 @@ mod tests {
         assert_eq!(created["session_id"], ID);
         assert!(created.get("facts").is_none());
         assert_eq!(created["controls"][0]["label"], "Save");
+        assert!(created.get("accessibility").is_none());
+        let scoped = call(
+            "browser_create",
+            json!({"url":url,"accessibility":{"scope":"#panel"}}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(scoped["accessibility"]["items"][0]["name"], "設定");
+        assert!(!scoped.to_string().contains("secret-"));
+        let diff = call(
+            "interact",
+            json!({
+                "session_id":ID, "accessibility":{"scope":"#panel","diff":true},
+                "actions":[{"type":"click","target":{"role":"button","name":"設定"}},
+                    {"type":"press","target":{"ref":"0123456789abcdef01234567"},"key":"Enter"}]
+            }),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(
+            diff["accessibility"]["removed"][0],
+            "0123456789abcdef01234567"
+        );
+        assert!(diff["accessibility"].get("items").is_none());
+        assert_eq!(diff["controls"][0]["label"], "設定");
+        for invalid in [
+            json!({"actions":[],"accessibility":{"max_items":81}}),
+            json!({"actions":[],"accessibility":{"scope":"x >> input"}}),
+            json!({"actions":[{"type":"click","selector":"button","target":{"ref":"0123456789abcdef01234567"}}]}),
+            json!({"actions":[{"type":"write","target":{"ref":"unknown"},"text":"secret-entry"}]}),
+            json!({"actions":[{"type":"press","key":"Enter","target":{"role":"button","name":""}}]}),
+        ] {
+            let mut args = invalid;
+            args["session_id"] = json!(ID);
+            let result = call("interact", args).await;
+            assert_eq!(result.is_error, Some(true));
+            assert!(!format!("{:?}", result.content).contains("secret-entry"));
+        }
         let css = created["controls"][0]["selector"].as_str().unwrap();
         let selector = scraper::Selector::parse(css).unwrap();
         let document = scraper::Html::parse_document("<main><button>Save</button></main>");
