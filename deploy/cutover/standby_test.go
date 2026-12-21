@@ -100,10 +100,12 @@ func TestOnlyVerifiedLocalSearchCanFailOver(t *testing.T) {
 	p.xyz = offline
 	check("/v2/search", local, reader, 200, "standby")
 	check("/v2/search", local, "", 200, "standby")
+	check("/v2/search", `{"mode":"local","query":"q","sources":[{"type":"web"}]}`, reader, 200, "standby")
 	check("/v2/search", local, "xyz_unknown", 502, "xyzsearch")
 	for _, body := range []string{
 		`{"mode":"auto","query":"term"}`, `{"mode":"external","query":"term"}`,
 		`{"mode":"local","query":"q","scrapeOptions":{}}`,
+		`{"mode":"local","query":"q","sources":[{"type":"news"}]}`,
 		`{"mode":"local","mode":"external","query":"term"}`,
 		`{"mode":"local","query":"term","unknown":true}`, `{"query":"term"}`,
 	} {
@@ -124,7 +126,7 @@ func TestOnlyVerifiedLocalSearchCanFailOver(t *testing.T) {
 	p.replica.origin = replica
 	p.xyz = main
 	check("/v2/search", local, reader, 200, "xyzsearch")
-	if primary.Load() != 3 || standby.Load() != 2 || probes.Load() != 1 || legacyCalls.Load() != 0 {
+	if primary.Load() != 3 || standby.Load() != 3 || probes.Load() != 1 || legacyCalls.Load() != 0 {
 		t.Fatalf("primary %d standby %d probes %d legacy %d", primary.Load(), standby.Load(), probes.Load(), legacyCalls.Load())
 	}
 }

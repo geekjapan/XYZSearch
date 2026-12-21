@@ -35,6 +35,9 @@ func TestCheckSearch(t *testing.T) {
 		name, body, result, reason, scope string
 	}{
 		{"plain", query, "compatible", "translated", "search"},
+		{"source objects", `{"query":"q","sources":[{"type":"web"}],"scrapeOptions":{}}`, "compatible", "translated", "search"},
+		{"rich source", `{"query":"q","sources":[{"type":"news","tbs":"qdr:d"}]}`, "legacy", "unsupported_value", "search"},
+		{"pinned mixed sources", `{"query":"q","mode":"local","sources":["web",{"type":"news"}]}`, "blocked", "unsupported_value", "search"},
 		{"missing query", `{}`, "legacy", "unsupported_value", "search"},
 		{"limit", full, "compatible", "translated", "search"},
 		{"pinned", `{"query":"q","mode":"local","scrapeOptions":{"skipTlsVerification":false,"blockAds":true}}`, "compatible", "translated", "search"},
@@ -74,6 +77,7 @@ func TestCheckSearch(t *testing.T) {
 		strings.NewReader(query + "{}"), strings.NewReader(query + "x"), strings.NewReader(full + " "),
 		strings.NewReader("{\"query\":\"\xff\"}"),
 		strings.NewReader(`{"query":"q","qu\u0065ry":"secret"}`),
+		strings.NewReader(`{"query":"q","sources":[{"type":"news","t\u0079pe":"web"}]}`),
 		strings.NewReader(`{"query":"q","scrapeOptions":{"mode":"a","m\u006fde":"b"}}`),
 	} {
 		got := run(t, input, 1, "-check-search")

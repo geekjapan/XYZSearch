@@ -313,8 +313,10 @@ func TestRestrictedServiceToken(t *testing.T) {
 		{"/v2/search", `{"query":"x","timeout":1.5}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":{"timeout":15000}}`},
 		{"/v2/search", `{"query":"x","limit":11}`},
-		{"/v2/search", `{"query":"x","sources":[{"type":"web"}]}`},
+		{"/v2/search", `{"query":"x","sources":[{"type":"web","tbs":"qdr:d"}]}`},
 		{"/v2/search", `{"query":"x","sources":["news"],"scrapeOptions":{}}`},
+		{"/v2/search", `{"query":"x","sources":[{"type":"news"}],"scrapeOptions":{}}`},
+		{"/v2/search", `{"query":"x","sources":[{"type":"web"},{"type":"web"}],"scrapeOptions":{}}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":{"formats":["html"]}}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":{"actions":[{"type":"click"}]}}`},
 		{"/v2/search", `{"query":"x","scrapeOptions":{"waitFor":1}}`},
@@ -337,6 +339,33 @@ func TestRestrictedServiceToken(t *testing.T) {
 	}
 	for _, opt := range []string{`"keepSession":true`, `"actions":[{"type":"click"}]`, `"formats":["pdf"]`, `"formats":[]`, `"formats":["markdown"],"onlyMainContent":false`, `"blockAds":false`, `"fastMode":true`, `"maxAge":-1`, `"timeout":0`, `"storeInCache":0`, `"headers":{}`, `"origin":{}`} {
 		f.send("POST", "/v2/scrape", `{"url":"https://example.org/",`+opt+`}`, source, "Bearer fc-key", "firecrawl", 200)
+	}
+}
+
+func TestSearchSourceObjects(t *testing.T) {
+	f := setup(t)
+	const ip = "100.64.2.9"
+	const web = `{"query":"q","sources":[{"type":"web"}]}`
+	f.setStage("canary")
+	f.send("POST", "/v2/search", web, ip, "", "xyzsearch", 200)
+	f.send("POST", "/v2/search", `{"query":"q","sources":[{"type":"news"}]}`, ip, "", "firecrawl", 200)
+	f.setStage("live")
+	for _, body := range []string{
+		`{"query":"q","sources":[{"type":"images"},{"type":"web"},{"type":"news"}]}`,
+		`{"query":"q","sources":[{"type":"web"},{"type":"web"}]}`,
+		`{"query":"q","sources":[{"t\u0079pe":"web"}],"scrapeOptions":{}}`,
+	} {
+		f.send("POST", "/v2/search", body, ip, "", "xyzsearch", 200)
+	}
+	for _, value := range []string{
+		`null`, `[]`, `[null]`, `[{}]`, `[["web"]]`, `{"type":"web"}`,
+		`[{"type":"web"},"images"]`, `["news",{"type":"web"}]`, `[{"type":null}]`,
+		`[{"Type":"web"}]`, `[{"type":"Web"}]`, `[{"type":"other"}]`,
+		`[{"type":"web","filters":[]}]`, `[{"type":"web","Type":"news"}]`,
+		`[{"type":"web"},{"type":"images"},{"type":"news"},{"type":"web"}]`,
+	} {
+		f.send("POST", "/v2/search", `{"query":"q","sources":`+value+`}`, ip, "", "firecrawl", 200)
+		f.send("POST", "/v2/search", `{"query":"q","mode":"local","sources":`+value+`}`, ip, "", "", 422)
 	}
 }
 
@@ -377,6 +406,10 @@ func TestNoPolicyDowngrade(t *testing.T) {
 	f.setStage("live")
 	for _, body := range []string{
 		`{"query":"q","mode":"local","mode":"auto"}`,
+		`{"query":"q","sources":[{"type":"images","type":"web"}]}`,
+		`{"query":"q","sources":{"type":"images","type":"web"}}`,
+		`{"query":"q","sources":[{"type":"web","filters":{"a":1,"a":2}}]}`,
+		`{"query":"q","sources":["news",{"type":"web","t\u0079pe":"web"}]}`,
 		`{"query":"q","skipTlsVerification":true,"skipTlsVerification":false}`,
 		`{"query":"q","scrapeOptions":{"skipTlsVerification":true,"skipTlsVerification":false}}`,
 		`{"query":"q"} {"mode":"local"}`, `{"query":`,

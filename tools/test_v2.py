@@ -15,7 +15,7 @@ from test_restore import fixture
 
 def request(path, data=None, *, token="admin", method=None, status=200, marked=False):
     url = path if path.startswith((base + "/v2/", base + "/v1/")) else base + "/v2/" + path
-    body = None if data is None else json.dumps(data).encode()
+    body = data if data is None or isinstance(data, bytes) else json.dumps(data).encode()
     req = Request(url, body, {"Content-Type": "application/json",
                               "Authorization": "Bearer " + token}, method=method)
     if marked:
@@ -90,7 +90,25 @@ def check():
         assert mixed["data"]["web"] == result["data"]["web"], mixed
         assert mixed["data"]["news"] == mixed["data"]["images"] == [], mixed
         assert mixed["fallbackUsed"] is False, mixed
+    typed = dict(query, sources=[{"type": "web"}], origin="python-sdk@4.63.0", integration="test")
+    assert request("search", dict(typed, scrapeOptions={}), token="reader")["data"] == result["data"]
+    assert request("search", dict(typed, sources=[{"type": "web"}] * 2))["data"] == result["data"]
+    objects = [{"type": name} for name in ("images", "news", "web")]
+    assert request("search", dict(typed, sources=objects))["data"] == mixed["data"]
     request("search", dict(query, sources=["news"]), token="reader", status=400)
+    request("search", dict(typed, sources=[{"type": "news"}]), token="reader", status=400)
+    for sources in (None, [], [None], {}, [{}], [["web"]], {"type": "web"}, [{"type": None}],
+                    [{"type": "Web"}], [{"Type": "web"}], [{"type": "web", "Type": "news"}],
+                    [{"type": "web", "tbs": "qdr:d"}], [{"type": "news", "filters": []}],
+                    [{"type": "web"}, "images"], ["news", {"type": "web"}], objects * 2,
+                    ["news", "other"], [{"type": "news"}, {"type": "other"}]):
+        request("search", dict(query, sources=sources), token="reader", status=422)
+    for sources in (objects, [{"type": "news"}], [{"type": "web"}] * 2):
+        request("search", dict(query, sources=sources, scrapeOptions={}), status=422)
+    for body in (br'{"query":"q","mode":"local","sources":[{"type":"news","type":"web"}]}',
+                 br'{"query":"q","mode":"local","sources":[{"type":"web","ty\u0070e":"web"}]}',
+                 br'{"query":"q","mode":"local","sources":null,"sourc\u0065s":["web"]}'):
+        assert request("search", body, status=422)["error"]
     request("search", dict(query, unsupported=True), status=422)
     request("search", dict(query, scrapeOptions={"formats":["unsupported"]}), status=422)
     request("extract", dict(urls=["https://example.org/"], prompt="title", schema={}), token="reader", status=400)
