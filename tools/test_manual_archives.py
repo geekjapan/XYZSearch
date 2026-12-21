@@ -1,5 +1,6 @@
 """Offline checks for the public manual snapshot builder."""
 from collections import Counter
+import gzip
 import hashlib
 import json
 from io import BytesIO
@@ -9,10 +10,38 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import manual_archives as manuals
+if __package__:
+    from . import manual_archives as manuals
+else:
+    import manual_archives as manuals
 
 
 class ManualArchives(unittest.TestCase):
+    def test_mdn_sitemap_requires_allowed_urls_and_verified_policy(self):
+        base = 'https://developer.mozilla.org/en-US/docs/Web/'
+        urls = [base + suffix for suffix in ('API/Private', 'API/Public', 'Guide')]
+        sitemap = '<urlset>' + ''.join(f'<url><loc>{url}</loc></url>' for url in urls) + '</urlset>'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'en-us.sitemap.xml.gz').write_bytes(gzip.compress(sitemap.encode()))
+            policy = root / 'developer.mozilla.org.robots'
+            policy.write_text('User-agent: *\nDisallow: /*/Web/API/*\nAllow: /*/Web/API/Public$')
+            self.assertEqual(manuals.published_mdn(root, 'en'), set(urls[1:]))
+            for body in ('', '<html>Verification</html>'):
+                policy.write_text(body)
+                self.assertEqual(manuals.published_mdn(root, 'en'), set())
+
+    def test_published_book_root_must_be_allowed_even_if_title_file_is_allowed(self):
+        files = [('LICENSE-MIT', 'License'), ('src/title-page.md', '# Book'),
+                 ('src/SUMMARY.md', '[Intro](intro.md)'), ('src/intro.md', '# Intro')]
+        pin = dict(repo='owner/book', sha='1', archive_sha256='checksum')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(manuals, 'members', return_value=files):
+            root = Path(tmp)
+            (root / 'toc-en.html').write_text('<a href="title-page.html"></a><a href="intro.html"></a>')
+            (root / 'doc.rust-lang.org.robots').write_text('User-agent: *\nDisallow: /book/$')
+            with self.assertRaises(ValueError):
+                list(manuals.pages(root, root, 'rust_en', pin, {}, Counter()))
+
     def test_only_public_mdn_prose_with_a_traceable_translation(self):
         slug = 'Web/API/Headers'
         url = 'https://developer.mozilla.org/ja/docs/' + slug
@@ -73,6 +102,9 @@ secret()
             self.assertNotIn('Hidden', rows[1]['body'])
             (root / 'rust-lang.org.robots').write_text('User-agent: *\nDisallow: /learn\n')
             self.assertEqual(len(list(manuals.website(files, 'en', root))), 1)
+            # docs/manuals.md records HTTP 404 as this single empty host file.
+            (root / 'rust-lang.org.robots').write_bytes(b'')
+            self.assertEqual(len(list(manuals.website(files, 'en', root))), 2)
 
     def test_alternate_paths_retain_translation_origin_and_license(self):
         with tempfile.TemporaryDirectory() as tmp:

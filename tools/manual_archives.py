@@ -12,8 +12,12 @@ import json
 from pathlib import Path
 import re
 import tarfile
-from urllib.robotparser import RobotFileParser
 import xml.etree.ElementTree as ET
+
+if __package__:
+    from .archive_policy import MAX_BYTES, Robots
+else:
+    from archive_policy import MAX_BYTES, Robots
 
 
 PINS = Path(__file__).resolve().parents[1] / 'docs/manual-sources.json'
@@ -122,10 +126,13 @@ def book_pages(files, lang, published, counts):
         yield row
 
 
-def allowed(path, url):
-    rules = RobotFileParser()
-    rules.parse(path.read_text().splitlines())
-    return rules.can_fetch('XYZSearch', url)
+def publication_rules(path):
+    with path.open('rb') as stream:
+        body = stream.read(MAX_BYTES + 1)
+    # docs/manuals.md records a verified HTTP 404 as an empty file for this host only.
+    if not body and path.name == 'rust-lang.org.robots':
+        return Robots('User-agent: *\nDisallow:')
+    return Robots(body.decode('utf-8'))
 
 
 def published_mdn(root, lang):
@@ -134,11 +141,10 @@ def published_mdn(root, lang):
         data = stream.read((8 << 20) + 1)
     if len(data) > 8 << 20 or b'<!DOCTYPE' in data.upper():
         raise ValueError('invalid sitemap')
-    rules = RobotFileParser()
-    rules.parse((root / 'developer.mozilla.org.robots').read_text().splitlines())
+    rules = publication_rules(root / 'developer.mozilla.org.robots')
     return {node.text for node in ET.fromstring(data).findall('./{*}url/{*}loc')
             if node.text and node.text.startswith(MDN[lang] + 'Web/')
-            and rules.can_fetch('XYZSearch', node.text)}
+            and rules.allowed(node.text)}
 
 
 def website(files, lang, root):
@@ -152,12 +158,13 @@ def website(files, lang, root):
     common = files[directory + 'common.ftl']
     start = re.search(r'(?m)^getting-started = (.+)$', common)[1]
     links = set(re.findall(r'href="(/[^"]*)"', source))
+    rules = publication_rules(root / 'rust-lang.org.robots')
     for suffix in ('', 'learn', 'learn/get-started', 'tools', 'tools/install',
                    'what/cli', 'what/embedded', 'what/wasm', 'what/networking'):
         url = 'https://rust-lang.org' + base + suffix
         if suffix and base + suffix not in links:
             continue
-        if not allowed(root / 'rust-lang.org.robots', url):
+        if not rules.allowed(url):
             continue
         section = suffix.split('/')[0]
         name = directory + (suffix.split('/')[-1] if section == 'what' else section or 'homepage') + '.ftl'
@@ -219,8 +226,11 @@ def pages(root, target, key, pin, published, counts):
     elif not mdn:
         toc = (root / f'toc-{lang}.html').read_text()
         host = BOOK[lang].split('/')[2]
+        rules = publication_rules(root / f'{host}.robots')
+        if not rules.allowed(BOOK[lang]):
+            raise ValueError('book root disallowed or robots.txt unverified')
         entries = {entry for entry in re.findall(r'href="([a-z0-9-]+\.html)"', toc)
-                   if allowed(root / f'{host}.robots', BOOK[lang] + entry)}
+                   if rules.allowed(BOOK[lang] + entry)}
         yield from book_pages(files, lang, entries, counts)
 
 
