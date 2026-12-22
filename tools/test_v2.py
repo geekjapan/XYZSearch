@@ -12,6 +12,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from test_restore import fixture
 
+EXCHANGE_REQUESTS = Path(__file__).resolve().parents[1] / "deploy/cutover/testdata/exchange-requests.jsonl"
+
 
 def request(path, data=None, *, token="admin", method=None, status=200, marked=False):
     url = path if path.startswith((base + "/v2/", base + "/v1/")) else base + "/v2/" + path
@@ -114,9 +116,32 @@ def check_exchange_refusal(query):
                     dict(scrapeOptions={"skipTlsVerification": True})):
         request("search", dict(sdk, **invalid), status=422)
     request("search", br'{"query":"q","sources":["web","alexandria"],"domainTools":true,"domainT\u006fols":false}', status=422)
-    error = request("search", dict(query, domainTools=True), status=422)["error"]
-    assert "domainTools: Unsupported non-default option" in error, error
+    failures = []
+    for case in map(json.loads, EXCHANGE_REQUESTS.read_text().splitlines()):
+        try:
+            result = request("search", case["body"].encode(), status=case["primary"])
+            assert (result == expected) == (case["primary"] == 403), result
+        except AssertionError as error:
+            failures.append((case["name"], str(error)))
+    assert not failures, failures
     assert reader_searches() == before
+
+
+def check_ordinary_domain_tools(query):
+    # Without Exchange, the option remains an ordinary deserialization error.
+    prefix = "Failed to deserialize the JSON body into the target type: "
+    for extra in ({}, {"sources": ["web"]}, {"origin": "cli"}):
+        error = request("search", dict(query, domainTools=True, **extra), status=422)["error"]
+        assert error.startswith(prefix + "domainTools: Unsupported non-default option at line 1 column "), error
+
+
+def check_ignored_tracking(query):
+    # Ordinary direct searches ignore tracking fields, whatever their value.
+    want = request("search", query, token="reader")["data"]
+    body = json.dumps(query)[:-1]
+    for value in ("null", "1e999", r'"\ud800"', '{"a":1,"a":2}', "[]"):
+        raw = f'{body},"origin":{value},"integration":{value}}}'
+        assert request("search", raw.encode(), token="reader")["data"] == want, value
 
 
 def check():
@@ -128,6 +153,8 @@ def check():
         check_sdk_search()
     check_search_permissions(query)
     check_exchange_refusal(query)
+    check_ordinary_domain_tools(query)
+    check_ignored_tracking(query)
     before = reader_searches()
     result = request("search", query, token="reader")
     assert reader_searches() == before + 1

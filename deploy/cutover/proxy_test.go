@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -421,6 +422,31 @@ func TestExchangeRefusalGoesOnlyToLivePrimary(t *testing.T) {
 	}
 	f.setStage("search")
 	f.send("POST", path, mixed, ip, "", "", 422)
+}
+
+// tools/test_v2.py sends the same bodies directly to the primary.
+func TestExchangeRequestsMatchPrimary(t *testing.T) {
+	data, err := os.ReadFile("testdata/exchange-requests.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(data)) {
+		var c struct {
+			Name, Body string
+			Gateway    int
+		}
+		if err := json.Unmarshal([]byte(line), &c); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(c.Name, func(t *testing.T) {
+			f := setupReply(t, true, 403, "refused")
+			backend := ""
+			if c.Gateway == 403 {
+				backend = "xyzsearch"
+			}
+			f.send("POST", "/v2/search", c.Body, "100.64.2.9", "", backend, c.Gateway)
+		})
+	}
 }
 
 func TestSearchSourceObjects(t *testing.T) {
