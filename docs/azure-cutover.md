@@ -16,9 +16,12 @@
 | 既存の Crawl、Batch、Browser、Interact、Extract、Agent、ジョブ照会・取消 | Firecrawl。移行中のジョブは発行元で回収する |
 | 既存の対応済み Search、Map、v1/v2 Scrape | 下表の段階に応じて Azure に移す。応答の `X-XYZSearch-Backend` は `xyzsearch` または `firecrawl` |
 | 未対応オプションや 64 KiB を超える通常の JSON | Firecrawl。旧系用でも 10 MiB を上限とする |
+| 旧系を遮断した `live` 段階で、対応済みの検索元に `alexandria` を加えた正しい Search | Azure。検索を始めずに403を返す |
 | 振り分け不能な明示的な `mode`、TLS 検証無効化 | 422。不正な JSON と下記の重複キーは400、圧縮された振り分け対象の要求は415 |
 
 既存の Search、Map、v1/v2 Scrape を振り分ける際、入口は本体直下と `scrapeOptions` 直下の重複キーを拒否する。Search では `sources` の配下全体と、`scrapeOptions.formats` 配列の各オブジェクト直下も対象になる。未対応の入れ子全体を検査する機能はない。`origin` と `integration` は省略するか文字列で送る。`null` は旧系を必要とする指定に含まれる。専用認証で直送した Search と Map は、項目名が重複した本体を XYZSearch が422で拒否する。
+
+公式 CLI と MCP が自動で加える `alexandria` は、`live` 段階で `-disable-legacy` を付けた場合だけ Azure へ送る。入口は検索元を取り除かず、元の本体をそのまま渡す。[403の条件](v2.md)は Azure が判定し、対応するクライアントが元の条件で再送する。旧系を併用している間は従来どおり旧系へ送り、`mode` を明示した要求は422で拒否する。予備系には送らない。オフラインの `-check-search` は併用時の判定なので、`legacy` または `blocked` を返す。
 
 [公式クライアントの Search と Map](retirement.md#公式クライアントの検索と-map)に対応する版へは、検索サーバー、入口の順に更新する。入口だけ先に更新すると、従来は旧系に送った要求を古い検索サーバーが422で拒否する。
 

@@ -48,7 +48,7 @@ printf '%s\n' '{"query":"example","mode":"local","sources":[{"type":"web"}],"dom
 
 [入口の記録処理](../deploy/cutover/retirement.go) は HTTP メソッドとパス全体を照合する。操作名は固定し、呼び出し元や ID を含むパスを記録しない。例えば専用認証で `POST /v2/agent` は `agent`、新系が対応していない `GET /v2/agent/{id}` は `other` になる。未対応の照会を新規作成として数えない。
 
-旧系へ転送した場合と、転送を遮断して409を返した場合の `legacy_only` に、[旧系専用の21操作](../deploy/cutover/testdata/legacy-operations.tsv) を追加した。照合元は Firecrawl v2.11.162 の [基本ルート](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/index.ts#L112-L126)、[動作環境](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/index.ts#L189-L191)、[稼働確認](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v0.ts#L38-L40)、[v1 の検索と Map](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v1.ts#L75-L88)、[v2 のジョブ](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L224-L379)、[ブラウザーと Interact](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L554-L589)。
+旧系へ転送した場合と、転送を遮断して409を返した場合の `legacy_only` に、[旧系専用の21操作](../deploy/cutover/testdata/legacy-operations.tsv) を追加した。照合元は Firecrawl v2.11.162 の [基本ルート](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/index.ts#L119-L133)、[動作環境](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/index.ts#L200-L202)、[稼働確認](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v0.ts#L42-L43)、[v1 の検索と Map](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v1.ts#L79-L93)、[v2 のジョブ](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L234-L397)、[ブラウザーと Interact](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L589-L611)。
 
 | 旧系での用途 | ログに出る操作名 |
 | --- | --- |
@@ -343,7 +343,31 @@ cargo test --locked --offline --lib auto_falls_back_on_timeout_and_unavailable_i
 
 検索は標準設定、追加情報の無効化、Markdown 取得を各クライアントで試し、CLI ではさらに `--sources web --no-domain-tools --no-enrichment` を試した。Map は標準設定に加えて MCP と SDK で `ignoreQueryParameters: false` を明示した。v4 の試験文書1件と固定 HTML を使い、検索ヒット、Markdown、クエリが異なるリンク2件を照合した。54件のクライアント呼び出しに対し入口の POST は54件。旧系への接続試行とホスト外への接続試行は0件。
 
-**残る14件の検索は未対応。** キーを設定した CLI と MCP は検索元に `alexandria` を加え、CLI では上記の3オプションを付けても残った。XYZSearch はその検索元を無視して成功扱いにしない。通常の互換経路は旧系への転送対象となり、旧系の遮断中や専用認証では422になる。Web 検索だけが必要なら、専用認証で XYZSearch の MCP `search` または [v2 の検索](v2.md)を使う。検索語を自前索引に限定する場合は `mode: "local"` を明示する。[CLI の `--keyless`](https://github.com/firecrawl/cli/blob/v1.32.0/src/utils/client.ts#L35-L48) はクラウド向けで、専用の接続先には使わない。
+**この時点で残った14件の検索は未対応だった。** その後の対応は[次の節](#自動追加された検索元の拒否と再送)に記す。 キーを設定した CLI と MCP は検索元に `alexandria` を加え、CLI では上記の3オプションを付けても残った。XYZSearch はその検索元を無視して成功扱いにしない。通常の互換経路は旧系への転送対象となり、旧系の遮断中や専用認証では422になる。Web 検索だけが必要なら、専用認証で XYZSearch の MCP `search` または [v2 の検索](v2.md)を使う。検索語を自前索引に限定する場合は `mode: "local"` を明示する。[CLI の `--keyless`](https://github.com/firecrawl/cli/blob/v1.32.0/src/utils/client.ts#L35-L48) はクラウド向けで、専用の接続先には使わない。
+
+#### 自動追加された検索元の拒否と再送
+
+12月22日、上記の14件に対応した。公式 CLI と MCP は、403と `Exchange is not enabled for this team.` を受けると、自動で加えた `alexandria` を外して1回だけ再送する。XYZSearch はこの検索元を提供しないので、正しい混合検索に限り、検索を始める前にこの応答を返す。[応答の条件](v2.md)と[入口の転送条件](azure-cutover.md#何がどこへ届くか)に仕様を記載した。
+
+`5e77786` と修正版 `9969b76` を、同じ54件の公式クライアント呼び出しで比較した。旧系を遮断し、ループバックだけを使った。
+
+| 主系 | 入口 | 成功した呼び出し | 成功した Search | 403の後の再送 |
+| --- | --- | ---: | ---: | ---: |
+| 更新前 | 更新前 | 40/54 | 16/30 | 0 |
+| 更新後 | 更新前 | 47/54 | 23/30 | 7 |
+| 更新前 | 更新後 | 40/54 | 16/30 | 0 |
+| 更新後 | 更新後 | 54/54 | 30/30 | 14 |
+
+**主系を先に、入口を後に更新する。** 戻すときは入口を先に戻す。主系だけの更新では専用認証の7件が成功し、互換経路の7件は422のまま残る。入口だけを更新しても成功は増えない。どの組合せでも旧系への接続試行、認証漏れ、ホスト外への接続は0件だった。
+
+- 利用者が `alexandria` や `domainTools: true` を明示した場合、認証の誤り、権限不足、未対応の指定を含む16件は、再送も検索もせずエラーになった。
+- 検索元、権限、モードの216組で、最初の応答は403が144件、権限不足の400が72件。403の後に再送した144件はすべて成功した。形式の誤り132件と個別条件78件も期待どおりで、最初の拒否までに検索やページ取得は始まらなかった。
+- 切替段階、利用者の識別、認証などの1,024件で応答と転送先が期待と一致した。旧系を併用する512件では128件が従来どおり旧系の代役に届き、遮断した512件では0件だった。
+- 入口と専用認証に同じ[55種類の本体](../deploy/cutover/testdata/exchange-requests.jsonl)を送り、403になる条件が一致することを回帰試験に加えた。修正前の候補では、`origin` や `integration` に `null` を明示した場合に専用認証だけが403を返していた。
+
+この段階別の試験の初回は、入口の記録を数える検査で1回失敗した。入口は応答の後に記録を書く。再試験では512件中3件が最大3.47ミリ秒遅れ、欠落は0件だった。
+
+これは隔離環境の結果で、稼働中の環境には配備していない。実機で観測した旧系への転送が、この検索元によるものかどうかは確認できていない。
 
 #### 入力と権限の確認
 
@@ -354,7 +378,7 @@ cargo test --locked --offline --lib auto_falls_back_on_timeout_and_unavailable_i
 リポジトリの回帰テストは次のコマンドで実行できる。公式クライアント、複数世代の組合せ、負荷と予備系の計測は別の隔離試験で行った。
 
 ```sh
-(cd deploy/cutover && go test -count=1 -run 'Test(ClientDefaultsWithoutLegacy|NoPolicyDowngrade|RestrictedServiceToken)$' .)
+(cd deploy/cutover && go test -count=1 -run 'Test(ClientDefaultsWithoutLegacy|ExchangeRefusalGoesOnlyToLivePrimary|ExchangeRequestsMatchPrimary|NoPolicyDowngrade|RestrictedServiceToken)$' .)
 cargo test --locked --test access_pages scrape_and_crawl_only_accept_the_article -- --exact
 cargo build --locked --bin xyzsearch
 python3 tools/test_v2.py "${CARGO_TARGET_DIR:-target}/debug/xyzsearch"
