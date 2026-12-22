@@ -106,6 +106,7 @@ func TestOnlyVerifiedLocalSearchCanFailOver(t *testing.T) {
 		`{"mode":"auto","query":"term"}`, `{"mode":"external","query":"term"}`,
 		`{"mode":"local","query":"q","scrapeOptions":{}}`,
 		`{"mode":"local","query":"q","sources":[{"type":"news"}]}`,
+		`{"mode":"local","query":"q","sources":["web","alexandria"]}`,
 		`{"mode":"local","mode":"external","query":"term"}`,
 		`{"mode":"local","query":"term","unknown":true}`, `{"query":"term"}`,
 	} {

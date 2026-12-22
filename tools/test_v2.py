@@ -85,6 +85,40 @@ def check_search_permissions(query):
             assert reader_searches() == before, "partial search before Markdown denial"
 
 
+def check_exchange_refusal(query):
+    before = reader_searches()
+    expected = {"success": False, "error": "Exchange is not enabled for this team."}
+    mixed = dict(query, sources=["web", "alexandria"])
+    sdk = dict(query, sources=[{"type": "web"}, {"type": "alexandria"}], domainTools=True,
+               toolDetail="compact", ignoreInvalidURLs=False, enrichment=False)
+    for body in (sdk, mixed, dict(mixed, domainTools=False)):
+        assert request("search", body, token="reader", status=403) == expected
+        assert reader_searches() == before, "search ran before the Exchange refusal"
+    markdown = dict(sdk, scrapeOptions={"formats": [{"type": "markdown"}]})
+    assert request("search", markdown, status=403) == expected
+    request("search", sdk, token="invalid", status=401)
+    request("search", markdown, token="reader", status=400)
+    news = dict(mixed, sources=["web", "news", "alexandria"])
+    request("search", news, token="reader", status=400)
+    assert request("search", news, status=403) == expected
+    all_sources = ["web", "images", "news", "alexandria"]
+    assert request("search", dict(sdk, sources=all_sources), status=403) == expected
+    for invalid in (dict(query=" "), dict(limit=11), dict(mode="bad"), dict(lang="bogus"),
+                    dict(domainTools=None), dict(highlights=True), dict(sources=["alexandria"]),
+                    dict(origin={}), dict(integration=[]),
+                    dict(sources=["web", "alexandria", "alexandria"]),
+                    dict(sources=["web", "web", "alexandria"]),
+                    dict(sources=["web", "alexandria", "other"]),
+                    dict(sources=["web", {"type": "alexandria"}]),
+                    dict(sources=[{"type": "web"}, {"type": "alexandria", "extra": 1}]),
+                    dict(scrapeOptions={"skipTlsVerification": True})):
+        request("search", dict(sdk, **invalid), status=422)
+    request("search", br'{"query":"q","sources":["web","alexandria"],"domainTools":true,"domainT\u006fols":false}', status=422)
+    error = request("search", dict(query, domainTools=True), status=422)["error"]
+    assert "domainTools: Unsupported non-default option" in error, error
+    assert reader_searches() == before
+
+
 def check():
     request("search", {"query": "fixture"}, marked=True, status=508)
     request("scrape", {"url": "https://example.org/"}, marked=True, status=508)
@@ -93,6 +127,7 @@ def check():
     if "--firecrawl-sdk" in sys.argv[2:]:
         check_sdk_search()
     check_search_permissions(query)
+    check_exchange_refusal(query)
     before = reader_searches()
     result = request("search", query, token="reader")
     assert reader_searches() == before + 1
@@ -113,6 +148,8 @@ def check():
     cli = dict(query, sources=[{"type": "web"}], ignoreInvalidURLs=False,
                toolDetail="compact", domainTools=False, enrichment=False)
     assert request("search", cli, token="reader")["data"] == result["data"]
+    tracked = dict(cli, origin={"ignored": True}, integration=[])
+    assert request("search", tracked, token="reader")["data"] == result["data"]
     assert request("search", dict(typed, scrapeOptions={}), token="reader")["data"] == result["data"]
     assert request("search", dict(typed, sources=[{"type": "web"}] * 2))["data"] == result["data"]
     objects = [{"type": name} for name in ("images", "news", "web")]

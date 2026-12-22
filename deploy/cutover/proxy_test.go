@@ -28,6 +28,7 @@ type received struct {
 type fixture struct {
 	*testing.T
 	entry, stage string
+	reply        string
 	requests     chan received
 	untagged     bool
 	unhealthy    atomic.Bool
@@ -37,7 +38,11 @@ type fixture struct {
 func setup(t *testing.T) *fixture { return setupMode(t, false) }
 
 func setupMode(t *testing.T, disableLegacy bool) *fixture {
-	f := &fixture{T: t, untagged: true, stage: t.TempDir() + "/stage", requests: make(chan received, 10)}
+	return setupReply(t, disableLegacy, 200, "ok")
+}
+
+func setupReply(t *testing.T, disableLegacy bool, status int, reply string) *fixture {
+	f := &fixture{T: t, reply: reply, untagged: true, stage: t.TempDir() + "/stage", requests: make(chan received, 10)}
 	upstream := func(backend string) *url.URL {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/readyz" && backend == "xyzsearch" {
@@ -57,8 +62,8 @@ func setupMode(t *testing.T, disableLegacy bool) *fixture {
 			body, _ := io.ReadAll(r.Body)
 			f.requests <- received{backend, r.Host, r.RequestURI, r.Method, string(body), r.Header.Clone()}
 			w.Header().Set("X-XYZSearch-Backend", "bogus")
-			w.WriteHeader(200)
-			io.WriteString(w, "ok")
+			w.WriteHeader(status)
+			io.WriteString(w, reply)
 		}))
 		t.Cleanup(s.Close)
 		u, _ := url.Parse(s.URL)
@@ -123,7 +128,7 @@ func (f *fixture) send(method, path, body, xff, auth, backend string, status int
 	if r.backend != backend || resp.Header.Get("X-XYZSearch-Backend") != backend {
 		f.Fatalf("backend %s, label %s, want %s", r.backend, resp.Header.Get("X-XYZSearch-Backend"), backend)
 	}
-	if r.uri != path || r.body != body || r.method != method || string(data) != "ok" {
+	if r.uri != path || r.body != body || r.method != method || string(data) != f.reply {
 		f.Fatal("proxy changed request or response")
 	}
 	if backend == "firecrawl" && (r.host != req.Host || r.header.Get("Authorization") != auth) {
@@ -374,6 +379,48 @@ func TestClientDefaultsWithoutLegacy(t *testing.T) {
 			f.send("POST", tc.path, tc.body, "100.64.2.9", "", "xyzsearch", 200)
 		})
 	}
+}
+
+func TestExchangeRefusalGoesOnlyToLivePrimary(t *testing.T) {
+	const path, ip = "/v2/search", "100.64.2.9"
+	const mixed = `{"query":"q","sources":["web","alexandria"],"domainTools":true}`
+	old := setup(t)
+	old.send("POST", path, mixed, ip, "Bearer fc-key", "firecrawl", 200)
+	f := setupReply(t, true, 403, `{"success":false,"error":"Exchange is not enabled for this team."}`)
+	for _, body := range []string{
+		mixed,
+		`{"query":"q","sources":[{"type":"web"},{"type":"alexandria"}],"toolDetail":"compact","domainTools":true,"scrapeOptions":{"formats":[{"type":"markdown"}]}}`,
+		`{"query":"q","sources":["web","images","news","alexandria"],"domainTools":false}`,
+	} {
+		r := f.send("POST", path, body, ip, "Bearer fc-key", "xyzsearch", 403)
+		if r.header.Get("Authorization") != "Bearer service" || r.header.Get("Cookie") != "" || r.header.Get("X-Api-Key") != "" {
+			t.Fatal("incorrect identity for Exchange preflight")
+		}
+	}
+	for _, body := range []string{
+		`{"query":"q","sources":["alexandria"]}`,
+		`{"query":"q","sources":["web",{"type":"alexandria"}]}`,
+		`{"query":"q","sources":["web","alexandria","alexandria"]}`,
+		`{"query":"q","sources":["web","web","alexandria"]}`,
+		`{"query":"q","sources":["web","alexandria"],"domainTools":null}`,
+		`{"query":"q","sources":["web","alexandria"],"enrichment":true}`,
+		`{"query":"q","sources":["news","alexandria"],"scrapeOptions":{}}`,
+		`{"query":"q","sources":["web","alexandria"],"scrapeOptions":{"skipTlsVerification":true}}`,
+		strings.Repeat(" ", 65536) + mixed,
+	} {
+		f.send("POST", path, body, ip, "", "", 422)
+	}
+	f.send("POST", path, `{"query":"q","sources":["web","alexandria"],"domainTools":true,"domainT\u006fols":false}`, ip, "", "", 400)
+	f.send("POST", path, mixed, "203.0.113.1", "", "", 403)
+	f.unhealthy.Store(true)
+	f.send("POST", path, mixed, ip, "", "", 503)
+	f.unhealthy.Store(false)
+	for _, stage := range []string{"legacy", "canary"} {
+		f.setStage(stage)
+		f.send("POST", path, mixed, ip, "", "", 503)
+	}
+	f.setStage("search")
+	f.send("POST", path, mixed, ip, "", "", 422)
 }
 
 func TestSearchSourceObjects(t *testing.T) {

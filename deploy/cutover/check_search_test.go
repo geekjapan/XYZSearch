@@ -36,6 +36,7 @@ func TestCheckSearch(t *testing.T) {
 	}{
 		{"plain", query, "compatible", "translated", "search"},
 		{"source objects", `{"query":"q","sources":[{"type":"web"}],"scrapeOptions":{}}`, "compatible", "translated", "search"},
+		{"disabled exchange", `{"query":"q","sources":["web","alexandria"],"domainTools":true}`, "legacy", "unsupported_value", "search"},
 		{"rich source", `{"query":"q","sources":[{"type":"news","tbs":"qdr:d"}]}`, "legacy", "unsupported_value", "search"},
 		{"pinned mixed sources", `{"query":"q","mode":"local","sources":["web",{"type":"news"}]}`, "blocked", "unsupported_value", "search"},
 		{"missing query", `{}`, "legacy", "unsupported_value", "search"},
