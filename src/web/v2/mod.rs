@@ -252,8 +252,50 @@ struct Search {
     exclude_domains: Option<Vec<String>>,
     #[serde(default, deserialize_with = "search_names")]
     sources: Option<Vec<String>>,
-    origin: Option<Value>,
-    integration: Option<Value>,
+    #[serde(default)]
+    origin: Tracking,
+    #[serde(default)]
+    integration: Tracking,
+}
+
+impl Search {
+    fn wants_exchange(&self) -> bool {
+        self.sources
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|name| name == "alexandria"))
+    }
+}
+
+// Ordinary searches ignore tracking values, even those Value cannot hold.
+// Only the Exchange refusal needs to know if a supplied value is a string.
+#[derive(Default)]
+struct Tracking {
+    malformed: bool,
+}
+
+impl<'de> Deserialize<'de> for Tracking {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let raw = Box::<serde_json::value::RawValue>::deserialize(input)?;
+        Ok(Self {
+            malformed: !raw.get().starts_with('"'),
+        })
+    }
+}
+
+// domainTools depends on sources, which may follow it in the body. Check it
+// here so that a refusal is still reported as a deserialization error.
+struct SearchBody(Search);
+
+impl<'de> Deserialize<'de> for SearchBody {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let search = Search::deserialize(input)?;
+        if search.domain_tools && !search.wants_exchange() {
+            return Err(serde::de::Error::custom(
+                "domainTools: Unsupported non-default option",
+            ));
+        }
+        Ok(Self(search))
+    }
 }
 
 fn compact_detail<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
@@ -364,8 +406,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-async fn search(session: Session, body: Result<Json<Object<Search>>, JsonRejection>) -> Answer {
-    let Json(Object(input)) = body?;
+async fn search(session: Session, body: Result<Json<Object<SearchBody>>, JsonRejection>) -> Answer {
+    let Json(Object(SearchBody(input))) = body?;
     with_timeout(
         session.started,
         input.timeout,
@@ -376,6 +418,7 @@ async fn search(session: Session, body: Result<Json<Object<Search>>, JsonRejecti
 }
 
 async fn search_results(session: Session, input: Search) -> Answer {
+    let exchange = input.wants_exchange();
     let language = match input.country {
         None => input.lang.unwrap_or_default(),
         Some(country) => {
@@ -394,10 +437,6 @@ async fn search_results(session: Session, input: Search) -> Answer {
         "exclude_domains":input.exclude_domains.unwrap_or_default(),
     });
     let sources = input.sources.unwrap_or_else(|| vec!["web".into()]);
-    let exchange = sources.iter().any(|name| name == "alexandria");
-    if input.domain_tools && !exchange {
-        return Err(invalid("domainTools: Unsupported non-default option"));
-    }
     let count = if exchange { 2..=4 } else { 1..=3 };
     if !count.contains(&sources.len()) {
         return Err(invalid("Expected one to three sources"));
@@ -431,12 +470,7 @@ async fn search_results(session: Session, input: Search) -> Answer {
     }
     // Only the client knows whether it added Alexandria implicitly.
     if exchange {
-        if input
-            .origin
-            .iter()
-            .chain(&input.integration)
-            .any(|value| !value.is_string())
-        {
+        if input.origin.malformed || input.integration.malformed {
             return Err(invalid("Expected string origin and integration"));
         }
         session.client.validate_search(args).map_err(invalid)?;
