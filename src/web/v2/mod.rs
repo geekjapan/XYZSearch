@@ -240,8 +240,8 @@ struct Search {
     _async_scraping: pages::SdkDefault<false>,
     #[serde(default, rename = "highlights")]
     _highlights: pages::SdkDefault<false>,
-    #[serde(default, rename = "domainTools")]
-    _domain_tools: pages::SdkDefault<false>,
+    #[serde(default)]
+    domain_tools: bool,
     #[serde(default, rename = "enrichment")]
     _enrichment: pages::SdkDefault<false>,
     #[serde(default, rename = "toolDetail", deserialize_with = "compact_detail")]
@@ -252,10 +252,8 @@ struct Search {
     exclude_domains: Option<Vec<String>>,
     #[serde(default, deserialize_with = "search_names")]
     sources: Option<Vec<String>>,
-    #[serde(rename = "origin")]
-    _origin: Option<serde::de::IgnoredAny>,
-    #[serde(rename = "integration")]
-    _integration: Option<serde::de::IgnoredAny>,
+    origin: Option<Value>,
+    integration: Option<Value>,
 }
 
 fn compact_detail<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
@@ -395,24 +393,33 @@ async fn search_results(session: Session, input: Search) -> Answer {
         "include_domains":input.include_domains.unwrap_or_default(),
         "exclude_domains":input.exclude_domains.unwrap_or_default(),
     });
-    let mut data = json!({});
-    let mut fallback = false;
     let sources = input.sources.unwrap_or_else(|| vec!["web".into()]);
-    if sources.is_empty() || sources.len() > 3 {
+    let exchange = sources.iter().any(|name| name == "alexandria");
+    if input.domain_tools && !exchange {
+        return Err(invalid("domainTools: Unsupported non-default option"));
+    }
+    let count = if exchange { 2..=4 } else { 1..=3 };
+    if !count.contains(&sources.len()) {
         return Err(invalid("Expected one to three sources"));
     }
-    if input.scrape_options != SearchScrape::Omitted && sources != ["web"] {
-        return Err(invalid("scrapeOptions requires web as the sole source"));
-    }
     let mut searches = Vec::with_capacity(sources.len());
-    for source in sources {
+    for (i, source) in sources.iter().enumerate() {
+        if exchange && sources[..i].contains(source) {
+            return Err(invalid("Duplicate search source"));
+        }
         let tool = match source.as_str() {
             "web" => "search",
             "news" => "search_news",
             "images" => "search_images",
+            "alexandria" => continue,
             _ => return Err(invalid("Supported sources are web, images and news")),
         };
         searches.push((source, tool));
+    }
+    if input.scrape_options != SearchScrape::Omitted
+        && !matches!(searches.as_slice(), [(_, "search")])
+    {
+        return Err(invalid("scrapeOptions requires web as the sole source"));
     }
     // A denied later tool must not send the query to an earlier engine.
     for (_, tool) in &searches {
@@ -422,6 +429,24 @@ async fn search_results(session: Session, input: Search) -> Answer {
     if let Some(tool) = scrape_tool {
         session.client.require_tool(tool)?;
     }
+    // Only the client knows whether it added Alexandria implicitly.
+    if exchange {
+        if input
+            .origin
+            .iter()
+            .chain(&input.integration)
+            .any(|value| !value.is_string())
+        {
+            return Err(invalid("Expected string origin and integration"));
+        }
+        session.client.validate_search(args).map_err(invalid)?;
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "Exchange is not enabled for this team.".into(),
+        ));
+    }
+    let mut data = json!({});
+    let mut fallback = false;
     for (source, tool) in searches {
         let result = session.call(tool, args.clone()).await?;
         fallback |= result["fallback_used"] == true;

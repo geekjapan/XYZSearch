@@ -92,7 +92,7 @@ func tailnet(ip netip.Addr) bool {
 	return tailscale4.Contains(ip) || tailscale6.Contains(ip)
 }
 
-func (p *proxy) rolloutRestriction(r *http.Request, route string, f fields) routeReason {
+func (p *proxy) translationRestriction(r *http.Request, route string, f fields) routeReason {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	xff := r.Header.Values("X-Forwarded-For")
 	if err != nil || !peer.Addr().IsLoopback() || len(xff) == 0 {
@@ -110,17 +110,21 @@ func (p *proxy) rolloutRestriction(r *http.Request, route string, f fields) rout
 	plain := route == "search" && f["scrapeOptions"] == nil
 	switch strings.TrimSpace(string(stage)) {
 	case "canary":
-		if ip == p.canary && plain && f.webOnly() {
-			return ""
+		if ip != p.canary || !plain || !f.webOnly() {
+			return reasonRolloutStage
 		}
 	case "search":
-		if plain || route == "map" {
-			return ""
+		if !plain && route != "map" {
+			return reasonRolloutStage
 		}
 	case "live":
-		return ""
+		if p.disableLegacy && route == "search" && f.exchangePreflight() {
+			return ""
+		}
+	default:
+		return reasonRolloutStage
 	}
-	return reasonRolloutStage
+	return f.unsupported(route)
 }
 
 // Only a fresh, anonymous GET may influence dispatch. Never try another

@@ -43,6 +43,11 @@ fn rejected_tool() -> Error {
 }
 
 impl Client {
+    pub(super) fn validate_search(&self, args: Value) -> Result<(), String> {
+        let args = serde_json::from_value(args).map_err(|err| err.to_string())?;
+        self.server.build_request(args).map(|_| ())
+    }
+
     // Check the same filtered router that will serve the call.
     pub(super) fn require_tool(&self, name: &str) -> Result<(), Error> {
         if self.server.has_tool(name) {

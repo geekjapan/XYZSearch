@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"math"
 	"mime"
 	"net/http"
@@ -86,6 +87,38 @@ func nameList(min, max int, name check) check {
 		return len(object) == 1 && name(object["type"])
 	})
 	return func(v any) bool { return names(v) || objects(v) }
+}
+
+func (f fields) exchangePreflight() bool {
+	sources, _ := f["sources"].([]any)
+	if !nameList(2, 4, text)(sources) {
+		return false
+	}
+	ordinary := make([]any, 0, len(sources))
+	for _, source := range sources {
+		if object, ok := source.(fields); ok {
+			source = object["type"]
+		}
+		if source == "alexandria" {
+			continue
+		}
+		if slices.Contains(ordinary, source) {
+			return false
+		}
+		ordinary = append(ordinary, source)
+	}
+	if len(ordinary) != len(sources)-1 {
+		return false
+	}
+	if tools, present := f["domainTools"]; present && !boolean(tools) {
+		return false
+	}
+	// CLI and MCP can retry without implicit discovery. Check that shape
+	// against the ordinary policy, but send the primary the original body.
+	retry := maps.Clone(f)
+	retry["sources"] = ordinary
+	retry["domainTools"] = false
+	return retry.unsupported("search") == ""
 }
 
 func (f fields) webOnly() bool {
@@ -331,10 +364,7 @@ func (p *proxy) fallbackReason(r *http.Request, route string, f fields, size int
 	if size > maxTranslated || len(r.Header.Values("Content-Type")) != 1 || err != nil || media != "application/json" {
 		return reasonUnsupportedContent
 	}
-	if reason := p.rolloutRestriction(r, route, f); reason != "" {
-		return reason
-	}
-	return f.unsupported(route)
+	return p.translationRestriction(r, route, f)
 }
 
 func (p *proxy) stateless(r *http.Request, route string) decision {

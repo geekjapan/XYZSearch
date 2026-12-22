@@ -767,7 +767,7 @@ impl McpServer {
     /// Build the search request the way the web form does for a visitor
     /// without cookies: the settings' defaults for locale, safe search,
     /// strategy and plugins, then the tool arguments.
-    fn build_request(&self, args: SearchArgs) -> Result<(SearchRequest, usize), String> {
+    pub(crate) fn build_request(&self, args: SearchArgs) -> Result<(SearchRequest, usize), String> {
         check_query_length(&args.query)?;
         if args.query.trim().is_empty() {
             return Err("query must not be empty".into());
