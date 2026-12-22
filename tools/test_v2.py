@@ -134,6 +134,10 @@ def check_ordinary_domain_tools(query):
         error = request("search", dict(query, domainTools=True, **extra), status=422)["error"]
         assert error.startswith(prefix + "domainTools: Unsupported non-default option at line 1 column "), error
 
+    # Page options are still checked before unknown source names.
+    unknown = dict(query, sources=["web", "unsupported"], scrapeOptions={})
+    assert request("search", unknown, status=422)["error"] == "scrapeOptions requires web as the sole source"
+
 
 def check_ignored_tracking(query):
     # Ordinary direct searches ignore tracking fields, whatever their value.

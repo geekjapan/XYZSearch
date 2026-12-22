@@ -441,6 +441,10 @@ async fn search_results(session: Session, input: Search) -> Answer {
     if !count.contains(&sources.len()) {
         return Err(invalid("Expected one to three sources"));
     }
+    let offered = sources.iter().filter(|name| *name != "alexandria");
+    if input.scrape_options != SearchScrape::Omitted && !offered.eq(["web"]) {
+        return Err(invalid("scrapeOptions requires web as the sole source"));
+    }
     let mut searches = Vec::with_capacity(sources.len());
     for (i, source) in sources.iter().enumerate() {
         if exchange && sources[..i].contains(source) {
@@ -454,11 +458,6 @@ async fn search_results(session: Session, input: Search) -> Answer {
             _ => return Err(invalid("Supported sources are web, images and news")),
         };
         searches.push((source, tool));
-    }
-    if input.scrape_options != SearchScrape::Omitted
-        && !matches!(searches.as_slice(), [(_, "search")])
-    {
-        return Err(invalid("scrapeOptions requires web as the sole source"));
     }
     // A denied later tool must not send the query to an earlier engine.
     for (_, tool) in &searches {
