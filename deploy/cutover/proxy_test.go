@@ -430,7 +430,7 @@ func TestExchangeRequestsMatchPrimary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for line := range strings.Lines(string(data)) {
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		var c struct {
 			Name, Body string
 			Gateway    int
