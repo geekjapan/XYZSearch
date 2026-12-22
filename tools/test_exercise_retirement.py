@@ -117,8 +117,10 @@ class RehearsalTests(unittest.TestCase):
     def test_public_rehearsal_only_allows_extra_successful_job_polls(self):
         direct = Counter({
             ('firecrawl', 'search', 200, 'rollout_stage'): 2,
-            ('xyzsearch', 'search', 200, 'translated'): 4,
-            ('xyzsearch', 'search', 200, 'native'): 1,
+            ('xyzsearch', 'search', 200, 'translated'): 5,
+            ('xyzsearch', 'search', 200, 'native'): 2,
+            ('xyzsearch', 'search', 403, 'translated'): 1,
+            ('xyzsearch', 'search', 403, 'native'): 1,
             ('none', 'search', 422, 'unknown_field'): 1,
             ('none', 'crawl', 409, 'legacy_only'): 1,
             ('none', 'search', 508, 'cycle'): 1,
@@ -146,7 +148,7 @@ class RehearsalTests(unittest.TestCase):
                   native('interact_execute'), native('interact_execute'), native('interact_close'),
                   native('interact_execute', 422), native('interact'), native('browser_execute', 422),
                   native('agent'), native('mcp'), native('mcp', 202)] + [native('mcp')] * 6
-        successes = dict(search=5, scrape=2, scrape_v1=1, map=1, extract=1, crawl=2, batch=2,
+        successes = dict(search=7, scrape=2, scrape_v1=1, map=1, extract=1, crawl=2, batch=2,
                          crawl_status=3, batch_status=3, browser=1, interact_execute=2,
                          interact_close=1, interact=1, agent=1, mcp=8)
         self.assertEqual(replay(events), successes)

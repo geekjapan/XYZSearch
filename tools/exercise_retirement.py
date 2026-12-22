@@ -184,9 +184,15 @@ tools=["search","read_page","browser_create","interact","browser_close"]
                 raise RuntimeError((path, r.status, status, backend))
             action = 'scrape_v1' if path == '/v1/scrape' else path.rsplit('/', 1)[1]
             expected[backend or 'none', action, status, reason] += 1
-            return json.loads(data) if status == 200 else None
+            if status == 403:
+                assert r.headers.get_content_type() == 'application/json'
+            return json.loads(data) if status in (200, 403) else None
         finally:
             conn.close()
+
+    def local_urls(reply):
+        assert reply['success'] is True and reply['fallbackUsed'] is False
+        return [hit['url'] for hit in reply['data']['web']]
 
     query = dict(query='Python tutorial', limit=2)
     assert post('/v2/search', query, backend='firecrawl', reason='rollout_stage')['success']
@@ -204,8 +210,17 @@ tools=["search","read_page","browser_create","interact","browser_close"]
     # Force the same address to fail closed and retain a socket that detects
     # even a connect() without a request body.
     gateway = launch([*gateway_args, '-disable-legacy'], entry, {}, out)
-    assert len(post('/v2/search', query)['data']['web']) == 2
-    assert len(post('/v2/search', dict(query, mode='local'), token=operator, reason='native')['data']['web']) == 2
+    urls = local_urls(post('/v2/search', query))
+    assert len(urls) == 2
+    assert local_urls(post('/v2/search', dict(query, mode='local'), token=operator, reason='native')) == urls
+    for sources, auth in [
+        ([{'type': 'web'}, {'type': 'alexandria'}], {}),
+        (['web', 'alexandria'], dict(token=operator, reason='native')),
+    ]:
+        denied = post('/v2/search', dict(query, sources=sources, domainTools=True), 403, **auth)
+        assert denied['success'] is False and denied['error'] == 'Exchange is not enabled for this team.'
+        retry = post('/v2/search', dict(query, sources=sources[:1], domainTools=False), **auth)
+        assert local_urls(retry) == urls
     post('/v2/search', dict(query, unsupported=True), 422, None, reason='unknown_field')
     post('/v2/crawl', {'url': EXAMPLE}, 409, None, reason='legacy_only')
     post('/v2/search', query, 508, None, reason='cycle', extra={'X-XYZSearch-Firecrawl':'1'})
@@ -245,7 +260,7 @@ tools=["search","read_page","browser_create","interact","browser_close"]
     stop(gateway)
     assert restore_ms <= 300000 and Legacy.attempts == 2 and Legacy.submissions == 2 and not Legacy.leaks
     seen = verify_operations((root/'operations').read_text().splitlines(), expected, public=args.public)
-    assert seen['search'] == 5
+    assert seen['search'] == 7
     if args.public:
         assert seen['crawl'] == seen['batch'] == 2
         assert seen['agent'] == seen['extract'] == 1 and seen['mcp'] >= 5
