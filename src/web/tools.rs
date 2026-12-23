@@ -2,6 +2,8 @@
 //! A fresh session per request prevents reuse of URLs from a different caller.
 use super::AppState;
 use crate::mcp::McpServer;
+use crate::metrics::Metrics;
+use crate::settings::SearchMode;
 use axum::{
     Json,
     extract::{Path, State},
@@ -43,9 +45,18 @@ fn rejected_tool() -> Error {
 }
 
 impl Client {
-    pub(super) fn validate_search(&self, args: Value) -> Result<(), String> {
+    /// Check the arguments and return the mode the search would run in.
+    pub(super) fn validate_search(&self, args: Value) -> Result<SearchMode, String> {
         let args = serde_json::from_value(args).map_err(|err| err.to_string())?;
-        self.server.build_request(args).map(|_| ())
+        let (request, _) = self.server.build_request(args)?;
+        Ok(self.server.searcher.resolved_mode(&request))
+    }
+
+    /// Count a search that does not run through the aggregator.
+    pub(super) fn record_search(&self, elapsed: std::time::Duration) {
+        let metrics = &self.server.searcher.metrics;
+        Metrics::incr(&metrics.searches, 1);
+        metrics.record_search_duration(elapsed);
     }
 
     // Check the same filtered router that will serve the call.

@@ -1,5 +1,7 @@
 """Exercise the XYZSearch v2 compatibility layer on a disposable HTTP server."""
+from contextlib import contextmanager
 from http.client import HTTPConnection, parse_headers
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -7,8 +9,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from test_restore import fixture
 
@@ -146,6 +150,89 @@ def check_ignored_tracking(query):
     for value in ("null", "1e999", r'"\ud800"', '{"a":1,"a":2}', "[]"):
         raw = f'{body},"origin":{value},"integration":{value}}}'
         assert request("search", raw.encode(), token="reader")["data"] == want, value
+
+
+class SearxngStub(BaseHTTPRequestHandler):
+    """Record each query and return the reply set by the test."""
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        self.server.queries.append((url.path, parse_qs(url.query), dict(self.headers)))
+        status, reply = self.server.reply
+        self.send_response(status)
+        if status == 302:
+            self.send_header("Location", "/elsewhere")
+        self.end_headers()
+        self.wfile.write(reply if isinstance(reply, bytes) else json.dumps(reply).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+def check_recent_search(searxng):
+    # No publication date is stored locally. A term found in the local index
+    # must still come from SearXNG when tbs is set.
+    query = dict(query="checkpoint", limit=2, tbs="qdr:w")
+    hits = [dict(url=f"https://example.org/{i}", title=f"T{i}", content=f"C{i}", engine="x") for i in range(3)]
+    hits.insert(1, dict(url="javascript:alert(1)", title="bad", content=None))
+    searxng.reply = 200, dict(results=hits, unresponsive_engines=[])
+    result = request("search", query, token="reader")
+    assert result["data"] == {"web": [
+        dict(url="https://example.org/0", title="T0", description="C0", position=1),
+        dict(url="https://example.org/1", title="T1", description="C1", position=2)]}, result
+    assert result["fallbackUsed"] is True and result["creditsUsed"] == 0
+    (path, sent, headers), = searxng.queries
+    assert path == "/search"
+    assert sent == dict(q=["checkpoint"], format=["json"], time_range=["week"]), sent
+    assert "Authorization" not in headers, headers
+    searxng.queries.clear()
+    assert reader_searches() == 1, "the search was not counted"
+    request("search", dict(query, lang="ja_JP"), token="reader")
+    assert searxng.queries.pop()[1]["language"] == ["ja-JP"]
+
+    for tbs, period in (("qdr:d", "day"), ("qdr:m", "month"), ("qdr:y", "year")):
+        body = dict(query, tbs=tbs, mode="external", lang="JA", country="JP", sources=[{"type": "web"}],
+                    includeDomains=[], excludeDomains=[])
+        assert request("search", body, token="reader")["fallbackUsed"] is False
+        sent = searxng.queries.pop()[1]
+        assert sent["time_range"] == [period] and sent["language"] == ["ja-JP"], sent
+
+    for bad in (dict(tbs="qdr:h"), dict(tbs="qdr:w2"), dict(tbs="week"), dict(tbs=""), dict(tbs=None),
+                dict(mode="local"), dict(mode="local_only"), dict(mode="hybrid"), dict(mode="local_first"),
+                dict(sources=["news"]), dict(sources=["web", "news"]), dict(scrapeOptions={}),
+                dict(includeDomains=["example.org"]), dict(excludeDomains=["example.org"]),
+                dict(query="!local_index checkpoint"), dict(query="!wikipedia_index checkpoint"),
+                dict(limit=11), dict(query=" "), dict(lang="bogus")):
+        request("search", dict(query, **bad), status=422)
+    request("search", query, token="invalid", status=401)
+    request("search", dict(query, sources=["web", "alexandria"]), token="reader", status=403)
+    assert not searxng.queries, searxng.queries
+
+    # Losing the upstream must not look like a search without matches.
+    blocked = [["google cse", "CAPTCHA"]]
+    for reply in ((500, {}), (302, b""), (200, b"not json"), (200, {}), (200, b" " * (3 << 20)),
+                  (200, dict(results=[], unresponsive_engines=blocked))):
+        searxng.reply = reply
+        error = request("search", query, token="reader", status=502)["error"]
+        assert error == "Date-limited search is unavailable", error
+        assert len(searxng.queries) == 1, "the request was repeated"
+        searxng.queries.clear()
+    searxng.reply = 200, dict(results=[], unresponsive_engines=[])
+    assert request("search", query, token="reader")["data"] == {"web": []}
+    searxng.reply = 200, dict(results=hits, unresponsive_engines=blocked)
+    assert len(request("search", query, token="reader")["data"]["web"]) == 2
+    searxng.queries.clear()
+    searxng.server_close()
+    searxng.shutdown()
+    request("search", query, token="reader", status=502)
+
+
+def check_recent_stays_local(searxng):
+    # A server pinned to local data must refuse even an explicit external mode.
+    searxng.queries.clear()
+    for extra in ({}, {"mode": "auto"}, {"mode": "external"}):
+        request("search", dict(query="checkpoint", tbs="qdr:w", **extra), token="reader", status=422)
+    assert not searxng.queries, searxng.queries
 
 
 def check():
@@ -349,13 +436,7 @@ def check():
             request(path, dict(actions=[]),status=422)
 
 
-
-with tempfile.TemporaryDirectory() as root, socket.socket() as sock:
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    base = f"http://127.0.0.1:{port}"
-    Path(root, "settings.toml").write_text(f"""
+SETTINGS = """
 [server]
 base_url="{base}"
 [mcp]
@@ -364,12 +445,29 @@ auth_token="admin"
 name="reader"
 token="reader"
 tools=["search","get_job_status","get_job_results"]
-""")
-    fixture(Path(root), Path(sys.argv[1]).resolve())
+"""
+# An unused external engine, so that the server is not local-only.
+ENGINE = """
+[[engines]]
+name="unused"
+engine="json_engine"
+shortcut="unused"
+categories=["general"]
+search_url="http://127.0.0.1:1/?q={query}"
+results_query="results"
+url_query="url"
+title_query="title"
+"""
+
+
+@contextmanager
+def server(root, searxng, extra=""):
+    Path(root, "settings.toml").write_text(SETTINGS.format(base=base) + extra)
     proc = subprocess.Popen([Path(sys.argv[1]).resolve(), "serve", "--profile", "clean",
                              "--config", "settings.toml", "--port", str(port)],
                             cwd=root, env=dict(os.environ, XYZ_TOOLS="full", XYZ_ALLOW_FETCH="1",
-                                               XYZ_JOB_DIR=root, XYZ_MCP_TOKEN="admin"))
+                                               XYZ_JOB_DIR=root, XYZ_MCP_TOKEN="admin",
+                                               XYZ_SEARXNG_URL=f"http://127.0.0.1:{searxng.server_port}/"))
     try:
         for _ in range(100):
             try:
@@ -377,8 +475,27 @@ tools=["search","get_job_status","get_job_results"]
                 break
             except OSError:
                 time.sleep(.05)
-        check()
-        print("v2 compatibility OK")
+        yield
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+with tempfile.TemporaryDirectory() as root, socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    base = f"http://127.0.0.1:{port}"
+    Path(root, "settings.toml").write_text(SETTINGS.format(base=base))
+    fixture(Path(root), Path(sys.argv[1]).resolve())
+    searxng = ThreadingHTTPServer(("127.0.0.1", 0), SearxngStub)
+    searxng.queries, searxng.reply = [], (500, {})
+    threading.Thread(target=searxng.serve_forever, args=(.02,), daemon=True).start()
+    with server(root, searxng):
+        check()
+        check_recent_stays_local(searxng)
+    with server(root, searxng, '[search]\nmode="local_only"\n' + ENGINE):
+        check_recent_stays_local(searxng)
+    with server(root, searxng, ENGINE):
+        check_recent_search(searxng)
+    print("v2 compatibility OK")

@@ -669,6 +669,16 @@ impl Searcher {
         }
     }
 
+    /// The mode a search runs in. Naming only local sources keeps it local.
+    pub(crate) fn resolved_mode(&self, request: &SearchRequest) -> SearchMode {
+        let explicit = request.explicit_engines();
+        if !explicit.is_empty() && explicit.iter().all(|name| is_local_source(name)) {
+            SearchMode::LocalOnly
+        } else {
+            self.effective_mode(request)
+        }
+    }
+
     fn result_container(&self, request: &SearchRequest) -> ResultContainer {
         let mut container = ResultContainer::new();
         container.set_dedup(DedupPolicy {
@@ -1064,11 +1074,7 @@ impl Searcher {
         response.pageno = request.pageno;
 
         let explicit = request.explicit_engines();
-        let mode = if !explicit.is_empty() && explicit.iter().all(|name| is_local_source(name)) {
-            SearchMode::LocalOnly
-        } else {
-            self.effective_mode(&request)
-        };
+        let mode = self.resolved_mode(&request);
         if mode != SearchMode::LocalOnly
             && let Some(bang) = &request.query.external_bang
             && let Some(definition) = crate::external_bangs::lookup(bang)

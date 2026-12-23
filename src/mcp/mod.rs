@@ -402,7 +402,7 @@ fn optional_token_limit_schema(_: &mut schemars::SchemaGenerator) -> schemars::S
 /// The MCP server: one per connection.
 #[derive(Clone)]
 pub struct McpServer {
-    searcher: Arc<Searcher>,
+    pub(crate) searcher: Arc<Searcher>,
     firecrawl: Option<firecrawl::Endpoint>,
     providers: recent::Providers,
     browser_url: Option<String>,

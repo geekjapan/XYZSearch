@@ -37,7 +37,7 @@
 
 互換転送は [request.go](../deploy/cutover/request.go) の許可リストで判断する。検索は最大10件、検索の `timeout` は1〜300,000ミリ秒、地域は省略または検証した日英の組み合わせ、Map は最大200件、取得の待機は最大5秒。ブラウザー操作、セッション維持などは旧系に残す。専用 Bearer では [XYZSearch の v2 仕様](v2.md) を使う。
 
-検索元の文字列配列と、Python SDK が送る `[{"type":"web"}]` などの配列は同じ基準で転送する。予備系の対象も従来どおり Web 単独の自前限定検索に限る。検索元に `tbs` などの追加条件を指定すると、互換転送ではモード未指定なら旧系に残り、モードを指定すると拒否される。重複した検索元のキーは入口で拒否する。更新は [主系を先にして入口を後にする](retirement.md#検索サーバーと入口の更新順)。
+検索元の文字列配列と、Python SDK が送る `[{"type":"web"}]` などの配列は同じ基準で転送する。予備系の対象も従来どおり Web 単独の自前限定検索に限る。本体直下の `tbs` は [期間を指定した検索](v2.md#期間を指定した検索)の条件に合えば Azure へ送る。検索元の中に `tbs` などの追加条件を指定すると、互換転送ではモード未指定なら旧系に残り、モードを指定すると拒否される。重複した検索元のキーは入口で拒否する。更新は [主系を先にして入口を後にする](retirement.md#検索サーバーと入口の更新順)。
 
 [Search で指定できる既定値](v2.md) は、入力に明記されていても互換転送できる。`scrapeOptions` が空の場合や `formats` が空配列の場合も、従来形式の要求を移すのは `live` 段階に限る。既存の入口の判定と XYZSearch の入力処理は組み合わせて確認する。古い XYZSearch はこれらを拒否したり、形式を省略した検索で本文を取得したりするため、ゲートウェイだけを先に更新しない。
 
@@ -70,12 +70,15 @@ compose_live() {
 }
 compose_live config -q
 compose_live build xyzsearch capture extractor
-compose_live up -d --no-build --pull never --no-deps xyzsearch capture extractor
+compose_live pull searxng
+compose_live up -d --no-build --pull never --no-deps searxng xyzsearch capture extractor
 compose_live exec -T xyzsearch rustxng-index verify --index /data/index-docs </dev/null
 curl -fsS http://127.0.0.1:18081/readyz
 ```
 
 SSH 経由でスクリプトを標準入力から渡す場合、入力を必要としない `docker compose exec -T` には `</dev/null` を指定する。後続の確認や復旧用トラップの解除が読み飛ばされるのを防げる。完了後は別の接続で、稼働中のイメージ、索引件数、ジョブ状態、実際の検索結果を再確認する。
+
+`searxng` は期間を指定した検索だけに使い、ホストのポートを公開しない。設定は [deploy/cutover/searxng](../deploy/cutover/searxng) にあり、検索元を Google CSE に限定する。起動しなくても `/readyz` は変わらないため、`tbs` を付けた検索も1回実行して確認する。
 
 `ready` と `local_index` が両方 true であることを確認する。新規環境では先に[索引を作成](azure-vm.md)する。初回の Capture ビルドは Compose で固定した Playwright サービスを使う。検索コンテナ内の `FIRECRAWL_URL` は空にして、同じ入口への循環を防ぐ。
 

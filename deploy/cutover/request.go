@@ -72,6 +72,7 @@ var (
 	search = schema{
 		"query": text, "limit": unsigned(1, 10), "lang": text, "mode": mode,
 		"country": text, "timeout": unsigned(1, 300000),
+		"tbs":               oneOf("qdr:d", "qdr:w", "qdr:m", "qdr:y"),
 		"ignoreInvalidURLs": oneOf(false), "asyncScraping": oneOf(false), "highlights": oneOf(false),
 		"toolDetail": oneOf("compact"), "domainTools": oneOf(false), "enrichment": oneOf(false),
 		"includeDomains": list(0, math.MaxInt, text), "excludeDomains": list(0, math.MaxInt, text),
@@ -126,6 +127,19 @@ func (f fields) webOnly() bool {
 	return !set || nameList(1, 1, oneOf("web"))(sources)
 }
 
+// The primary answers tbs from SearXNG, with web hits only. It never sends a
+// search pinned to local data there.
+func (f fields) recentSupported() bool {
+	mode, pinned := f["mode"]
+	for _, key := range []string{"includeDomains", "excludeDomains"} {
+		if domains, _ := f[key].([]any); len(domains) != 0 {
+			return false
+		}
+	}
+	return f.webOnly() && f["scrapeOptions"] == nil &&
+		(!pinned || oneOf("auto", "external", "external_only")(mode))
+}
+
 func (f fields) localeSupported() bool {
 	lang, specified := f["lang"].(string)
 	if country, ok := f["country"].(string); ok {
@@ -177,6 +191,9 @@ func (f fields) validate(route string) (reason routeReason, scope string) {
 		}
 		if reason := f.mismatch(search, nil); reason != "" {
 			return reason, route
+		}
+		if f["tbs"] != nil && !f.recentSupported() {
+			return reasonUnsupportedValue, route
 		}
 		if !f.localeSupported() {
 			return reasonUnsupportedLocale, route

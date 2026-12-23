@@ -1,0 +1,15 @@
+# Serves only date-limited v2 searches. Keep just the engine whose date filter
+# was verified, so an empty answer from any other engine cannot hide an outage.
+use_default_settings:
+  engines:
+    keep_only: [google cse]
+search:
+  formats: [html, json]
+  default_lang: ja
+server:
+  limiter: false
+  public_instance: false
+  image_proxy: false
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 10.0

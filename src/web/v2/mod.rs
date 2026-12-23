@@ -2,9 +2,12 @@
 //! Firecrawl v2 wire formats over the authenticated XYZSearch tool session.
 mod jobs;
 mod pages;
+mod recent;
 
 use super::{AppState, tools};
 use crate::mcp::jobs::completion::{Completion, Destination};
+use crate::query::TimeRange;
+use crate::settings::SearchMode;
 use axum::{
     Json, Router,
     extract::{FromRequest, FromRequestParts, Request, rejection::JsonRejection},
@@ -231,6 +234,8 @@ struct Search {
     limit: Option<usize>,
     #[serde(default, deserialize_with = "search_timeout")]
     timeout: Option<NonZeroU32>,
+    #[serde(default, deserialize_with = "recent::period")]
+    tbs: Option<TimeRange>,
     mode: Option<String>,
     lang: Option<String>,
     country: Option<String>,
@@ -429,8 +434,12 @@ async fn search_results(session: Session, input: Search) -> Answer {
             format!("{lang}-{country}")
         }
     };
+    let limit = input.limit.unwrap_or(10);
+    let filtered = [&input.include_domains, &input.exclude_domains]
+        .iter()
+        .any(|domains| domains.as_ref().is_some_and(|names| !names.is_empty()));
     let args = json!({
-        "query":input.query, "limit":input.limit.unwrap_or(10),
+        "query":input.query, "limit":limit,
         "mode":input.mode.unwrap_or_default(),
         "language":language,
         "include_domains":input.include_domains.unwrap_or_default(),
@@ -467,6 +476,28 @@ async fn search_results(session: Session, input: Search) -> Answer {
     if let Some(tool) = scrape_tool {
         session.client.require_tool(tool)?;
     }
+    let recent = match input.tbs {
+        None => None,
+        Some(range) => {
+            let web_only = searches.iter().all(|(source, _)| *source == "web");
+            if !web_only || filtered || input.scrape_options != SearchScrape::Omitted {
+                return Err(invalid(
+                    "tbs supports web results without scrapeOptions or domain filters",
+                ));
+            }
+            // A search pinned to local data must never leave this server.
+            let fallback = match session
+                .client
+                .validate_search(args.clone())
+                .map_err(invalid)?
+            {
+                SearchMode::Auto => true,
+                SearchMode::ExternalOnly => false,
+                _ => return Err(invalid("tbs requires auto or external mode")),
+            };
+            Some((range, fallback))
+        }
+    };
     // Only the client knows whether it added Alexandria implicitly.
     if exchange {
         if input.origin.malformed || input.integration.malformed {
@@ -477,6 +508,15 @@ async fn search_results(session: Session, input: Search) -> Answer {
             StatusCode::FORBIDDEN,
             "Exchange is not enabled for this team.".into(),
         ));
+    }
+    if let Some((range, fallback)) = recent {
+        let started = std::time::Instant::now();
+        let hits = recent::search(&input.query, &language, range, limit).await;
+        session.client.record_search(started.elapsed());
+        let hits = hits?;
+        return Ok(Json(json!({
+            "success":true,"data":{"web":hits},"creditsUsed":0,"id":request_id()?,"fallbackUsed":fallback
+        })));
     }
     let mut data = json!({});
     let mut fallback = false;

@@ -1,4 +1,5 @@
-# Merge with the root compose.yaml. Start only xyzsearch, capture and extractor.
+# Merge with the root compose.yaml. Start only xyzsearch, capture, extractor and
+# searxng.
 services:
   xyzsearch:
     image: xyzlive-xyzsearch:${XYZ_RELEASE:?set XYZ_RELEASE}
@@ -29,6 +30,7 @@ services:
       XYZ_SCREENSHOT_URL: http://capture:3000
       XYZ_EXTRACTOR_URL: http://extractor:8090
       FIRECRAWL_URL: ""
+      XYZ_SEARXNG_URL: http://searxng:8080
     healthcheck:
       test:
         - CMD
@@ -57,6 +59,27 @@ services:
   extractor:
     image: xyzlive-extractor:${XYZ_RELEASE:?set XYZ_RELEASE}
     restart: unless-stopped
+  searxng:
+    image: ghcr.io/searxng/searxng@sha256:76b0bf285aca014c7191fc4d9234c4bfb358624ac33d8883833d496c059ec072
+    user: searxng
+    entrypoint: ["/usr/local/searxng/.venv/bin/python", "/opt/searxng-runtime.py"]
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+    volumes:
+      - ./deploy/cutover/searxng/runtime.py:/opt/searxng-runtime.py:ro
+      - ./deploy/cutover/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    tmpfs: ["/var/cache/searxng:mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "/usr/local/searxng/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 6s
+      start_period: 30s
+      retries: 3
 
 volumes:
   render-documents:
