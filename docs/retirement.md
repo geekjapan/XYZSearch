@@ -48,17 +48,23 @@ printf '%s\n' '{"query":"example","mode":"local","sources":[{"type":"web"}],"dom
 
 [入口の記録処理](../deploy/cutover/retirement.go) は HTTP メソッドとパス全体を照合する。操作名は固定し、呼び出し元や ID を含むパスを記録しない。例えば専用認証で `POST /v2/agent` は `agent`、新系が対応していない `GET /v2/agent/{id}` は `other` になる。未対応の照会を新規作成として数えない。
 
-旧系へ転送した場合と、転送を遮断して409を返した場合の `legacy_only` に、[旧系専用の21操作](../deploy/cutover/testdata/legacy-operations.tsv) を追加した。照合元は Firecrawl v2.11.162 の [基本ルート](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/index.ts#L119-L133)、[動作環境](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/index.ts#L200-L202)、[稼働確認](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v0.ts#L42-L43)、[v1 の検索と Map](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v1.ts#L79-L93)、[v2 のジョブ](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L234-L397)、[ブラウザーと Interact](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L589-L611)。
+旧系へ転送した場合と、転送を遮断して409を返した場合の `legacy_only` に、[旧系専用の操作](../deploy/cutover/testdata/legacy-operations.tsv) を追加した。照合元は Firecrawl v2.11.162 の [基本ルート](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/index.ts#L119-L133)、[動作環境](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/index.ts#L200-L202)、[稼働確認](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v0.ts#L42-L43)、[v1 の検索と Map](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v1.ts#L79-L93)、[v2 のジョブ](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L234-L397)、[ブラウザーと Interact](https://github.com/firecrawl/firecrawl/blob/v2.11.162/apps/api/src/routes/v2.ts#L589-L611)。
 
 | 旧系での用途 | ログに出る操作名 |
 | --- | --- |
-| トップページ、実行環境、稼働確認 | `root`、`production_check`、`liveness`、`readiness` |
+| 実行環境、稼働確認 | `production_check`、`liveness`、`readiness` |
 | v1 の検索と Map | `search_v1`、`map_v1` |
 | 取得・抽出・Agent の照会と Agent の取り消し | `scrape_status`、`extract_status`、`agent_status`、`agent_cancel` |
 | 巡回のプレビュー、一覧、エラー詳細 | `crawl_preview`、`crawl_active`、`crawl_ongoing`、`crawl_errors`、`batch_errors` |
 | セッション一覧と再生 | `browser_list`、`interact_list`、`browser_replay`、`interact_replay`、`browser_replay_page`、`interact_replay_page` |
 
 すべて従来どおり停止判定を妨げる。稼働確認も旧系に送れば依存として数える。過去の `other` をこれらのいずれかに推定で振り分けない。古い入口ではメソッドや末尾が異なる操作を同じ名前に集計した場合があり、保存済みの記録から元の操作を復元できない。実利用者の必須操作を確認できない間は、確認表を未確認のままにする。
+
+### トップページの疎通確認は入口が答える
+
+2026年12月23日、定時の収集処理が検索や取得の前に `GET /` で疎通を確認し、そのたびに旧系への転送が1件増えていることを確認した。入口は、この要求に Firecrawl v2.11.162 と同じ本文を直接返す。応答の `X-XYZSearch-Backend` は `edge`、記録は `backend=edge route=root status=200 reason=static` になる。旧系にも新系にも接続せず、旧系への依存に数えない。段階設定や `-disable-legacy` にかかわらず答える。
+
+この200が示すのは入口の稼働だけで、旧系と新系の状態は含まない。対象は `GET /` に限り、他のメソッドと `/is-production`、`/v0/health/liveness`、`/v0/health/readiness` は従来どおり旧系へ送る。以前の入口が残した `backend=firecrawl route=root` は、引き続き旧系への転送に数える。この版の入口より先に集計器を更新する。古い集計器は `backend=edge` を未分類にする。
 
 ## 観測と判定
 

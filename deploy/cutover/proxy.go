@@ -32,6 +32,7 @@ const (
 	legacy
 	native
 	translated
+	answered
 )
 
 type routeReason string
@@ -51,6 +52,7 @@ const (
 	reasonUnsupportedLocale  routeReason = "unsupported_locale"
 	reasonSourceCombination  routeReason = "source_combination"
 	reasonNotReady           routeReason = "not_ready"
+	reasonStatic             routeReason = "static"
 )
 
 type decision struct {
@@ -78,6 +80,9 @@ var (
 )
 
 const backendHeader = "X-XYZSearch-Backend"
+
+// The body Firecrawl v2.11.162 returns for GET /.
+const rootReply = `{"message":"Firecrawl API","documentation_url":"https://docs.firecrawl.dev"}`
 
 var stateless = map[string]string{
 	"/v2/search": "search", "/v2/map": "map", "/v2/scrape": "scrape", "/v1/scrape": "scrape_v1",
@@ -182,6 +187,9 @@ func (p *proxy) route(r *http.Request) decision {
 	if route != "" && r.Method == http.MethodPost {
 		return p.stateless(r, route)
 	}
+	if r.Method == http.MethodGet && raw == "/" {
+		return decision{answered, http.StatusOK, reasonStatic}
+	}
 	return decision{legacy, 0, reasonLegacyOnly}
 }
 
@@ -198,6 +206,14 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	if d.dest == denied {
 		http.Error(w, http.StatusText(d.status), d.status)
+		return
+	}
+	if d.dest == answered {
+		backend = "edge"
+		w.Header().Set(backendHeader, backend)
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		io.WriteString(w, rootReply)
 		return
 	}
 	target := p.legacy

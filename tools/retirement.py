@@ -31,6 +31,7 @@ OPERATIONS_BY_REASON = {
     'primary_unreachable': {'search'},
     'translated': STATELESS,
     'legacy_only': LEGACY_OPERATIONS,
+    'static': {'root'},
     # Only a historical Firecrawl dispatch may retain a malformed reason.
     'invalid': LEGACY_OPERATIONS,
 }
@@ -47,12 +48,14 @@ DENIAL_STATUSES = {
 REASONS = {
     'xyzsearch': {'native', 'translated'},
     'standby': {'primary_unreachable'},
+    # The gateway's own reply to GET /.
+    'edge': {'static'},
     'firecrawl': LEGACY_REASONS,
     'none': DENIAL_STATUSES.keys(),
 }
 LINE = re.compile(
     r'(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d )?'
-    r'backend=(firecrawl|xyzsearch|standby|none) route=([a-z0-9_]+) '
+    r'backend=(firecrawl|xyzsearch|standby|edge|none) route=([a-z0-9_]+) '
     r'status=([1-5][0-9]{2}) ms=(\d{1,10})(?: reason=([^\s=]*))?', re.ASCII)
 CONFIRM = ('cycle_observed', 'coverage_verified', 'clients_verified', 'authority_verified',
            'required_scenarios_passed', 'external_fallback_verified', 'local_standby_verified',
@@ -103,6 +106,8 @@ def parse_operation(message, *, historical=False):
         raise ValueError
     status = int(status)
     if backend == 'none' and reason is not None and status not in DENIAL_STATUSES[reason]:
+        raise ValueError
+    if backend == 'edge' and (reason is None or status != 200):
         raise ValueError
     if not historical and (op == 'other' or reason in (None, 'invalid')):
         raise ValueError

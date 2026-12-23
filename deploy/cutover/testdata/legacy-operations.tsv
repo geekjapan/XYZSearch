@@ -1,4 +1,3 @@
-GET	/	root
 GET	/is-production	production_check
 GET	/v0/health/liveness	liveness
 GET	/v0/health/readiness	readiness

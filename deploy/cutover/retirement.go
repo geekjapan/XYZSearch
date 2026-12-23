@@ -34,7 +34,6 @@ var nativeOperations = operationPatterns{
 }
 
 var legacyOnlyOperations = operationPatterns{
-	{"GET /", "root"},
 	{"GET /is-production", "production_check"},
 	{"GET /v0/health/liveness", "liveness"},
 	{"GET /v0/health/readiness", "readiness"},
@@ -71,6 +70,9 @@ func (patterns operationPatterns) match(method, raw string) string {
 }
 
 func operation(r *http.Request, reason routeReason) string {
+	if reason == reasonStatic {
+		return "root"
+	}
 	raw := r.URL.EscapedPath()
 	if name := stateless[raw]; r.Method == http.MethodPost && name != "" {
 		return name

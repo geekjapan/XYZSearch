@@ -13,6 +13,7 @@
 | 要求 | 処理先 |
 | --- | --- |
 | XYZSearch 専用の Bearer を付けた `/v2/…`、`/v1/scrape`、`/agents/<名前>/mcp` | 全段階で Azure。所有者・操作権限は XYZSearch が検査 |
+| `GET /` の疎通確認 | 入口が[固定の本文](retirement.md#トップページの疎通確認は入口が答える)を返す |
 | 既存の Crawl、Batch、Browser、Interact、Extract、Agent、ジョブ照会・取消 | Firecrawl。移行中のジョブは発行元で回収する |
 | 既存の対応済み Search、Map、v1/v2 Scrape | 下表の段階に応じて Azure に移す。応答の `X-XYZSearch-Backend` は `xyzsearch` または `firecrawl` |
 | 未対応オプションや 64 KiB を超える通常の JSON | Firecrawl。旧系用でも 10 MiB を上限とする |

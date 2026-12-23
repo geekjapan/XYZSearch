@@ -48,6 +48,8 @@ class RetirementTests(unittest.TestCase):
     def test_legacy_only_operations_remain_dependencies(self):
         fixture = Path(__file__).resolve().parents[1] / "deploy/cutover/testdata/legacy-operations.tsv"
         operations = [line.split()[2] for line in fixture.read_text().splitlines()]
+        # Gateways installed before December 23, 2026 forwarded GET / as well.
+        operations.append('root')
         self.assertCountEqual(operations, LEGACY_ONLY_OPERATIONS)
         for op in operations:
             for backend, status in [('firecrawl', 200), ('none', 409)]:
@@ -61,6 +63,20 @@ class RetirementTests(unittest.TestCase):
                     self.assertFalse(data['eligible'])
             with self.subTest(op=op), self.assertRaises(ValueError):
                 parse_operation(OK.replace('route=search', f'route={op}'))
+
+    def test_root_answered_by_the_gateway_is_not_a_dependency(self):
+        message = 'backend=edge route=root status=200 ms=0 reason=static'
+        self.assertEqual(parse_operation(message), ('edge', 'root', 200, 0, 'static'))
+        rows = series() + [event(message, END)]
+        data = report(rows, CLEAR, now=END)
+        self.assertTrue(data['eligible'])
+        self.assertEqual((data['old_dispatches'], data['blocked_handoffs']), (0, 0))
+        self.assertEqual(dashboard(rows, now=END)['days'][-1]['firecrawl'], 0)
+        for old, new in [('root', 'search'), ('root', 'other'), ('200', '502'), (' reason=static', ''),
+                         ('static', 'legacy_only'), ('edge', 'firecrawl'), ('edge', 'none')]:
+            bad = message.replace(old, new)
+            with self.subTest(message=bad):
+                self.assertFalse(report(series() + [event(bad)], CLEAR, now=END)['eligible'])
 
     def test_legacy_labels_cannot_clear_an_unsupported_request(self):
         for message in [

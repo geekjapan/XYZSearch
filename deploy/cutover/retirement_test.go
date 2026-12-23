@@ -2,6 +2,8 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -158,6 +160,48 @@ func TestLegacyOnlyOperationLog(t *testing.T) {
 			f.send(method, path, "", "100.64.2.9", "Bearer fc-private", "", 409)
 		})
 	}
+}
+
+// Clients check GET / before a search or scrape. The gateway answers it, so
+// this check alone does not keep the old server in use.
+func TestRootIsAnsweredAtTheGateway(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		for _, stage := range []string{"live", "legacy"} {
+			t.Run(fmt.Sprintf("%s/disabled=%v", stage, disabled), func(t *testing.T) {
+				expectLog(t, "edge", "root", 200, "static")
+				f := setupMode(t, disabled)
+				f.setStage(stage)
+				f.unhealthy.Store(true)
+				req, _ := http.NewRequest("GET", f.entry+"/", nil)
+				req.Header.Set("Authorization", "Bearer fc-private")
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				body, _ := io.ReadAll(res.Body)
+				const want = `{"message":"Firecrawl API","documentation_url":"https://docs.firecrawl.dev"}`
+				if res.StatusCode != 200 || string(body) != want ||
+					res.Header.Get("Content-Type") != "application/json; charset=utf-8" ||
+					res.Header.Get("Access-Control-Allow-Origin") != "*" ||
+					res.Header.Get("X-XYZSearch-Backend") != "edge" {
+					t.Fatalf("got %d %q %v", res.StatusCode, body, res.Header)
+				}
+				if len(f.requests) != 0 || f.checks.Load() != 0 {
+					t.Fatal("root check reached a backend")
+				}
+			})
+		}
+	}
+}
+
+func TestOnlyPlainRootIsAnsweredAtTheGateway(t *testing.T) {
+	f := setup(t)
+	const source = "100.64.2.9"
+	f.send("POST", "/", "{}", source, "Bearer fc-key", "firecrawl", 200)
+	f.send("GET", "//", "", source, "Bearer fc-key", "firecrawl", 200)
+	f.send("GET", "/", "", source, "Bearer xyz_test", "", 403)
+	f.send("GET", "/?apiKey=xyz_test", "", source, "", "", 403)
 }
 
 func TestUnrecognizedLegacyOperationLog(t *testing.T) {
